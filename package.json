@@ -1,0 +1,21 @@
+{
+  "name": "aitube-core",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "apps/*"
+  ],
+  "engines": {
+    "node": ">=26"
+  },
+  "scripts": {
+    "lint": "biome check",
+    "verify:01": "npm run lint && npm run -w @aitube/api typecheck && npm run -w @aitube/api build && npm run -w @aitube/api test"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.6.9",
+    "@types/node": "26.6.11",
+    "typescript": "6.0.3",
+    "vitest": "5.1.2"
+  }
+}

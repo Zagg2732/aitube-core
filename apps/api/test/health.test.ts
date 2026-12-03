@@ -1,0 +1,48 @@
+import { NestFactory } from '@nestjs/core'
+import { describe, expect, it } from 'vitest'
+import { AppModule } from '../src/app.module.js'
+import { HealthService } from '../src/health/health.service.js'
+
+const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
+
+describe('헬스 체크 API', () => {
+  it('AppModule이 HealthService를 주입하고 일관된 부팅 메타데이터를 반환한다', async () => {
+    const app = await NestFactory.createApplicationContext(AppModule, { logger: false })
+    try {
+      const healthService = app.get(HealthService)
+      const first = healthService.getHealth()
+
+      expect(Object.keys(first).sort()).toEqual(['bootId', 'startedAt', 'status'])
+      expect(first.status).toBe('ok')
+      expect(first.bootId).toMatch(UUID_V4)
+      expect(new Date(first.startedAt).toISOString()).toBe(first.startedAt)
+      expect(healthService.getHealth()).toEqual(first)
+    } finally {
+      await app.close()
+    }
+  })
+
+  it('GET /health가 HTTP 200 JSON으로 일관된 부팅 메타데이터를 반환한다', async () => {
+    const app = await NestFactory.create(AppModule, { logger: false })
+    try {
+      await app.listen(0, '127.0.0.1')
+      const url = new URL('/health', await app.getUrl())
+
+      const response = await fetch(url)
+      expect(response.status).toBe(200)
+      expect(response.headers.get('content-type')).toMatch(/^application\/json\b/)
+
+      const body = (await response.json()) as Record<string, unknown>
+      expect(Object.keys(body).sort()).toEqual(['bootId', 'startedAt', 'status'])
+      expect(body.status).toBe('ok')
+      expect(body.bootId).toMatch(UUID_V4)
+      expect(new Date(String(body.startedAt)).toISOString()).toBe(body.startedAt)
+
+      const repeated = await fetch(url)
+      expect(repeated.status).toBe(200)
+      expect(await repeated.json()).toEqual(body)
+    } finally {
+      await app.close()
+    }
+  })
+})

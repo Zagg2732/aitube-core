@@ -1,0 +1,95 @@
+{
+  "$schema": "./node_modules/@biomejs/biome/configuration_schema.json",
+
+  "overrides": [
+    {
+      // biome.jsonc 주석 포맷 손상 방지
+      "includes": ["biome.jsonc"],
+      "formatter": { "enabled": false }
+    },
+    {
+      // NestJS 생성자 DI(emitDecoratorMetadata)와 파라미터 데코레이터 보호
+      "includes": ["apps/api/src/**"],
+      "javascript": {
+        "parser": {
+          "unsafeParameterDecoratorsEnabled": true
+        }
+      },
+      "linter": {
+        "rules": {
+          "style": {
+            "useImportType": "off"
+          }
+        }
+      }
+    }
+  ],
+
+  // ── 1. Git 연동 ─────────────────────────────────────────
+  "vcs": {
+    "enabled": true,
+    "clientKind": "git",
+    "useIgnoreFile": true
+  },
+
+  // ── 2. 검사 대상 파일 범위 ──────────────────────────────
+  "files": {
+    "includes": ["**", "!package-lock.json"],
+    "ignoreUnknown": false,
+    "maxSize": 1048576
+  },
+
+  // ── 3. 공통 코드 포맷터 (전체 파일 기본값) ──────────────
+  "formatter": {
+    "enabled": true,
+    "formatWithErrors": false,
+    "indentStyle": "space",
+    "indentWidth": 2,
+    "lineWidth": 100,
+    "lineEnding": "lf",
+    "bracketSpacing": true,
+    "bracketSameLine": false,
+    "attributePosition": "auto"
+  },
+
+  // ── 4. JavaScript / TypeScript 전용 포맷터 ──────────────
+  "javascript": {
+    "formatter": {
+      "enabled": true,
+      "quoteStyle": "single",
+      "jsxQuoteStyle": "double",
+      "quoteProperties": "asNeeded",
+      "trailingCommas": "all",
+      "semicolons": "asNeeded",
+      "arrowParentheses": "always",
+      "bracketSpacing": true,
+      "bracketSameLine": false
+    }
+  },
+
+  // ── 5. JSON / JSONC 전용 포맷터 ─────────────────────────
+  "json": {
+    "formatter": {
+      "enabled": true,
+      "trailingCommas": "none"
+    }
+  },
+
+  // ── 6. 린터 (코드 품질·버그 검사) ───────────────────────
+  "linter": {
+    "enabled": true,
+    "rules": {
+      "preset": "recommended"
+    }
+  },
+
+  // ── 7. 코드 자동 정리 (Assist) ──────────────────────────
+  "assist": {
+    "enabled": true,
+    "actions": {
+      "source": {
+        "organizeImports": "on"
+      }
+    }
+  }
+}

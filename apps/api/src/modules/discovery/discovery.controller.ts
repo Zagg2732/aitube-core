@@ -1,6 +1,6 @@
+import type { DiscoveryPreviewResponse } from '@aitube/contracts'
 import { Controller, Get, Inject } from '@nestjs/common'
 import { DiscoveryService } from './discovery.service.js'
-import type { DiscoveryPreviewResponse } from './dto/discovery.contract.js'
 
 @Controller('admin/discovery')
 export class DiscoveryController {

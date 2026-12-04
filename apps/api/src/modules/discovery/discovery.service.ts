@@ -1,6 +1,6 @@
+import type { DiscoveryPreviewResponse } from '@aitube/contracts'
 import { Inject, Injectable } from '@nestjs/common'
 import { evaluateChannel } from './domain/channel-filter.js'
-import type { DiscoveryPreviewResponse } from './dto/discovery.contract.js'
 import { YouTubeSampleClient } from './infra/youtube-sample.client.js'
 
 @Injectable()

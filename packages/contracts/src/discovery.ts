@@ -1,4 +1,4 @@
-// GET /admin/discovery/preview 응답 계약. Ticket 03b(/admin/discovery 화면)가 그대로 소비한다.
+// GET /admin/discovery/preview 응답 계약. apps/api가 만들고 apps/web /admin/discovery가 소비한다.
 
 export type Decision = 'pass' | 'review' | 'reject'
 

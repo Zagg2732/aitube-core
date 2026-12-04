@@ -1,11 +1,11 @@
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
+import type { DiscoveryPreviewResponse } from '@aitube/contracts'
 import type { INestApplication } from '@nestjs/common'
 import { NestFactory } from '@nestjs/core'
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
 import { AppModule } from '../../src/app.module.js'
-import type { DiscoveryPreviewResponse } from '../../src/modules/discovery/dto/discovery.contract.js'
 import { syntheticChannel } from '../fixtures/youtube/channels.js'
 
 const savedSampleDir = process.env.YOUTUBE_SAMPLE_DIR

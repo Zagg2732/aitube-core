@@ -6,7 +6,7 @@ import type {
   Flag,
   Reason,
   SubscriberTier,
-} from '../dto/discovery.contract.js'
+} from '@aitube/contracts'
 
 /** 필터가 읽는 채널 필드(YouTube channels.list 항목과 같은 모양) */
 export interface ChannelInput {

@@ -1,6 +1,6 @@
 import { readdir, readFile } from 'node:fs/promises'
 import path from 'node:path'
-import { Injectable, ServiceUnavailableException } from '@nestjs/common'
+import { ServiceUnavailableException } from '@nestjs/common'
 import type { YouTubeChannel, YouTubeSearchItem } from './youtube.types.js'
 
 export interface SampleChannels {
@@ -13,7 +13,8 @@ export interface SampleChannels {
 /**
  * YOUTUBE_SAMPLE_DIR에 누적된 search.list·channels.list 응답 파일 전체를 읽어 검색 순서대로 매핑한다.
  */
-@Injectable()
+// @Injectable() 없음: 생성자 의존성이 없어 Nest 등록에 필요 없고, 데코레이터가 있으면
+// scripts/discovery-uploads.ts(Node 타입 스트리핑)가 이 파일을 불러올 수 없다.
 export class YouTubeSampleClient {
   async loadChannels(): Promise<SampleChannels> {
     const dir = process.env.YOUTUBE_SAMPLE_DIR

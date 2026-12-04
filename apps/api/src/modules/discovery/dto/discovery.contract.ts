@@ -1,0 +1,67 @@
+// GET /admin/discovery/preview 응답 계약. Ticket 03b(/admin/discovery 화면)가 그대로 소비한다.
+
+export type Decision = 'pass' | 'review' | 'reject'
+
+export type Reason =
+  // reject
+  | 'NO_UPLOADS_PLAYLIST'
+  | 'NO_VIDEOS'
+  | 'SUBSCRIBER_COUNT_HIDDEN'
+  | 'SUBSCRIBER_BELOW_THRESHOLD'
+  // review
+  | 'LOW_VIDEO_COUNT'
+  | 'WEAK_AI_SIGNAL'
+  | 'INSTITUTION_TITLE_HINT'
+  // pass
+  | 'MEETS_SUBSCRIBER_THRESHOLD'
+  | 'HAS_UPLOADS_PLAYLIST'
+  | 'AI_TOPIC_MATCHED'
+
+export type CategoryHint = 'ai_dev' | 'ai_trend'
+
+export type SubscriberTier = 'hidden' | 'under_1k' | '1k_to_10k' | '10k_to_100k' | '100k_plus'
+
+/** 판정에 쓰지 않는 참고용 메타 플래그(감점 없음) */
+export type Flag =
+  | 'KOREAN_METADATA'
+  | 'NON_KOREAN_METADATA'
+  | 'COUNTRY_MISSING'
+  | 'EMPTY_DESCRIPTION'
+  | 'INSTITUTION_TITLE_HINT'
+
+export interface ChannelSignals {
+  categoryHints: CategoryHint[]
+  matchedKeywords: string[]
+  subscriberTier: SubscriberTier
+  flags: Flag[]
+}
+
+export interface ChannelEvaluation {
+  channelId: string
+  title: string
+  customUrl: string | null
+  thumbnailUrl: string | null
+  description: string
+  publishedAt: string | null
+  country: string | null
+  defaultLanguage: string | null
+  subscriberCount: number | null
+  hiddenSubscriberCount: boolean
+  videoCount: number | null
+  viewCount: number | null
+  uploadsPlaylistId: string | null
+  decision: Decision
+  reasons: Reason[]
+  signals: ChannelSignals
+}
+
+export interface DiscoveryPreviewResponse {
+  ruleVersion: 'v1'
+  evaluatedAt: string
+  totalSearchItems: number
+  uniqueChannelCount: number
+  duplicateChannelCount: number
+  missingChannelIds: string[]
+  summary: { total: number; pass: number; review: number; reject: number }
+  channels: ChannelEvaluation[]
+}

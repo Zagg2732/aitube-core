@@ -1,0 +1,86 @@
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+import type { INestApplication } from '@nestjs/common'
+import { NestFactory } from '@nestjs/core'
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
+import { AppModule } from '../../src/app.module.js'
+import type { DiscoveryPreviewResponse } from '../../src/modules/discovery/dto/discovery.contract.js'
+import { syntheticChannel } from '../fixtures/youtube/channels.js'
+
+const savedSampleDir = process.env.YOUTUBE_SAMPLE_DIR
+let app: INestApplication
+let previewUrl: URL
+let sampleDir: string
+
+beforeAll(async () => {
+  // 합성 샘플: 검색 4건(중복 1건) → 고유 3개 중 1개는 상세 누락
+  sampleDir = await mkdtemp(path.join(tmpdir(), 'aitube-discovery-'))
+  const searchIds = ['UCpass', 'UCreject', 'UCpass', 'UCmissing']
+  await writeFile(
+    path.join(sampleDir, '채널검색_response.json'),
+    JSON.stringify({ items: searchIds.map((channelId) => ({ id: { channelId } })) }),
+  )
+  await writeFile(
+    path.join(sampleDir, '채널상세_response.json'),
+    JSON.stringify({
+      items: [
+        syntheticChannel({ id: 'UCreject', subscriberCount: '10' }),
+        syntheticChannel({ id: 'UCpass' }),
+      ],
+    }),
+  )
+
+  app = await NestFactory.create(AppModule, { logger: false })
+  await app.listen(0, '127.0.0.1')
+  previewUrl = new URL('/admin/discovery/preview', await app.getUrl())
+})
+
+afterEach(() => {
+  delete process.env.YOUTUBE_SAMPLE_DIR
+})
+
+afterAll(async () => {
+  await app?.close()
+  await rm(sampleDir, { recursive: true, force: true })
+  if (savedSampleDir !== undefined) process.env.YOUTUBE_SAMPLE_DIR = savedSampleDir
+})
+
+describe('GET /admin/discovery/preview', () => {
+  it('샘플을 중복 제거해 검색 순서대로 판정하고 summary를 집계해 200으로 반환한다', async () => {
+    process.env.YOUTUBE_SAMPLE_DIR = sampleDir
+
+    const response = await fetch(previewUrl)
+    expect(response.status).toBe(200)
+
+    const body = (await response.json()) as DiscoveryPreviewResponse
+    expect(body).toMatchObject({
+      ruleVersion: 'v1',
+      totalSearchItems: 4,
+      uniqueChannelCount: 3,
+      duplicateChannelCount: 1,
+      missingChannelIds: ['UCmissing'],
+      summary: { total: 2, pass: 1, review: 0, reject: 1 },
+    })
+    expect(body.channels.map((channel) => [channel.channelId, channel.decision])).toEqual([
+      ['UCpass', 'pass'],
+      ['UCreject', 'reject'],
+    ])
+  })
+
+  it('YOUTUBE_SAMPLE_DIR가 없으면 503을 반환한다', async () => {
+    const response = await fetch(previewUrl)
+    expect(response.status).toBe(503)
+  })
+
+  it('샘플 파일이 없으면 내부 파일 경로를 노출하지 않고 503을 반환한다', async () => {
+    process.env.YOUTUBE_SAMPLE_DIR = path.join(sampleDir, 'does-not-exist')
+
+    const response = await fetch(previewUrl)
+    const text = await response.text()
+
+    expect(response.status).toBe(503)
+    expect(text).not.toContain(sampleDir)
+    expect(text).not.toMatch(/ENOENT|채널검색_response/)
+  })
+})

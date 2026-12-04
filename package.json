@@ -11,10 +11,12 @@
   },
   "scripts": {
     "lint": "biome check",
+    "discovery:fetch": "node --env-file-if-exists=.env.local apps/api/scripts/discovery-fetch.ts",
     "verify:01": "npm run lint && npm run -w @aitube/api typecheck && npm run -w @aitube/api build && npm run -w @aitube/api test",
     "verify:02": "npm run lint && npm run -w @aitube/api typecheck && npm run -w @aitube/web typecheck && npm run -w @aitube/api build && npm run -w @aitube/web build && node -e \"for (const f of ['server.js', '.next/static']) require('node:fs').accessSync('apps/web/.next/standalone/apps/web/' + f)\" && npm run -w @aitube/api test && npm run -w @aitube/web test",
     "verify:03": "npm run lint && npm run -w @aitube/api typecheck && npm run -w @aitube/api build && npm run -w @aitube/api test",
-    "verify:03b": "npm run lint && npm run -w @aitube/api typecheck && npm run -w @aitube/web typecheck && npm run -w @aitube/api build && npm run -w @aitube/web build && node -e \"for (const f of ['server.js', '.next/static']) require('node:fs').accessSync('apps/web/.next/standalone/apps/web/' + f)\" && npm run -w @aitube/api test && npm run -w @aitube/web test"
+    "verify:03b": "npm run lint && npm run -w @aitube/api typecheck && npm run -w @aitube/web typecheck && npm run -w @aitube/api build && npm run -w @aitube/web build && node -e \"for (const f of ['server.js', '.next/static']) require('node:fs').accessSync('apps/web/.next/standalone/apps/web/' + f)\" && npm run -w @aitube/api test && npm run -w @aitube/web test",
+    "verify:03c": "npm run lint && npm run -w @aitube/api typecheck && npm run -w @aitube/api build && npm run -w @aitube/api test"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.9",

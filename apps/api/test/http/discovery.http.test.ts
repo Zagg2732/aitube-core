@@ -68,6 +68,44 @@ describe('GET /admin/discovery/preview', () => {
     ])
   })
 
+  it('여러 스냅샷 누적: 채널 합집합, 같은 채널은 최신 통계', async () => {
+    // 기존 무접미 파일(오래됨) + 시각별 파일(최신). sampleDir 하위라 afterAll에서 함께 지운다
+    const dir = await mkdtemp(path.join(sampleDir, 'snapshots-'))
+    const search = (ids: string[]) =>
+      JSON.stringify({ items: ids.map((channelId) => ({ id: { channelId } })) })
+    const detail = (items: unknown[]) => JSON.stringify({ items })
+    await writeFile(path.join(dir, '채널검색_response.json'), search(['UCold', 'UCboth']))
+    await writeFile(
+      path.join(dir, '채널검색_response_20261204_120000.json'),
+      search(['UCnew', 'UCboth']),
+    )
+    await writeFile(
+      path.join(dir, '채널상세_response.json'),
+      detail([
+        syntheticChannel({ id: 'UCold' }),
+        syntheticChannel({ id: 'UCboth', subscriberCount: '10' }),
+      ]),
+    )
+    await writeFile(
+      path.join(dir, '채널상세_response_20261204_120000.json'),
+      detail([syntheticChannel({ id: 'UCnew' }), syntheticChannel({ id: 'UCboth' })]),
+    )
+    process.env.YOUTUBE_SAMPLE_DIR = dir
+
+    const body = (await (await fetch(previewUrl)).json()) as DiscoveryPreviewResponse
+
+    expect(body).toMatchObject({
+      totalSearchItems: 4,
+      uniqueChannelCount: 3,
+      duplicateChannelCount: 1,
+    })
+    expect(body.channels.map((channel) => [channel.channelId, channel.decision])).toEqual([
+      ['UCnew', 'pass'],
+      ['UCboth', 'pass'],
+      ['UCold', 'pass'],
+    ])
+  })
+
   it('YOUTUBE_SAMPLE_DIR가 없으면 503을 반환한다', async () => {
     const response = await fetch(previewUrl)
     expect(response.status).toBe(503)

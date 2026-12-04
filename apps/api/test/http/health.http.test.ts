@@ -1,7 +1,7 @@
 import { NestFactory } from '@nestjs/core'
 import { describe, expect, it } from 'vitest'
-import { AppModule } from '../src/app.module.js'
-import { HealthService } from '../src/health/health.service.js'
+import { AppModule } from '../../src/app.module.js'
+import { HealthService } from '../../src/modules/health/health.service.js'
 
 const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
 
@@ -41,6 +41,20 @@ describe('헬스 체크 API', () => {
       const repeated = await fetch(url)
       expect(repeated.status).toBe(200)
       expect(await repeated.json()).toEqual(body)
+    } finally {
+      await app.close()
+    }
+  })
+
+  it('GET /가 HTTP 200 JSON으로 서비스 이름과 상태를 반환한다', async () => {
+    const app = await NestFactory.create(AppModule, { logger: false })
+    try {
+      await app.listen(0, '127.0.0.1')
+      const response = await fetch(new URL('/', await app.getUrl()))
+
+      expect(response.status).toBe(200)
+      expect(response.headers.get('content-type')).toMatch(/^application\/json\b/)
+      expect(await response.json()).toEqual({ service: 'aitube-api', status: 'ok' })
     } finally {
       await app.close()
     }

@@ -1,7 +1,11 @@
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { afterEach, describe, expect, it } from 'vitest'
-import { DEFAULT_API_BASE_URL, fetchApiHealth, resolveApiBaseUrl } from '../src/lib/api-health'
+import {
+  DEFAULT_API_BASE_URL,
+  fetchApiHealth,
+  resolveApiBaseUrl,
+} from '../../../src/features/health/api/api-health'
 
 const HEALTH = {
   status: 'ok',

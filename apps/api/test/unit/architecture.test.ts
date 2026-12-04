@@ -1,0 +1,670 @@
+// 프로젝트 구조 규칙(docs/agents/project-structure.md v1.0)의 apps/api 자동 강제 테스트.
+// 의존성 추가 없이 node:fs로 src를 읽고 import 지정자를 정적으로 분석한다.
+// 각 규칙은 순수 함수로 만들어 실제 src 검사와 합성 위반 사례 자체 검증을 함께 수행한다.
+import { readdirSync, readFileSync, statSync } from 'node:fs'
+import path from 'node:path'
+import { describe, expect, it } from 'vitest'
+
+const SRC_DIR = path.resolve(import.meta.dirname, '../../src')
+
+const ROOT_FILES = ['app.controller.ts', 'app.module.ts', 'app.service.ts', 'main.ts']
+const ROOT_DIRS = ['common', 'modules']
+const MODULE_SUBDIRS = ['dto', 'domain', 'infra']
+const COMMON_SUBDIRS = ['config', 'http', 'util']
+const MAX_DEPTH = 3 // modules/<domain>/<role>/x.ts
+const FORBIDDEN_PAIRS: ReadonlyArray<readonly [string, string]> = [['discovery', 'catalog']]
+const KNOWN_DOMAINS = ['discovery', 'catalog']
+const KEBAB_FILE = /^[a-z0-9]+(?:-[a-z0-9]+)*(?:\.[a-z0-9]+(?:-[a-z0-9]+)*)*\.ts$/
+// domain/이 import할 수 있는 패키지 화이트리스트(그 외 pg·ioredis·bullmq·axios·undici·node:*·@nestjs/* 등 전부 차단)
+const DOMAIN_ALLOWED_PACKAGES = /^@aitube\/contracts(?:\/|$)/
+
+interface SourceFile {
+  /** src 기준 POSIX 상대 경로 (예: modules/health/health.module.ts) */
+  path: string
+  source: string
+}
+
+interface ImportEdge {
+  from: string
+  specifier: string
+  /** 상대 import일 때 src 기준 대상 경로(.js → .ts), 패키지면 null */
+  target: string | null
+}
+
+// ── 소스 분석 유틸 ───────────────────────────────────────
+
+/** 문자열 리터럴은 보존하고 주석만 공백으로 지운다(URL의 // 오인 방지). */
+function stripComments(source: string): string {
+  let out = ''
+  let index = 0
+  while (index < source.length) {
+    const char = source[index]
+    const next = source[index + 1]
+    if (char === '/' && next === '/') {
+      while (index < source.length && source[index] !== '\n') index += 1
+    } else if (char === '/' && next === '*') {
+      index += 2
+      while (index < source.length && !(source[index] === '*' && source[index + 1] === '/')) {
+        out += source[index] === '\n' ? '\n' : ' '
+        index += 1
+      }
+      index += 2
+    } else if (char === "'" || char === '"' || char === '`') {
+      const quote = char
+      out += char
+      index += 1
+      while (index < source.length && source[index] !== quote) {
+        if (source[index] === '\\') {
+          out += source[index]
+          index += 1
+        }
+        out += source[index] ?? ''
+        index += 1
+      }
+      out += source[index] ?? ''
+      index += 1
+    } else {
+      out += char
+      index += 1
+    }
+  }
+  return out
+}
+
+const IMPORT_PATTERNS = [
+  /\b(?:import|export)\s+(?:type\s+)?(?:[\w*{}\s,$]+?\s+from\s+)?['"]([^'"]+)['"]/g,
+  /\bimport\s*\(\s*['"]([^'"]+)['"]\s*\)/g,
+  /\brequire\s*\(\s*['"]([^'"]+)['"]\s*\)/g,
+]
+
+/**
+ * import/export/require 지정자를 뺀 문자열 리터럴(따옴표·템플릿) 내용만 추출한다.
+ * 식별자(isHealthy·searchParams 등)는 대상이 아니다.
+ */
+function extractStringLiterals(source: string): string[] {
+  let code = stripComments(source)
+  for (const pattern of IMPORT_PATTERNS) code = code.replace(pattern, '')
+  const literals: string[] = []
+  let index = 0
+  while (index < code.length) {
+    const quote = code[index]
+    if (quote !== "'" && quote !== '"' && quote !== '`') {
+      index += 1
+      continue
+    }
+    let literal = ''
+    index += 1
+    while (index < code.length && code[index] !== quote) {
+      if (code[index] === '\\') index += 1
+      literal += code[index] ?? ''
+      index += 1
+    }
+    index += 1
+    literals.push(literal)
+  }
+  return literals
+}
+
+function extractSpecifiers(source: string): string[] {
+  const code = stripComments(source)
+  const specifiers: string[] = []
+  for (const pattern of IMPORT_PATTERNS) {
+    for (const match of code.matchAll(pattern)) specifiers.push(match[1])
+  }
+  return specifiers
+}
+
+function resolveRelative(from: string, specifier: string): string | null {
+  if (!specifier.startsWith('.')) return null
+  const joined = path.posix.normalize(path.posix.join(path.posix.dirname(from), specifier))
+  return joined.replace(/\.js$/, '.ts')
+}
+
+function collectEdges(files: readonly SourceFile[]): ImportEdge[] {
+  return files.flatMap((file) =>
+    extractSpecifiers(file.source).map((specifier) => ({
+      from: file.path,
+      specifier,
+      target: resolveRelative(file.path, specifier),
+    })),
+  )
+}
+
+/** modules/<domain>/... 이면 도메인 이름, 아니면 null */
+function moduleOf(filePath: string | null): string | null {
+  const match = filePath?.match(/^modules\/([^/]+)\//)
+  return match ? match[1] : null
+}
+
+// ── 규칙(순수 함수): 위반 목록을 반환한다 ──────────────────
+
+function checkLayout(files: readonly SourceFile[]): string[] {
+  const violations: string[] = []
+  const modules = new Set<string>()
+  for (const { path: filePath } of files) {
+    const parts = filePath.split('/')
+    const fileName = parts.at(-1) ?? ''
+    if (!KEBAB_FILE.test(fileName)) violations.push(`${filePath}: kebab-case 파일명이 아님`)
+    if (parts.length - 1 > MAX_DEPTH) violations.push(`${filePath}: 깊이 ${MAX_DEPTH}단계 초과`)
+
+    if (parts.length === 1) {
+      if (!ROOT_FILES.includes(fileName)) violations.push(`${filePath}: src 루트 허용 파일 아님`)
+      continue
+    }
+    if (!ROOT_DIRS.includes(parts[0])) {
+      violations.push(`${filePath}: src 루트 허용 폴더(${ROOT_DIRS.join('·')}) 밖`)
+      continue
+    }
+    if (parts[0] === 'common') {
+      if (parts.length !== 3 || !COMMON_SUBDIRS.includes(parts[1])) {
+        violations.push(`${filePath}: common/<${COMMON_SUBDIRS.join('|')}>/x.ts 형식 아님`)
+      }
+      continue
+    }
+    // modules/<domain>/...
+    const domain = parts[1]
+    if (parts.length === 2) {
+      violations.push(`${filePath}: modules 바로 아래에 파일을 둘 수 없음`)
+      continue
+    }
+    modules.add(domain)
+    if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(domain)) {
+      violations.push(`modules/${domain}: kebab-case 모듈 폴더명이 아님`)
+    }
+    if (parts.length === 3 && !fileName.startsWith(`${domain}.`)) {
+      violations.push(`${filePath}: 모듈 루트 파일은 ${domain}.*.ts여야 함`)
+    }
+    if (parts.length === 4 && !MODULE_SUBDIRS.includes(parts[2])) {
+      violations.push(`${filePath}: 허용 하위 폴더(${MODULE_SUBDIRS.join('·')}) 밖`)
+    }
+  }
+
+  const paths = new Set(files.map((file) => file.path))
+  for (const domain of modules) {
+    for (const role of ['module', 'controller', 'service']) {
+      const expected = `modules/${domain}/${domain}.${role}.ts`
+      if (!paths.has(expected)) violations.push(`${expected}: 표준 3종 누락`)
+    }
+  }
+  return violations
+}
+
+function checkRelativeImportExtension(files: readonly SourceFile[]): string[] {
+  return collectEdges(files)
+    .filter((edge) => edge.target !== null && !/\.(?:js|json)$/.test(edge.specifier))
+    .map((edge) => `${edge.from} → '${edge.specifier}': 상대 import는 .js 확장자 필요`)
+}
+
+/** B-1: 타 모듈은 <d>.module.ts·<d>.service.ts만 import한다(src 루트 app.* 포함). */
+function checkModuleEncapsulation(files: readonly SourceFile[]): string[] {
+  const violations: string[] = []
+  for (const edge of collectEdges(files)) {
+    const targetModule = moduleOf(edge.target)
+    if (!targetModule || moduleOf(edge.from) === targetModule) continue
+    const publicSurface = [
+      `modules/${targetModule}/${targetModule}.module.ts`,
+      `modules/${targetModule}/${targetModule}.service.ts`,
+    ]
+    if (!publicSurface.includes(edge.target as string)) {
+      violations.push(`${edge.from} → ${edge.target}: 타 모듈 내부 직접 import`)
+    }
+  }
+  return violations
+}
+
+/** B-2: 금지 쌍(discovery ↔ catalog)은 어떤 파일도 서로 import하지 않는다. */
+function checkForbiddenPairs(files: readonly SourceFile[]): string[] {
+  const violations: string[] = []
+  for (const edge of collectEdges(files)) {
+    const fromModule = moduleOf(edge.from)
+    const targetModule = moduleOf(edge.target)
+    if (!fromModule || !targetModule) continue
+    const forbidden = FORBIDDEN_PAIRS.some(
+      ([a, b]) =>
+        (fromModule === a && targetModule === b) || (fromModule === b && targetModule === a),
+    )
+    if (forbidden)
+      violations.push(`${edge.from} → ${edge.target}: ${fromModule}↔${targetModule} 직접 의존 금지`)
+  }
+  return violations
+}
+
+/** B-3: forwardRef 사용 금지 + 모듈 간 순환 의존 금지. */
+function checkCycles(files: readonly SourceFile[]): string[] {
+  const violations = files
+    .filter((file) => /\bforwardRef\b/.test(stripComments(file.source)))
+    .map((file) => `${file.path}: forwardRef 사용 금지`)
+
+  const graph = new Map<string, Set<string>>()
+  for (const edge of collectEdges(files)) {
+    const fromModule = moduleOf(edge.from)
+    const targetModule = moduleOf(edge.target)
+    if (!fromModule || !targetModule || fromModule === targetModule) continue
+    if (!graph.has(fromModule)) graph.set(fromModule, new Set())
+    graph.get(fromModule)?.add(targetModule)
+  }
+
+  const state = new Map<string, 'visiting' | 'done'>()
+  const stack: string[] = []
+  const reported = new Set<string>()
+  const visit = (node: string) => {
+    state.set(node, 'visiting')
+    stack.push(node)
+    for (const next of graph.get(node) ?? []) {
+      if (state.get(next) === 'visiting') {
+        const cycle = [...stack.slice(stack.indexOf(next)), next].join(' → ')
+        if (!reported.has(cycle)) {
+          reported.add(cycle)
+          violations.push(`모듈 순환 의존: ${cycle}`)
+        }
+      } else if (!state.has(next)) {
+        visit(next)
+      }
+    }
+    stack.pop()
+    state.set(node, 'done')
+  }
+  for (const node of [...graph.keys()].sort()) if (!state.has(node)) visit(node)
+  return violations
+}
+
+/** domain/이 import할 수 있는 src 파일: 같은 모듈 domain/·dto/, common/util/ */
+function isDomainImportAllowed(from: string, target: string): boolean {
+  const domain = moduleOf(from)
+  return (
+    target.startsWith(`modules/${domain}/domain/`) ||
+    target.startsWith(`modules/${domain}/dto/`) ||
+    target.startsWith('common/util/')
+  )
+}
+
+/** B-4: domain/은 프레임워크·I/O·infra에 의존하지 않는다. */
+function checkDomainPurity(files: readonly SourceFile[]): string[] {
+  const violations: string[] = []
+  for (const file of files.filter((f) => /^modules\/[^/]+\/domain\//.test(f.path))) {
+    for (const specifier of extractSpecifiers(file.source)) {
+      const target = resolveRelative(file.path, specifier)
+      if (target === null) {
+        if (!DOMAIN_ALLOWED_PACKAGES.test(specifier)) {
+          violations.push(
+            `${file.path} → '${specifier}': domain/은 @aitube/contracts 외 패키지 import 금지`,
+          )
+        }
+      } else if (/^modules\/[^/]+\/infra\//.test(target)) {
+        violations.push(`${file.path} → ${target}: domain/에서 infra/ import 금지`)
+      } else if (!isDomainImportAllowed(file.path, target)) {
+        violations.push(
+          `${file.path} → ${target}: domain/은 같은 모듈 domain·dto와 common/util만 import`,
+        )
+      }
+    }
+    const code = stripComments(file.source)
+    if (/\bfetch\s*\(/.test(code)) violations.push(`${file.path}: domain/에서 fetch 호출 금지`)
+    if (/\bprocess\s*\.\s*env\b/.test(code))
+      violations.push(`${file.path}: domain/에서 process.env 접근 금지`)
+  }
+  return violations
+}
+
+/** B-5: common/은 modules/*를 import하지 않고 도메인 이름을 하드코딩하지 않는다. */
+function checkCommonPurity(files: readonly SourceFile[]): string[] {
+  const domains = new Set(KNOWN_DOMAINS)
+  for (const file of files) {
+    const domain = moduleOf(file.path)
+    if (domain) domains.add(domain)
+  }
+  const violations: string[] = []
+  for (const file of files.filter((f) => f.path.startsWith('common/'))) {
+    for (const specifier of extractSpecifiers(file.source)) {
+      const target = resolveRelative(file.path, specifier)
+      if (target && !target.startsWith('common/')) {
+        violations.push(`${file.path} → ${target}: common/ 밖 src import 금지`)
+      }
+    }
+    const literals = extractStringLiterals(file.source)
+    for (const domain of domains) {
+      const word = new RegExp(`(?<![A-Za-z])${domain}(?![A-Za-z])`, 'i')
+      if (literals.some((literal) => word.test(literal))) {
+        violations.push(`${file.path}: 도메인 이름 '${domain}' 하드코딩 금지`)
+      }
+    }
+  }
+  return violations
+}
+
+// ── 실제 src 로딩 ────────────────────────────────────────
+
+function loadSourceTree(root: string): { files: SourceFile[]; emptyDirs: string[] } {
+  const files: SourceFile[] = []
+  const emptyDirs: string[] = []
+  const walk = (dir: string): number => {
+    let count = 0
+    for (const entry of readdirSync(dir).sort()) {
+      const absolute = path.join(dir, entry)
+      if (statSync(absolute).isDirectory()) {
+        const nested = walk(absolute)
+        if (nested === 0) emptyDirs.push(path.relative(root, absolute).split(path.sep).join('/'))
+        count += nested
+      } else {
+        files.push({
+          path: path.relative(root, absolute).split(path.sep).join('/'),
+          source: readFileSync(absolute, 'utf8'),
+        })
+        count += 1
+      }
+    }
+    return count
+  }
+  walk(root)
+  return { files, emptyDirs }
+}
+
+const tree = loadSourceTree(SRC_DIR)
+
+// ── 실제 apps/api/src 검사 ───────────────────────────────
+
+describe('apps/api 구조 규칙 — 실제 src 검사', () => {
+  it('src 루트에 NestJS 표준 app.module·app.controller·app.service와 main.ts가 있다', () => {
+    const rootFiles = tree.files.filter((file) => !file.path.includes('/')).map((file) => file.path)
+    expect(rootFiles.sort()).toEqual(ROOT_FILES)
+  })
+
+  it('health 모듈이 modules/health 아래에 표준 3종으로 평면 배치되어 있다', () => {
+    const healthFiles = tree.files
+      .filter((file) => file.path.startsWith('modules/health/'))
+      .map((file) => file.path)
+    expect(healthFiles.sort()).toEqual([
+      'modules/health/health.controller.ts',
+      'modules/health/health.module.ts',
+      'modules/health/health.service.ts',
+    ])
+  })
+
+  it('모든 도메인 모듈이 표준 3종을 갖고 허용 하위 폴더(dto·domain·infra)와 깊이 상한을 지킨다', () => {
+    expect(checkLayout(tree.files)).toEqual([])
+  })
+
+  it('빈 폴더가 없다', () => {
+    expect(tree.emptyDirs).toEqual([])
+  })
+
+  it('상대 import는 ESM .js 확장자를 사용한다', () => {
+    expect(checkRelativeImportExtension(tree.files)).toEqual([])
+  })
+
+  it('B-1 타 모듈 내부(dto·domain·infra 등)를 직접 import하지 않는다', () => {
+    expect(checkModuleEncapsulation(tree.files)).toEqual([])
+  })
+
+  it('B-2 discovery와 catalog는 서로 어떤 파일도 import하지 않는다', () => {
+    expect(checkForbiddenPairs(tree.files)).toEqual([])
+  })
+
+  it('B-3 forwardRef와 모듈 간 순환 의존이 없다', () => {
+    expect(checkCycles(tree.files)).toEqual([])
+  })
+
+  it('B-4 domain/은 프레임워크·I/O·infra에 의존하지 않는다', () => {
+    expect(checkDomainPurity(tree.files)).toEqual([])
+  })
+
+  it('B-5 common/은 modules를 import하지 않고 도메인 이름을 하드코딩하지 않는다', () => {
+    expect(checkCommonPurity(tree.files)).toEqual([])
+  })
+})
+
+// ── 규칙 자체 검증(합성 사례) ─────────────────────────────
+
+const file = (filePath: string, source = ''): SourceFile => ({ path: filePath, source })
+const standardModule = (domain: string, serviceSource = ''): SourceFile[] => [
+  file(`modules/${domain}/${domain}.module.ts`),
+  file(`modules/${domain}/${domain}.controller.ts`),
+  file(`modules/${domain}/${domain}.service.ts`, serviceSource),
+]
+const rootFiles = ROOT_FILES.map((name) => file(name))
+
+describe('apps/api 구조 규칙 — 합성 위반 사례 자체 검증', () => {
+  it('import 지정자를 정적·동적·re-export·type import에서 추출하고 주석 속 import는 무시한다', () => {
+    const source = [
+      "import { A } from './a.js'",
+      "import type { B } from '../b.js'",
+      "import './side-effect.js'",
+      "export { C } from './c.js'",
+      "export * from './d.js'",
+      "const e = await import('./e.js')",
+      "// import { X } from './commented.js'",
+      "/* import { Y } from './block.js' */",
+      "const url = 'https://example.invalid/path' // import('./tail.js')",
+    ].join('\n')
+    expect(extractSpecifiers(source)).toEqual([
+      './a.js',
+      '../b.js',
+      './side-effect.js',
+      './c.js',
+      './d.js',
+      './e.js',
+    ])
+  })
+
+  it('표준 3종을 갖춘 확장 모듈(dto·domain·infra)은 구조 규칙을 통과한다', () => {
+    const files = [
+      ...rootFiles,
+      ...standardModule('discovery'),
+      file('modules/discovery/dto/discovery-preview.request.ts'),
+      file('modules/discovery/domain/channel-filter.ts'),
+      file('modules/discovery/infra/youtube-discovery.client.ts'),
+      file('common/http/no-store-headers.middleware.ts'),
+    ]
+    expect(checkLayout(files)).toEqual([])
+  })
+
+  it('표준 3종 누락·허용 외 하위 폴더·깊이 초과·전역 controllers 폴더·camelCase 파일을 잡아낸다', () => {
+    const files = [
+      ...rootFiles,
+      file('modules/catalog/catalog.module.ts'),
+      file('modules/catalog/catalog.service.ts'),
+      ...standardModule('review'),
+      file('modules/review/application/use-case.ts'),
+      file('modules/review/domain/rules/deep.ts'),
+      file('modules/review/domain/labelRules.ts'),
+      file('controllers/app-extra.controller.ts'),
+      file('common/misc.ts'),
+    ]
+    expect(checkLayout(files)).toEqual([
+      'modules/review/application/use-case.ts: 허용 하위 폴더(dto·domain·infra) 밖',
+      'modules/review/domain/rules/deep.ts: 깊이 3단계 초과',
+      'modules/review/domain/labelRules.ts: kebab-case 파일명이 아님',
+      'controllers/app-extra.controller.ts: src 루트 허용 폴더(common·modules) 밖',
+      'common/misc.ts: common/<config|http|util>/x.ts 형식 아님',
+      'modules/catalog/catalog.controller.ts: 표준 3종 누락',
+    ])
+  })
+
+  it('상대 import에 .js 확장자가 없으면 잡아낸다', () => {
+    const files = [file('modules/a/a.service.ts', "import { x } from './dto/x'")]
+    expect(checkRelativeImportExtension(files)).toHaveLength(1)
+  })
+
+  it('B-1 타 모듈의 module·service import는 허용하고 dto·domain·infra·controller 직접 import는 잡아낸다', () => {
+    const files = [
+      file(
+        'modules/review/review.service.ts',
+        [
+          "import { CatalogModule } from '../catalog/catalog.module.js'",
+          "import { CatalogService } from '../catalog/catalog.service.js'",
+          "import type { ChannelDto } from '../catalog/dto/channel.contract.js'",
+          "import { rule } from '../catalog/domain/rule.js'",
+          "import { CatalogController } from '../catalog/catalog.controller.js'",
+        ].join('\n'),
+      ),
+      file('app.module.ts', "import { x } from './modules/catalog/infra/repo.repository.js'"),
+      file('modules/catalog/catalog.service.ts', "import { rule } from './domain/rule.js'"),
+    ]
+    expect(checkModuleEncapsulation(files)).toEqual([
+      'modules/review/review.service.ts → modules/catalog/dto/channel.contract.ts: 타 모듈 내부 직접 import',
+      'modules/review/review.service.ts → modules/catalog/domain/rule.ts: 타 모듈 내부 직접 import',
+      'modules/review/review.service.ts → modules/catalog/catalog.controller.ts: 타 모듈 내부 직접 import',
+      'app.module.ts → modules/catalog/infra/repo.repository.ts: 타 모듈 내부 직접 import',
+    ])
+  })
+
+  it('B-2 discovery↔catalog는 공개 표면(module·service)이라도 양방향 모두 잡아낸다', () => {
+    const files = [
+      file(
+        'modules/discovery/discovery.service.ts',
+        "import { CatalogService } from '../catalog/catalog.service.js'",
+      ),
+      file(
+        'modules/catalog/catalog.module.ts',
+        "import { DiscoveryModule } from '../discovery/discovery.module.js'",
+      ),
+      file(
+        'modules/review/review.service.ts',
+        "import { CatalogService } from '../catalog/catalog.service.js'",
+      ),
+    ]
+    expect(checkForbiddenPairs(files)).toEqual([
+      'modules/discovery/discovery.service.ts → modules/catalog/catalog.service.ts: discovery↔catalog 직접 의존 금지',
+      'modules/catalog/catalog.module.ts → modules/discovery/discovery.module.ts: catalog↔discovery 직접 의존 금지',
+    ])
+  })
+
+  it('B-3 forwardRef 사용과 모듈 간 순환 의존을 잡아내고 주석 속 forwardRef는 무시한다', () => {
+    const files = [
+      file(
+        'modules/a/a.module.ts',
+        "import { forwardRef } from '@nestjs/common'\nimport { B } from '../b/b.module.js'",
+      ),
+      file(
+        'modules/b/b.module.ts',
+        "// forwardRef 쓰지 말 것\nimport { C } from '../c/c.service.js'",
+      ),
+      file('modules/c/c.service.ts', "import { A } from '../a/a.service.js'"),
+    ]
+    expect(checkCycles(files)).toEqual([
+      'modules/a/a.module.ts: forwardRef 사용 금지',
+      '모듈 순환 의존: a → b → c → a',
+    ])
+  })
+
+  it('B-4 domain/은 화이트리스트 밖 패키지(pg·ioredis·bullmq·axios·undici·node:*·@nestjs/*·rxjs)와 infra·서비스·fetch·process.env를 잡아낸다', () => {
+    const files = [
+      file(
+        'modules/discovery/domain/channel-filter.ts',
+        [
+          "import { Injectable } from '@nestjs/common'",
+          "import { readFile } from 'node:fs/promises'",
+          "import { get } from 'http'",
+          "import { map } from 'rxjs'",
+          "import { Pool } from 'pg'",
+          "import Redis from 'ioredis'",
+          "import { Queue } from 'bullmq'",
+          "import axios from 'axios'",
+          "import { request } from 'undici'",
+          "import { client } from '../infra/youtube-discovery.client.js'",
+          "import { DiscoveryService } from '../discovery.service.js'",
+          'const key = process.env.YOUTUBE_API_KEY',
+          'await fetch(url)',
+          '// process.env 와 fetch( 는 주석이면 무시',
+        ].join('\n'),
+      ),
+    ]
+    const at = 'modules/discovery/domain/channel-filter.ts'
+    const pkg = (name: string) =>
+      `${at} → '${name}': domain/은 @aitube/contracts 외 패키지 import 금지`
+    expect(checkDomainPurity(files)).toEqual([
+      pkg('@nestjs/common'),
+      pkg('node:fs/promises'),
+      pkg('http'),
+      pkg('rxjs'),
+      pkg('pg'),
+      pkg('ioredis'),
+      pkg('bullmq'),
+      pkg('axios'),
+      pkg('undici'),
+      `${at} → modules/discovery/infra/youtube-discovery.client.ts: domain/에서 infra/ import 금지`,
+      `${at} → modules/discovery/discovery.service.ts: domain/은 같은 모듈 domain·dto와 common/util만 import`,
+      `${at}: domain/에서 fetch 호출 금지`,
+      `${at}: domain/에서 process.env 접근 금지`,
+    ])
+  })
+
+  it('B-4 domain/은 같은 모듈 domain·dto, common/util, @aitube/contracts import만 허용한다', () => {
+    const files = [
+      file(
+        'modules/discovery/domain/channel-filter.ts',
+        [
+          "import { helper } from './keywords.js'",
+          "import type { Evaluation } from '../dto/discovery.contract.js'",
+          "import { clamp } from '../../../common/util/number.js'",
+          "import type { ChannelDto } from '@aitube/contracts'",
+          "import type { Rule } from '@aitube/contracts/discovery'",
+        ].join('\n'),
+      ),
+      file('modules/discovery/domain/keywords.ts', "const doc = 'fetch 없이 순수 함수'"),
+      file(
+        'modules/discovery/domain/other.ts',
+        "import type { X } from '../../catalog/dto/x.contract.js'",
+      ),
+    ]
+    expect(checkDomainPurity(files)).toEqual([
+      'modules/discovery/domain/other.ts → modules/catalog/dto/x.contract.ts: domain/은 같은 모듈 domain·dto와 common/util만 import',
+    ])
+  })
+
+  it('B-5 common/의 modules import와 문자열 리터럴 속 도메인 이름을 잡아낸다', () => {
+    const files = [
+      ...standardModule('discovery'),
+      file(
+        'common/http/admin-headers.middleware.ts',
+        [
+          "import { DiscoveryService } from '../../modules/discovery/discovery.service.js'",
+          "const prefix = '/admin/discovery'",
+          'const label = `Discovery 미리보기`',
+        ].join('\n'),
+      ),
+    ]
+    expect(checkCommonPurity(files)).toEqual([
+      'common/http/admin-headers.middleware.ts → modules/discovery/discovery.service.ts: common/ 밖 src import 금지',
+      "common/http/admin-headers.middleware.ts: 도메인 이름 'discovery' 하드코딩 금지",
+    ])
+  })
+
+  it('B-5 식별자·영문자로 이어진 단어(isHealthy·authorization·searchParams·props)와 주석은 오탐하지 않는다', () => {
+    const files = [
+      ...standardModule('health'),
+      ...standardModule('auth'),
+      ...standardModule('search'),
+      ...standardModule('ops'),
+      file(
+        'common/http/no-store-headers.middleware.ts',
+        [
+          "import { Injectable } from '@nestjs/common'",
+          'export const isHealthy = true',
+          "const header = request.headers['authorization']",
+          "const query = url.searchParams.get('q')",
+          'function render(props: { loops: number }) { return props.loops }',
+          "const message = 'unhealthy upstream; researched'",
+          '// health·auth·search·ops 는 주석이면 무시',
+          "export const NO_STORE = 'no-store'",
+        ].join('\n'),
+      ),
+    ]
+    expect(checkCommonPurity(files)).toEqual([])
+  })
+
+  it('B-5 영문자가 아닌 구분자(/ - _ 공백 .)로 둘러싸인 도메인 이름 리터럴은 잡아낸다', () => {
+    const files = [
+      ...standardModule('health'),
+      ...standardModule('auth'),
+      file('common/util/a.ts', "const a = 'health-check'"),
+      file('common/util/b.ts', 'const b = "x_auth_token"'),
+      file('common/util/c.ts', "const c = 'AUTH'"),
+    ]
+    expect(checkCommonPurity(files)).toEqual([
+      "common/util/a.ts: 도메인 이름 'health' 하드코딩 금지",
+      "common/util/b.ts: 도메인 이름 'auth' 하드코딩 금지",
+      "common/util/c.ts: 도메인 이름 'auth' 하드코딩 금지",
+    ])
+  })
+})

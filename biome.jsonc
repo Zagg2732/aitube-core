@@ -75,7 +75,14 @@
     }
   },
 
-  // ── 6. 린터 (코드 품질·버그 검사) ───────────────────────
+  // ── 6. CSS 파서 (Tailwind CSS v4 지시어: @theme·@apply·@utility 등) ──
+  "css": {
+    "parser": {
+      "tailwindDirectives": true
+    }
+  },
+
+  // ── 7. 린터 (코드 품질·버그 검사) ───────────────────────
   "linter": {
     "enabled": true,
     "rules": {
@@ -83,7 +90,7 @@
     }
   },
 
-  // ── 7. 코드 자동 정리 (Assist) ──────────────────────────
+  // ── 8. 코드 자동 정리 (Assist) ──────────────────────────
   "assist": {
     "enabled": true,
     "actions": {

@@ -1,0 +1,53 @@
+# 로컬 개발용 Postgres(pgvector)·Redis. 포트는 모두 127.0.0.1에만 바인딩한다.
+# 볼륨 이름은 Compose 프로젝트 접두어가 붙는다(aitube_aitube-pg-data 등).
+name: aitube
+
+services:
+  postgres:
+    image: pgvector/pgvector:0.8.7-pg16
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: aitube
+      POSTGRES_USER: aitube
+      # 로컬 전용 기본값(127.0.0.1 바인딩 전제)
+      POSTGRES_PASSWORD: ${AITUBE_PG_PASSWORD:-aitube_local}
+    ports:
+      - 127.0.0.1:${AITUBE_PG_PORT:-5432}:5432
+    volumes:
+      - aitube-pg-data:/var/lib/postgresql/data
+      - ./postgres/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      # -h 127.0.0.1: 최초 초기화 중 임시 서버(소켓 전용)를 준비 완료로 오인하지 않게 TCP로 확인
+      test: [ CMD-SHELL, pg_isready -h 127.0.0.1 -U aitube -d aitube ]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  redis:
+    image: redis:7.4.12-alpine
+    restart: unless-stopped
+    command:
+      [
+        redis-server,
+        --appendonly,
+        "yes",
+        --appendfsync,
+        everysec,
+        --maxmemory,
+        256mb,
+        --maxmemory-policy,
+        noeviction,
+      ]
+    ports:
+      - 127.0.0.1:${AITUBE_REDIS_PORT:-6379}:6379
+    volumes:
+      - aitube-redis-data:/data
+    healthcheck:
+      test: [ CMD, redis-cli, ping ]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+volumes:
+  aitube-pg-data:
+  aitube-redis-data:

@@ -18,7 +18,10 @@
     "verify:web": "npm run lint && npm run -w @aitube/web typecheck && npm run -w @aitube/web build && node -e \"for (const f of ['server.js', '.next/static']) require('node:fs').accessSync('apps/web/.next/standalone/apps/web/' + f)\" && npm run -w @aitube/web test",
     "infra:up": "docker compose -f infra/compose.yaml up -d --wait",
     "infra:down": "docker compose -f infra/compose.yaml down",
-    "verify:compose": "node scripts/verify-compose.mjs"
+    "verify:compose": "node scripts/verify-compose.mjs",
+    "db:generate": "npm run -w @aitube/api db:generate",
+    "db:migrate": "node --env-file-if-exists=.env.local apps/api/scripts/db-migrate.ts",
+    "verify:db": "node scripts/verify-db.mjs"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.9",

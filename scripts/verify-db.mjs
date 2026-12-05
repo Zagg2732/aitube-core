@@ -1,4 +1,4 @@
-// Postgres 기반(Ticket 07a) 검증: 개발 스택(aitube)과 분리된, 실행마다 고유한 Compose 프로젝트로 postgres만 띄운다.
+// DB 검증(Ticket 07a·07m): 개발 스택(aitube)과 분리된, 실행마다 고유한 Compose 프로젝트로 postgres·mongo만 띄운다.
 // 순서: 기동(healthy 대기) → 마이그레이션 → DB 테스트 → 마이그레이션 재실행이 no-op인지 확인 → 정리.
 // 정리(down -v)는 성공·실패·중단 신호(SIGINT·SIGTERM)와 무관하게 실행하고, 정리 실패나 잔여 리소스는 exit 1로 반영한다.
 // 신호를 받으면 진행 중인 자식(compose up 등)에 신호를 전달해 종료를 기다린 뒤에 정리한다.
@@ -26,17 +26,22 @@ const freePort = () =>
     })
   })
 
-// 사용자 셸의 AITUBE_PG_PASSWORD·DATABASE_URL과 무관하게 이 실행 전용 값으로 고정
+// 사용자 셸의 비밀번호·접속 URL 변수와 무관하게 이 실행 전용 값으로 고정
 const pgPort = await freePort()
-const pgPassword = 'aitube_verify'
+const mongoPort = await freePort()
+const password = 'aitube_verify'
 const env = {
   ...process.env,
   AITUBE_PG_PORT: pgPort,
-  AITUBE_PG_PASSWORD: pgPassword,
-  DATABASE_URL: `postgres://aitube:${pgPassword}@127.0.0.1:${pgPort}/aitube`,
+  AITUBE_PG_PASSWORD: password,
+  AITUBE_MONGO_PORT: mongoPort,
+  AITUBE_MONGO_PASSWORD: password,
+  DATABASE_URL: `postgres://aitube:${password}@127.0.0.1:${pgPort}/aitube`,
+  MONGODB_URI: `mongodb://aitube:${password}@127.0.0.1:${mongoPort}/aitube?authSource=admin`,
 }
 // DB 테스트는 이 전용 변수가 있어야만 쿼리한다(사용자 개발 DB 기본값으로 붙지 않도록)
 env.AITUBE_TEST_DATABASE_URL = env.DATABASE_URL
+env.AITUBE_TEST_MONGODB_URI = env.MONGODB_URI
 
 /** 진행 중인 자식 프로세스와 그 종료 Promise(신호 처리에서 종료를 기다릴 때 사용) */
 const children = new Map()
@@ -132,10 +137,10 @@ for (const [signal, code] of [
 const expected = journal.entries.length
 const steps = [
   [
-    '(1) postgres 기동(healthy)',
+    '(1) postgres·mongo 기동(healthy)',
     async () => {
-      await compose('up', '-d', '--wait', 'postgres')
-      return [true, `127.0.0.1:${pgPort}`]
+      await compose('up', '-d', '--wait', 'postgres', 'mongo')
+      return [true, `pg 127.0.0.1:${pgPort}, mongo 127.0.0.1:${mongoPort}`]
     },
   ],
   [

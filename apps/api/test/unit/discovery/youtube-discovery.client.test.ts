@@ -1,10 +1,29 @@
 import { describe, expect, it, vi } from 'vitest'
 import {
+  type RawLogEntry,
+  RawLogIncompleteError,
+  RawLogSaveError,
+  type RawLogSink,
   YouTubeDiscoveryClient,
   YouTubeQuotaExceededError,
 } from '../../../src/modules/discovery/infra/youtube-discovery.client.js'
 
 const API_KEY = 'synthetic-test-key'
+const noopSink: RawLogSink = { save: async () => {} }
+const capturingSink = () => {
+  const entries: RawLogEntry[] = []
+  const sink: RawLogSink = {
+    save: async (entry) => {
+      entries.push(entry)
+    },
+  }
+  return { entries, sink }
+}
+const failingSink: RawLogSink = {
+  save: async () => {
+    throw new Error('합성 저장 오류')
+  },
+}
 
 const jsonResponse = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
@@ -12,7 +31,7 @@ const jsonResponse = (body: unknown, status = 200) =>
 describe('YouTube 수집 클라이언트(YouTubeDiscoveryClient)', () => {
   it('검색은 1페이지 파라미터로 요청하고 키는 헤더로만 보낸다', async () => {
     const fetchImpl = vi.fn(async () => jsonResponse({ items: [{ id: { channelId: 'UCa' } }] }))
-    const client = new YouTubeDiscoveryClient(API_KEY, fetchImpl)
+    const client = new YouTubeDiscoveryClient(API_KEY, noopSink, fetchImpl)
 
     const result = await client.searchChannels('"AI 개발" -부업')
 
@@ -37,7 +56,7 @@ describe('YouTube 수집 클라이언트(YouTubeDiscoveryClient)', () => {
     const fetchImpl = vi.fn(async () => jsonResponse({ items: [] }))
     const ids = Array.from({ length: 50 }, (_, index) => `UC${index}`)
 
-    await new YouTubeDiscoveryClient(API_KEY, fetchImpl).getChannels(ids)
+    await new YouTubeDiscoveryClient(API_KEY, noopSink, fetchImpl).getChannels(ids)
 
     expect(fetchImpl).toHaveBeenCalledTimes(1)
     const [url] = fetchImpl.mock.calls[0] as unknown as [URL]
@@ -50,7 +69,7 @@ describe('YouTube 수집 클라이언트(YouTubeDiscoveryClient)', () => {
     const fetchImpl = vi.fn(async () =>
       jsonResponse({ error: { code: 403, errors: [{ reason: 'quotaExceeded' }] } }, 403),
     )
-    const client = new YouTubeDiscoveryClient(API_KEY, fetchImpl)
+    const client = new YouTubeDiscoveryClient(API_KEY, noopSink, fetchImpl)
 
     const error = await client.searchChannels('AI').catch((caught: Error) => caught)
 
@@ -77,7 +96,7 @@ describe('YouTube 수집 클라이언트(YouTubeDiscoveryClient)', () => {
     }
     const fetchImpl = vi.fn(async () => jsonResponse({ nextPageToken: 'synthNext', items: [item] }))
 
-    const result = await new YouTubeDiscoveryClient(API_KEY, fetchImpl).getRecentUploads(
+    const result = await new YouTubeDiscoveryClient(API_KEY, noopSink, fetchImpl).getRecentUploads(
       'UUsynthetic0001',
     )
 
@@ -99,7 +118,7 @@ describe('YouTube 수집 클라이언트(YouTubeDiscoveryClient)', () => {
       jsonResponse({ error: { code: 404, errors: [{ reason: 'playlistNotFound' }] } }, 404),
     )
 
-    const error = await new YouTubeDiscoveryClient(API_KEY, fetchImpl)
+    const error = await new YouTubeDiscoveryClient(API_KEY, noopSink, fetchImpl)
       .getRecentUploads('UUmissing')
       .catch((caught: Error) => caught)
 
@@ -124,7 +143,7 @@ describe('YouTube 수집 클라이언트(YouTubeDiscoveryClient)', () => {
       ),
     )
 
-    const error = await new YouTubeDiscoveryClient(API_KEY, fetchImpl)
+    const error = await new YouTubeDiscoveryClient(API_KEY, noopSink, fetchImpl)
       .getRecentUploads('UUsynthetic0001')
       .catch((caught: Error) => caught)
 
@@ -141,7 +160,7 @@ describe('YouTube 수집 클라이언트(YouTubeDiscoveryClient)', () => {
       ),
     )
 
-    const error = await new YouTubeDiscoveryClient(API_KEY, fetchImpl)
+    const error = await new YouTubeDiscoveryClient(API_KEY, noopSink, fetchImpl)
       .searchChannels('AI')
       .catch((caught: Error) => caught)
 
@@ -149,5 +168,179 @@ describe('YouTube 수집 클라이언트(YouTubeDiscoveryClient)', () => {
       'YouTube search.list 요청 실패: 403 forbidden Key [REDACTED] is blocked.',
     )
     expect((error as Error).message).not.toContain(API_KEY)
+  })
+
+  it('원본 저장이 reject하면 성공 응답이어도 결과 없이 저장 실패 오류로 throw한다', async () => {
+    const fetchImpl = vi.fn(async () => jsonResponse({ items: [{ id: { channelId: 'UCa' } }] }))
+    const client = new YouTubeDiscoveryClient(API_KEY, failingSink, fetchImpl)
+
+    const outcome = await client.searchChannels('AI').then(
+      (result) => ({ result }),
+      (error: Error) => ({ error }),
+    )
+
+    expect(outcome).not.toHaveProperty('result')
+    expect((outcome as { error: Error }).error).toBeInstanceOf(RawLogSaveError)
+    expect((outcome as { error: Error }).error.message).toContain('합성 저장 오류')
+  })
+
+  it('실패 응답의 원본 저장도 reject하면 저장 실패 오류가 우선하고 두 원인을 모두 담는다', async () => {
+    const fetchImpl = vi.fn(async () =>
+      jsonResponse({ error: { code: 403, errors: [{ reason: 'quotaExceeded' }] } }, 403),
+    )
+    const client = new YouTubeDiscoveryClient(API_KEY, failingSink, fetchImpl)
+
+    const error = await client.searchChannels('AI').catch((caught: Error) => caught)
+
+    expect(error).toBeInstanceOf(RawLogSaveError)
+    expect(error).not.toBeInstanceOf(YouTubeQuotaExceededError)
+    expect((error as Error).message).toContain('합성 저장 오류')
+    expect((error as Error).message).toContain('쿼터를 초과')
+  })
+
+  it('형식이 어긋난 오류 본문도 먼저 저장하고, 포매터 예외 없이 일반 오류로 throw한다', async () => {
+    const weirdBodies = [
+      { error: { code: 400, details: 'not-an-array', errors: [null] } },
+      { error: { code: 400, details: [null, { reason: 5 }, 'x'], errors: 'nope', message: 7 } },
+      { error: 'plain string error' },
+      [null],
+      null,
+    ]
+    for (const weird of weirdBodies) {
+      const { entries, sink } = capturingSink()
+      const client = new YouTubeDiscoveryClient(API_KEY, sink, async () => jsonResponse(weird, 400))
+
+      const error = await client.searchChannels('AI').catch((caught: Error) => caught)
+
+      expect(entries).toHaveLength(1)
+      expect(entries[0]).toMatchObject({ ok: false, status: 400, body: weird })
+      expect(error).toBeInstanceOf(Error)
+      expect(error).not.toBeInstanceOf(TypeError)
+      expect(error).not.toBeInstanceOf(RawLogSaveError)
+      expect((error as Error).message).toContain('search.list 요청 실패: 400')
+    }
+  })
+
+  it('형식이 어긋난 오류 본문에서 저장도 실패하면 RawLogSaveError로 전파한다', async () => {
+    const weird = { error: { details: [null], errors: [null] } }
+    const client = new YouTubeDiscoveryClient(API_KEY, failingSink, async () =>
+      jsonResponse(weird, 500),
+    )
+
+    const error = await client.searchChannels('AI').catch((caught: Error) => caught)
+
+    expect(error).toBeInstanceOf(RawLogSaveError)
+    expect((error as Error).message).toContain('합성 저장 오류')
+    expect((error as Error).message).toContain('500')
+  })
+
+  it('JSON 이스케이프로 온 키와 params에 든 키도 디코딩된 값 기준으로 [REDACTED] 처리해 저장한다', async () => {
+    // "synthetic-test-key"의 첫 글자를 s로 이스케이프한 원문(문자열 치환으로는 잡히지 않는 형태)
+    const escapedKey = `\\u0073${API_KEY.slice(1)}`
+    const text = `{"items":[],"note":"echo ${escapedKey}","${escapedKey}":{"nested":["${escapedKey}"]}}`
+    const { entries, sink } = capturingSink()
+    const client = new YouTubeDiscoveryClient(
+      API_KEY,
+      sink,
+      async () => new Response(text, { status: 200 }),
+    )
+
+    await client.searchChannels(`AI ${API_KEY}`)
+
+    expect(text).not.toContain(API_KEY)
+    expect(JSON.stringify(entries[0])).not.toContain(API_KEY)
+    expect(entries[0].body).toEqual({
+      items: [],
+      note: 'echo [REDACTED]',
+      '[REDACTED]': { nested: ['[REDACTED]'] },
+    })
+    expect(entries[0].params.q).toBe('AI [REDACTED]')
+  })
+
+  it('저장 실패 오류는 키를 치환한 메시지만 담고 원본 예외를 cause로 붙이지 않는다', async () => {
+    const leakingSink: RawLogSink = {
+      save: async () => {
+        throw new Error(`저장소 오류 ${API_KEY}`)
+      },
+    }
+    const client = new YouTubeDiscoveryClient(API_KEY, leakingSink, async () =>
+      jsonResponse({ items: [] }),
+    )
+
+    const error = await client.searchChannels('AI').catch((caught: Error) => caught)
+
+    expect(error).toBeInstanceOf(RawLogSaveError)
+    expect((error as Error).message).toBe('원본 로그 저장 실패: 저장소 오류 [REDACTED]')
+    expect((error as Error).cause).toBeUndefined()
+  })
+
+  it('응답 본문 스트림이 실패하면 body:null·ok:false로 기록을 시도하고 수집 중단 오류로 throw한다', async () => {
+    const brokenBody = () =>
+      new ReadableStream({
+        start(controller) {
+          controller.error(new Error(`합성 스트림 오류 ${API_KEY}`))
+        },
+      })
+    for (const status of [503, 200]) {
+      const { entries, sink } = capturingSink()
+      const client = new YouTubeDiscoveryClient(
+        API_KEY,
+        sink,
+        async () => new Response(brokenBody(), { status }),
+      )
+
+      const error = await client.searchChannels('AI').catch((caught: Error) => caught)
+
+      expect(entries).toHaveLength(1)
+      expect(entries[0]).toMatchObject({ status, ok: false, body: null })
+      expect(entries[0].bodyReadError).toContain('합성 스트림 오류 [REDACTED]')
+      expect(error).toBeInstanceOf(RawLogIncompleteError)
+      expect(error).toBeInstanceOf(RawLogSaveError)
+      expect((error as Error).message).toContain('실패 기록은 저장됨')
+      expect((error as Error).message).not.toContain(API_KEY)
+    }
+
+    // 실패 기록 저장까지 실패해도 같은 중단 오류이고 두 원인을 모두 담는다
+    const client = new YouTubeDiscoveryClient(
+      API_KEY,
+      failingSink,
+      async () => new Response(brokenBody(), { status: 503 }),
+    )
+    const error = await client.searchChannels('AI').catch((caught: Error) => caught)
+    expect(error).toBeInstanceOf(RawLogIncompleteError)
+    expect((error as Error).message).toContain('합성 스트림 오류')
+    expect((error as Error).message).toContain('합성 저장 오류')
+  })
+
+  it('요청 단계 오류는 키를 치환한 새 오류로 바꾸고 cause를 붙이지 않으며 저장하지 않는다', async () => {
+    const { entries, sink } = capturingSink()
+    const fetchImpl = async () => {
+      throw new TypeError(`Headers.append: "${API_KEY}" is an invalid header value.`)
+    }
+    const client = new YouTubeDiscoveryClient(API_KEY, sink, fetchImpl)
+
+    const error = await client.searchChannels('AI').catch((caught: Error) => caught)
+
+    expect(error).toBeInstanceOf(Error)
+    expect(error).not.toBeInstanceOf(RawLogSaveError)
+    expect((error as Error).message).toContain('요청 단계')
+    expect((error as Error).message).toContain('"[REDACTED]" is an invalid header value')
+    expect((error as Error).message).not.toContain(API_KEY)
+    expect((error as Error).cause).toBeUndefined()
+    expect(entries).toHaveLength(0)
+  })
+
+  it('헤더에 넣을 수 없는 키는 생성 시점에 키 원문 없이 거절한다', () => {
+    for (const badKey of ['', 'bad key', 'bad\nkey', 'badékey']) {
+      let caught: unknown
+      try {
+        new YouTubeDiscoveryClient(badKey, noopSink, fetch)
+      } catch (error) {
+        caught = error
+      }
+      expect(caught).toBeInstanceOf(Error)
+      expect((caught as Error).message).toContain('키 형식')
+      if (badKey) expect((caught as Error).message).not.toContain(badKey)
+    }
   })
 })

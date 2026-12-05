@@ -11,16 +11,54 @@ export interface YouTubeListResponse<T> {
 /** 403 quotaExceeded. 호출 측이 즉시 중단할지 판단할 수 있게 구분한다. */
 export class YouTubeQuotaExceededError extends Error {}
 
+/** 가공 전 원본 응답 1건. API 키와 요청·응답 헤더는 담지 않는다(body의 키 문자열은 [REDACTED]). */
+export interface RawLogEntry {
+  resource: string
+  params: Record<string, string>
+  status: number
+  ok: boolean
+  body: unknown
+  /** 응답 헤더는 받았지만 본문을 읽지 못한 경우의 사유(키 치환). 이때 body는 null, ok는 false. */
+  bodyReadError?: string
+  fetchedAt: Date
+  durationMs: number
+}
+
+/** 원본 응답 저장소. reject하면 클라이언트는 결과를 돌려주지 않는다(fail-closed). */
+export interface RawLogSink {
+  save(entry: RawLogEntry): Promise<void>
+}
+
+/** 원본 저장 실패. 호출 측이 API 오류와 구분해 즉시 중단할 수 있게 한다. */
+export class RawLogSaveError extends Error {}
+
+/**
+ * 응답 본문을 읽지 못해 원본을 온전히 남길 수 없음. 실패 기록 저장 성공 여부와 무관하게 던진다.
+ * RawLogSaveError를 상속하므로 호출 측의 같은 중단 조건(instanceof RawLogSaveError)에 걸린다.
+ */
+export class RawLogIncompleteError extends RawLogSaveError {}
+
+/** 헤더 값으로 보낼 수 있는 키 형식(보이는 ASCII). 어긋나면 키 원문 없이 시작 단계에서 거절한다. */
+const API_KEY_FORMAT = /^[\x21-\x7E]+$/
+
 /**
  * YouTube Data API v3 live 호출(search.list·channels.list·playlistItems.list). 재시도 없이 실패 즉시 throw한다.
- * API 키는 X-goog-api-key 헤더로만 보내며 URL·오류 메시지에 싣지 않는다.
+ * API 키는 X-goog-api-key 헤더로만 보내며 URL·오류 메시지·원본 로그에 싣지 않는다.
+ * 모든 응답(성공·실패)을 가공 전에 sink에 저장하고, 저장이 끝난 뒤에만 결과를 돌려준다.
  */
 export class YouTubeDiscoveryClient {
   readonly #apiKey: string
+  readonly #sink: RawLogSink
   readonly #fetchImpl: typeof fetch
 
-  constructor(apiKey: string, fetchImpl: typeof fetch = fetch) {
+  constructor(apiKey: string, sink: RawLogSink, fetchImpl: typeof fetch = fetch) {
+    if (!API_KEY_FORMAT.test(apiKey)) {
+      throw new Error(
+        'YouTube API 키 형식이 올바르지 않습니다(공백·제어문자·비ASCII 불가, 값은 출력하지 않음).',
+      )
+    }
     this.#apiKey = apiKey
+    this.#sink = sink
     this.#fetchImpl = fetchImpl
   }
 
@@ -58,9 +96,122 @@ export class YouTubeDiscoveryClient {
   async #get<T>(resource: string, params: Record<string, string>): Promise<YouTubeListResponse<T>> {
     const url = new URL(`${BASE_URL}/${resource}`)
     url.search = new URLSearchParams(params).toString()
-    const response = await this.#fetchImpl(url, { headers: { 'X-goog-api-key': this.#apiKey } })
-    if (!response.ok) throw await toError(resource, response, this.#apiKey)
-    return (await response.json()) as YouTubeListResponse<T>
+    const startedAt = performance.now()
+    const fetchedAt = new Date()
+    // 요청 단계(헤더 생성·네트워크) 오류는 키 원문이 섞일 수 있어 치환한 메시지로 새로 만든다(cause 없음).
+    // 응답이 없으므로 저장할 원본도 없다.
+    let response: Response
+    try {
+      response = await this.#fetchImpl(url, { headers: { 'X-goog-api-key': this.#apiKey } })
+    } catch (error) {
+      throw new Error(
+        `YouTube ${resource}.list 요청 실패(요청 단계): ${redact(messageOf(error), this.#apiKey)}`,
+      )
+    }
+
+    // 본문 읽기 실패: 받은 정보만으로 기록을 시도한 뒤, 저장 성공 여부와 무관하게 수집을 중단시킨다.
+    let text: string
+    try {
+      text = await response.text()
+    } catch (error) {
+      const reason = redact(messageOf(error), this.#apiKey)
+      const saveFailure = await this.#save({
+        resource,
+        params: redactDeep(params, this.#apiKey) as Record<string, string>,
+        status: response.status,
+        ok: false,
+        body: null,
+        bodyReadError: reason,
+        fetchedAt,
+        durationMs: Math.round(performance.now() - startedAt),
+      })
+      throw new RawLogIncompleteError(
+        `YouTube ${resource}.list 응답 본문 읽기 실패(${response.status}): ${reason}. 원본을 온전히 저장할 수 없어 수집을 중단합니다` +
+          (saveFailure === null
+            ? '(실패 기록은 저장됨).'
+            : ` (실패 기록 저장도 실패: ${saveFailure}).`),
+      )
+    }
+    const body = parseJson(text)
+
+    // 1) 오류 메시지 포매팅보다 먼저 저장한다. 키는 디코딩된 값(파싱 결과·params) 기준으로 제거한다.
+    const saveFailure = await this.#save({
+      resource,
+      params: redactDeep(params, this.#apiKey) as Record<string, string>,
+      status: response.status,
+      ok: response.ok,
+      body: redactDeep(body, this.#apiKey),
+      fetchedAt,
+      durationMs: Math.round(performance.now() - startedAt),
+    })
+
+    // 2) 저장 후에 오류를 만든다. 포매팅은 예외를 내지 않는다(toError 방어 + 실패 시 최소 메시지).
+    const apiError = response.ok ? null : safeToError(resource, response.status, body, this.#apiKey)
+
+    // 3) 저장 실패가 우선. 원본 예외는 cause로 붙이지 않는다(CLI 출력에 비밀이 남지 않게).
+    if (saveFailure !== null) {
+      throw new RawLogSaveError(
+        apiError
+          ? `원본 로그 저장 실패: ${saveFailure} (YouTube 응답 오류: ${apiError.message})`
+          : `원본 로그 저장 실패: ${saveFailure}`,
+      )
+    }
+    if (apiError) throw apiError
+    if (typeof body === 'string') {
+      throw new Error(`YouTube ${resource}.list 응답이 JSON이 아닙니다(${response.status}).`)
+    }
+    return body as YouTubeListResponse<T>
+  }
+
+  /** 저장을 시도하고, 실패하면 키를 치환한 사유 문자열을 돌려준다(성공이면 null). */
+  async #save(entry: RawLogEntry): Promise<string | null> {
+    try {
+      await this.#sink.save(entry)
+      return null
+    } catch (error) {
+      return redact(messageOf(error), this.#apiKey)
+    }
+  }
+}
+
+const messageOf = (error: unknown) => String((error as Error)?.message ?? error)
+
+const redact = (text: string, apiKey: string) =>
+  apiKey ? text.replaceAll(apiKey, '[REDACTED]') : text
+
+/** 파싱된 값의 모든 문자열(객체 키 포함)에서 키를 [REDACTED]로 바꾼다. JSON 이스케이프로 온 키도 디코딩 후라 잡힌다. */
+function redactDeep(value: unknown, apiKey: string): unknown {
+  if (typeof value === 'string') return redact(value, apiKey)
+  if (Array.isArray(value)) return value.map((item) => redactDeep(item, apiKey))
+  if (value !== null && typeof value === 'object') {
+    return Object.fromEntries(
+      Object.entries(value).map(([key, item]) => [redact(key, apiKey), redactDeep(item, apiKey)]),
+    )
+  }
+  return value
+}
+
+/** JSON이면 파싱 결과, 아니면 원문 문자열(원본 로그에 그대로 남긴다) */
+function parseJson(text: string): unknown {
+  try {
+    return JSON.parse(text)
+  } catch {
+    return text
+  }
+}
+
+const asRecord = (value: unknown): Record<string, unknown> | undefined =>
+  value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined
+const asString = (value: unknown): string | undefined =>
+  typeof value === 'string' && value !== '' ? value : undefined
+
+function safeToError(resource: string, status: number, parsed: unknown, apiKey: string): Error {
+  try {
+    return toError(resource, status, parsed, apiKey)
+  } catch {
+    return new Error(`YouTube ${resource}.list 요청 실패: ${status}`)
   }
 }
 
@@ -68,24 +219,25 @@ export class YouTubeDiscoveryClient {
  * 상태 코드·reason·details reason·Google 오류 message를 쓴다(URL은 싣지 않음).
  * message에 키 문자열이 섞여 와도 [REDACTED]로 치환한다.
  */
-async function toError(resource: string, response: Response, apiKey: string): Promise<Error> {
-  const body = (await response.json().catch(() => null)) as {
-    error?: { message?: string; errors?: { reason?: string }[]; details?: { reason?: string }[] }
-  } | null
-  const reason = body?.error?.errors?.[0]?.reason
-  if (response.status === 403 && reason === 'quotaExceeded') {
+function toError(resource: string, status: number, parsed: unknown, apiKey: string): Error {
+  const error = asRecord(asRecord(parsed)?.error)
+  const errors = Array.isArray(error?.errors) ? error.errors : []
+  const reason = asString(asRecord(errors[0])?.reason)
+  if (status === 403 && reason === 'quotaExceeded') {
     return new YouTubeQuotaExceededError(
       'YouTube API 일일 쿼터를 초과했습니다(403 quotaExceeded). 쿼터가 초기화된 뒤(태평양 시간 자정) 다시 시도하세요.',
     )
   }
-  const details = (body?.error?.details ?? []).map((detail) => detail.reason).filter(Boolean)
+  const details = (Array.isArray(error?.details) ? error.details : [])
+    .map((detail) => asString(asRecord(detail)?.reason))
+    .filter((detail) => detail !== undefined)
   const message = [
-    `YouTube ${resource}.list 요청 실패: ${response.status}`,
+    `YouTube ${resource}.list 요청 실패: ${status}`,
     reason,
     details.length > 0 ? `(${details.join(', ')})` : undefined,
-    body?.error?.message,
+    asString(error?.message),
   ]
     .filter(Boolean)
     .join(' ')
-  return new Error(apiKey ? message.replaceAll(apiKey, '[REDACTED]') : message)
+  return new Error(redact(message, apiKey))
 }

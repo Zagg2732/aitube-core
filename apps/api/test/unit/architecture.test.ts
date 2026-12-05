@@ -10,7 +10,7 @@ const SRC_DIR = path.resolve(import.meta.dirname, '../../src')
 const ROOT_FILES = ['app.controller.ts', 'app.module.ts', 'app.service.ts', 'main.ts']
 const ROOT_DIRS = ['common', 'modules']
 const MODULE_SUBDIRS = ['dto', 'domain', 'infra']
-const COMMON_SUBDIRS = ['config', 'database', 'http', 'util']
+const COMMON_SUBDIRS = ['config', 'database', 'http', 'mongo', 'util']
 const MAX_DEPTH = 3 // modules/<domain>/<role>/x.ts
 const FORBIDDEN_PAIRS: ReadonlyArray<readonly [string, string]> = [['discovery', 'catalog']]
 const KNOWN_DOMAINS = ['discovery', 'catalog']
@@ -475,7 +475,7 @@ describe('apps/api 구조 규칙 — 합성 위반 사례 자체 검증', () => 
       'modules/review/domain/rules/deep.ts: 깊이 3단계 초과',
       'modules/review/domain/labelRules.ts: kebab-case 파일명이 아님',
       'controllers/app-extra.controller.ts: src 루트 허용 폴더(common·modules) 밖',
-      'common/misc.ts: common/<config|database|http|util>/x.ts 형식 아님',
+      'common/misc.ts: common/<config|database|http|mongo|util>/x.ts 형식 아님',
       'modules/catalog/catalog.controller.ts: 표준 3종 누락',
     ])
   })

@@ -23,6 +23,7 @@ const env = {
   ...process.env,
   AITUBE_PG_PORT: await freePort(),
   AITUBE_REDIS_PORT: await freePort(),
+  AITUBE_MONGO_PORT: await freePort(),
 }
 const docker = async (...args) =>
   (await run('docker', args, { env, encoding: 'utf8' })).stdout.trim()
@@ -100,6 +101,7 @@ const checks = [
       const bindings = [
         await compose('port', 'postgres', '5432'),
         await compose('port', 'redis', '6379'),
+        await compose('port', 'mongo', '27017'),
       ]
       return [bindings.every((binding) => binding.startsWith('127.0.0.1:')), bindings.join(' ')]
     },

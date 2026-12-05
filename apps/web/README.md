@@ -1,0 +1,13 @@
+# @aitube/web
+
+## 환경 변수 (서버 전용, 요청 시점에 읽음)
+
+| 변수                    | 의미                                                                                                   | 예시             |
+| ----------------------- | ------------------------------------------------------------------------------------------------------ | ---------------- |
+| `AITUBE_GCP_PROJECT_ID` | 어드민 사이드바 "API 할당량 ↗" 링크가 여는 GCP 프로젝트 ID입니다. 비어 있으면 "미설정"으로 표시합니다. | `my-project-123` |
+| `AITUBE_GCP_AUTHUSER`   | (선택) 브라우저에서 몇 번째 구글 계정으로 열지 정하는 순번입니다. 기기마다 다를 수 있습니다.           | `0`, `1`         |
+
+값을 넣을 위치는 실행 방식에 따라 다릅니다.
+
+- **`next dev` 실행 시**: `apps/web/.env.local`에 넣습니다. Next는 `apps/web/` 폴더의 `.env*`만 읽습니다. 루트 `aitube-core/.env.local`은 수집 스크립트용이라 web이 읽지 않습니다.
+- **standalone(`server.js`) 실행 시**: `.env.local`은 산출물에 복사되지 않습니다. 서버를 시작할 때 환경 변수로 넘깁니다. 예(`apps/web` 폴더에서 실행): `HOSTNAME=127.0.0.1 PORT=3011 AITUBE_GCP_PROJECT_ID=my-project-123 node .next/standalone/apps/web/server.js`

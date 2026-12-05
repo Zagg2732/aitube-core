@@ -1,5 +1,7 @@
 import type { Metadata } from 'next'
 import Link from 'next/link'
+import { Suspense } from 'react'
+import { QuotaConsoleLink } from '@/features/quota/components/QuotaConsoleLink'
 
 export const metadata: Metadata = {
   title: 'aitube 어드민',
@@ -26,6 +28,10 @@ export default function AdminLayout({ children }: LayoutProps<'/admin'>) {
               <span className="text-xs">예정</span>
             </span>
           ))}
+          {/* 요청 시점 env를 읽는 링크만 Suspense로 감싸 레이아웃 나머지는 그대로 둔다 */}
+          <Suspense fallback={<span className="px-3 py-2 text-xs text-zinc-400">API 할당량</span>}>
+            <QuotaConsoleLink />
+          </Suspense>
         </nav>
       </aside>
       <main className="flex-1 p-8">{children}</main>

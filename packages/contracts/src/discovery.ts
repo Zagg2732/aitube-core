@@ -55,6 +55,20 @@ export interface ChannelEvaluation {
   signals: ChannelSignals
 }
 
+/** 채널의 최근 업로드 1편(playlistItems.list 저장본에서 추림) */
+export interface RecentVideo {
+  videoId: string
+  title: string
+  description: string
+  publishedAt: string | null
+  thumbnailUrl: string | null
+}
+
+/** 프리뷰 화면의 채널 1개 = 1차 필터 결과 + 최근 영상(최대 10편, 최신순) */
+export interface DiscoveryPreviewChannel extends ChannelEvaluation {
+  recentVideos: RecentVideo[]
+}
+
 export interface DiscoveryPreviewResponse {
   ruleVersion: 'v1'
   evaluatedAt: string
@@ -63,5 +77,5 @@ export interface DiscoveryPreviewResponse {
   duplicateChannelCount: number
   missingChannelIds: string[]
   summary: { total: number; pass: number; review: number; reject: number }
-  channels: ChannelEvaluation[]
+  channels: DiscoveryPreviewChannel[]
 }

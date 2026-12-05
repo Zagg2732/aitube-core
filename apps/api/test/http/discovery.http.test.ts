@@ -106,6 +106,104 @@ describe('GET /admin/discovery/preview', () => {
     ])
   })
 
+  it('영상 파일 2개 누적: 채널별로 묶고 같은 영상은 최신 파일, 게시일 내림차순 최대 10편', async () => {
+    const dir = await mkdtemp(path.join(sampleDir, 'uploads-'))
+    await writeFile(
+      path.join(dir, '채널검색_response.json'),
+      JSON.stringify({ items: [{ id: { channelId: 'UCa' } }, { id: { channelId: 'UCb' } }] }),
+    )
+    await writeFile(
+      path.join(dir, '채널상세_response.json'),
+      JSON.stringify({ items: [syntheticChannel({ id: 'UCa' }), syntheticChannel({ id: 'UCb' })] }),
+    )
+    // 합성 playlistItem (가짜 ID·제목). v1은 가장 최근 영상이고 두 파일에 모두 있다
+    const video = (channelId: string, videoId: string, day: number, title = `합성 ${videoId}`) => ({
+      id: `PLI${videoId}`,
+      snippet: {
+        channelId,
+        title,
+        description: `${videoId} 설명`,
+        publishedAt: '2026-01-01T00:00:00Z',
+        thumbnails: { default: { url: `https://example.invalid/${videoId}.jpg` } },
+      },
+      contentDetails: {
+        videoId,
+        videoPublishedAt: `2026-11-${String(day).padStart(2, '0')}T00:00:00Z`,
+      },
+    })
+    const uploads = (items: unknown[]) => JSON.stringify({ items, failures: [] })
+    await writeFile(
+      path.join(dir, '채널동영상목록_response_20261205_000000.json'),
+      uploads([
+        video('UCa', 'v1', 30, '옛 제목'),
+        ...[2, 3, 4, 5, 6].map((n) => video('UCa', `v${n}`, n)),
+        video('UCb', 'vb1', 1),
+      ]),
+    )
+    await writeFile(
+      path.join(dir, '채널동영상목록_response_20261205_120000.json'),
+      uploads([
+        video('UCa', 'v1', 30, '새 제목'),
+        ...[7, 8, 9, 10, 11, 12].map((n) => video('UCa', `v${n}`, n)),
+      ]),
+    )
+    process.env.YOUTUBE_SAMPLE_DIR = dir
+
+    const body = (await (await fetch(previewUrl)).json()) as DiscoveryPreviewResponse
+    const [channelA, channelB] = body.channels
+
+    expect(channelA.recentVideos.map((recent) => recent.videoId)).toEqual([
+      'v1',
+      'v12',
+      'v11',
+      'v10',
+      'v9',
+      'v8',
+      'v7',
+      'v6',
+      'v5',
+      'v4',
+    ])
+    expect(channelA.recentVideos[0]).toEqual({
+      videoId: 'v1',
+      title: '새 제목',
+      description: 'v1 설명',
+      publishedAt: '2026-11-30T00:00:00Z',
+      thumbnailUrl: 'https://example.invalid/v1.jpg',
+    })
+    expect(channelB.recentVideos.map((recent) => recent.videoId)).toEqual(['vb1'])
+  })
+
+  it('REJECT 채널은 영상 파일에 그 채널 영상이 남아 있어도 recentVideos가 빈 배열이다', async () => {
+    const dir = await mkdtemp(path.join(sampleDir, 'reject-'))
+    await writeFile(
+      path.join(dir, '채널검색_response.json'),
+      JSON.stringify({ items: [{ id: { channelId: 'UCrejected' } }] }),
+    )
+    await writeFile(
+      path.join(dir, '채널상세_response.json'),
+      JSON.stringify({ items: [syntheticChannel({ id: 'UCrejected', subscriberCount: '10' })] }),
+    )
+    await writeFile(
+      path.join(dir, '채널동영상목록_response_20261205_000000.json'),
+      JSON.stringify({
+        items: [
+          {
+            snippet: { channelId: 'UCrejected', title: '합성 영상' },
+            contentDetails: { videoId: 'vrej1', videoPublishedAt: '2026-11-01T00:00:00Z' },
+          },
+        ],
+      }),
+    )
+    process.env.YOUTUBE_SAMPLE_DIR = dir
+
+    const body = (await (await fetch(previewUrl)).json()) as DiscoveryPreviewResponse
+
+    expect(body.channels.map((channel) => [channel.decision, channel.recentVideos])).toEqual([
+      ['reject', []],
+    ])
+  })
+
   it('YOUTUBE_SAMPLE_DIR가 없으면 503을 반환한다', async () => {
     const response = await fetch(previewUrl)
     expect(response.status).toBe(503)

@@ -9,7 +9,13 @@ export class DiscoveryService {
 
   async preview(): Promise<DiscoveryPreviewResponse> {
     const sample = await this.sampleClient.loadChannels()
-    const channels = sample.channels.map(evaluateChannel)
+    const uploads = await this.sampleClient.loadRecentUploads()
+    // REJECT 채널은 이전 파일에 영상이 남아 있어도 항상 빈 배열
+    const channels = sample.channels.map((channel) => {
+      const evaluation = evaluateChannel(channel)
+      const recentVideos = evaluation.decision === 'reject' ? [] : (uploads.get(channel.id) ?? [])
+      return { ...evaluation, recentVideos }
+    })
 
     const summary = { total: channels.length, pass: 0, review: 0, reject: 0 }
     for (const channel of channels) summary[channel.decision] += 1

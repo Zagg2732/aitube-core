@@ -1,4 +1,5 @@
-import type { ChannelEvaluation } from '@aitube/contracts'
+import type { DiscoveryPreviewChannel } from '@aitube/contracts'
+import { RecentVideos } from './RecentVideos'
 
 const count = (value: number | null, empty: string) =>
   value === null ? empty : value.toLocaleString('ko-KR')
@@ -11,45 +12,53 @@ function Badge({ children }: { children: string }) {
   )
 }
 
-/** 채널 1개의 판정 카드. description은 제3자 연락처가 섞일 수 있어 표시하지 않는다. */
-export function ChannelCard({ channel }: { channel: ChannelEvaluation }) {
+/**
+ * 채널 1개의 판정 카드 + 최근 영상 줄.
+ * 채널 description은 제3자 연락처가 섞일 수 있어 표시하지 않는다(영상 설명은 RecentVideos에서 접어서 표시).
+ */
+export function ChannelCard({ channel }: { channel: DiscoveryPreviewChannel }) {
   const { signals } = channel
   return (
-    <li className="flex gap-4 rounded-lg border border-zinc-200 p-4 dark:border-zinc-800">
-      {channel.thumbnailUrl ? (
-        // biome-ignore lint/performance/noImgElement: 외부 썸네일을 최적화 없이 그대로 보여준다
-        <img
-          src={channel.thumbnailUrl}
-          alt=""
-          width={64}
-          height={64}
-          referrerPolicy="no-referrer"
-          className="size-16 shrink-0 rounded-full"
-        />
-      ) : (
-        <div className="size-16 shrink-0 rounded-full bg-zinc-200 dark:bg-zinc-800" />
-      )}
-      <div className="flex min-w-0 flex-col gap-2">
-        <div>
-          <h3 className="truncate font-medium">{channel.title}</h3>
-          <p className="text-sm text-zinc-500">
-            구독자 {count(channel.subscriberCount, '비공개')} · 영상{' '}
-            {count(channel.videoCount, '정보 없음')}
-            {channel.customUrl ? ` · ${channel.customUrl}` : ''}
-          </p>
-        </div>
-        <div className="flex flex-wrap gap-1">
-          {channel.reasons.map((reason) => (
-            <Badge key={reason}>{reason}</Badge>
-          ))}
-        </div>
-        <div className="flex flex-wrap gap-1 text-zinc-500">
-          <Badge>{`tier:${signals.subscriberTier}`}</Badge>
-          {[...signals.categoryHints, ...signals.flags, ...signals.matchedKeywords].map((value) => (
-            <Badge key={value}>{value}</Badge>
-          ))}
+    <li className="flex flex-col gap-4 rounded-lg border border-zinc-200 p-4 dark:border-zinc-800">
+      <div className="flex gap-4">
+        {channel.thumbnailUrl ? (
+          // biome-ignore lint/performance/noImgElement: 외부 썸네일을 최적화 없이 그대로 보여준다
+          <img
+            src={channel.thumbnailUrl}
+            alt=""
+            width={64}
+            height={64}
+            referrerPolicy="no-referrer"
+            className="size-16 shrink-0 rounded-full"
+          />
+        ) : (
+          <div className="size-16 shrink-0 rounded-full bg-zinc-200 dark:bg-zinc-800" />
+        )}
+        <div className="flex min-w-0 flex-col gap-2">
+          <div>
+            <h3 className="truncate font-medium">{channel.title}</h3>
+            <p className="text-sm text-zinc-500">
+              구독자 {count(channel.subscriberCount, '비공개')} · 영상{' '}
+              {count(channel.videoCount, '정보 없음')}
+              {channel.customUrl ? ` · ${channel.customUrl}` : ''}
+            </p>
+          </div>
+          <div className="flex flex-wrap gap-1">
+            {channel.reasons.map((reason) => (
+              <Badge key={reason}>{reason}</Badge>
+            ))}
+          </div>
+          <div className="flex flex-wrap gap-1 text-zinc-500">
+            <Badge>{`tier:${signals.subscriberTier}`}</Badge>
+            {[...signals.categoryHints, ...signals.flags, ...signals.matchedKeywords].map(
+              (value) => (
+                <Badge key={value}>{value}</Badge>
+              ),
+            )}
+          </div>
         </div>
       </div>
+      {channel.recentVideos.length > 0 && <RecentVideos videos={channel.recentVideos} />}
     </li>
   )
 }

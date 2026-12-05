@@ -52,8 +52,24 @@ npm run db:migrate     # apps/api/drizzle/의 SQL을 DATABASE_URL에 적용(이�
 
 ## YouTube API 원본 로그 (MongoDB)
 
-수집 스크립트(`discovery:fetch`, `discovery:uploads`)는 YouTube에서 받은 모든 응답(성공·실패)을 가공 전에 `aitube.youtube_api_raw` 컬렉션에 저장합니다. 접속 정보는 `MONGODB_URI`이고, 비어 있으면 위 Compose 기본값을 씁니다. 루트 `.env.local`에 넣으면 수집 스크립트가 읽습니다. 저장에 실패하면 스크립트는 JSON 파일을 쓰지 않고 exit 1로 끝납니다. 그래서 수집 전에 `npm run infra:up`으로 mongo를 띄워 두어야 합니다.
+수집 스크립트(`discovery:fetch`, `discovery:uploads`)는 YouTube에서 받은 모든 응답(성공·실패)을 가공 전에 `aitube.youtube_api_raw` 컬렉션에 저장합니다. 접속 정보는 `MONGODB_URI`이고, 비어 있으면 위 Compose 기본값을 씁니다. 루트 `.env.local`에 넣으면 수집 스크립트가 읽습니다. 원본 저장에 실패하면 그 응답의 가공 데이터는 Postgres에 쓰지 않고 스크립트가 exit 1로 끝납니다(`discovery:uploads`에서 그 전에 저장을 마친 채널은 유지). 그래서 수집 전에 `npm run infra:up`으로 mongo를 띄워 두어야 합니다.
 
 - 문서 필드: `resource`, `params`(요청 쿼리), `status`, `ok`, `body`(응답 원본), `entityIds`(채널·영상 ID), `fetchedAt`, `durationMs`. API 키와 요청·응답 헤더는 저장하지 않고, 본문에 섞인 키 문자열은 `[REDACTED]`로 바꿉니다.
 - **보관 30일**: `fetchedAt`에 TTL 인덱스(`expireAfterSeconds: 2592000`)를 둡니다. 근거는 YouTube API Services Developer Policies §III.E.4.d입니다. MongoDB TTL 삭제는 약 60초 주기의 백그라운드 작업이라 만료 직후 바로 지워지지 않을 수 있습니다.
 - 연결할 때마다 인덱스를 멱등 생성합니다. 기존 TTL 인덱스 값이 다르면 오류로 중단합니다.
+
+## 발굴 데이터 (Postgres `discovery` 스키마)
+
+수집 결과는 파일이 아니라 Postgres에 저장하고, `/admin/discovery`는 Postgres만 읽습니다. 수집 전에 `npm run db:migrate`로 스키마를 적용해 둡니다.
+
+```sh
+npm run discovery:fetch       # search → channels(원본은 Mongo) → 1차 필터 → channel_candidates upsert
+npm run discovery:uploads     # REJECT가 아니고 업로드 재생목록이 있는 채널의 최근 10편 → channel_videos upsert
+npm run discovery:reevaluate  # 저장된 입력값으로 1차 필터만 다시 돌려 판정 갱신(API 호출 없음)
+```
+
+- `channel_candidates.last_fetched_at`은 channels.list를, `channel_videos.last_fetched_at`은 playlistItems를 받을 때만 바뀝니다. 값은 그 응답의 Mongo 원본 문서 `fetchedAt`(요청 시작 시각)과 같습니다. 더 최근 응답으로 이미 저장된 행은 늦게 도착한 과거 응답이 덮지 않습니다.
+- 재평가는 판정(`decision`·`reasons`·`signals`·`rule_version`·`evaluated_at`)만 바꿉니다. 읽은 뒤 다시 수집된 채널은 건너뛰고 그 수를 출력합니다.
+- `discovery:uploads`는 채널마다 따로 커밋합니다. 원본 저장 실패나 Postgres 저장 실패로 도중에 멈추면 그 채널부터 쓰지 않고, 그 전에 저장한 채널은 그대로 남습니다. Postgres 쓰기 오류는 `Postgres {테이블} {작업} 실패(코드 {코드})` 형식으로 테이블·작업·오류 코드만 출력합니다(SQL·저장 값은 출력하지 않음).
+- 최근 10편에서 밀려난 영상 행은 지우지 않습니다. 화면에는 채널별 게시일 최신 10편만 나옵니다.
+- 스크립트는 Node 타입 스트리핑으로 `.ts`를 바로 실행합니다. `--import ./apps/api/scripts/resolve-ts-extension.ts`가 src의 상대 import `.js`를 `.ts`로 찾아 줍니다.

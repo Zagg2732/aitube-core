@@ -1,222 +1,167 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
-import path from 'node:path'
+// DB 없이 가짜 리포지토리로 GET /admin/discovery/preview의 응답 모양을 확인한다(실제 PG는 test/db).
 import type { DiscoveryPreviewResponse } from '@aitube/contracts'
-import type { INestApplication } from '@nestjs/common'
+import { type INestApplication, Module } from '@nestjs/common'
 import { NestFactory } from '@nestjs/core'
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { AppModule } from '../../src/app.module.js'
-import { syntheticChannel } from '../fixtures/youtube/channels.js'
+import { DiscoveryController } from '../../src/modules/discovery/discovery.controller.js'
+import { DiscoveryService } from '../../src/modules/discovery/discovery.service.js'
+import {
+  type ChannelRow,
+  type DiscoveryPreviewData,
+  DiscoveryRepository,
+  type VideoRow,
+} from '../../src/modules/discovery/infra/discovery.repository.js'
 
-const savedSampleDir = process.env.YOUTUBE_SAMPLE_DIR
+const channelRow = (channelId: string, decision: ChannelRow['decision']): ChannelRow => ({
+  channelId,
+  title: `합성 채널 ${channelId}`,
+  customUrl: null,
+  thumbnailUrl: null,
+  description: '합성 설명',
+  publishedAt: new Date('2020-01-02T03:04:05.000Z'),
+  country: 'KR',
+  defaultLanguage: null,
+  subscriberCount: decision === 'reject' ? 10 : 5000,
+  hiddenSubscriberCount: false,
+  videoCount: 50,
+  viewCount: null,
+  uploadsPlaylistId: `UU${channelId}`,
+  decision,
+  reasons: decision === 'reject' ? ['SUBSCRIBER_BELOW_THRESHOLD'] : ['AI_TOPIC_MATCHED'],
+  signals: { categoryHints: [], matchedKeywords: [], subscriberTier: '1k_to_10k', flags: [] },
+  ruleVersion: 'v1',
+  evaluatedAt: new Date('2026-12-05T01:00:00.000Z'),
+  firstSeenAt: new Date('2026-12-01T00:00:00.000Z'),
+  lastFetchedAt: new Date('2026-12-05T00:59:00.000Z'),
+  updatedAt: new Date('2026-12-05T01:00:00.000Z'),
+})
+
+const videoRow = (channelId: string, videoId: string): VideoRow => ({
+  videoId,
+  channelId,
+  title: `합성 영상 ${videoId}`,
+  description: '',
+  publishedAt: new Date('2026-11-30T00:00:00.000Z'),
+  thumbnailUrl: `https://example.invalid/${videoId}.jpg`,
+  lastFetchedAt: new Date('2026-12-05T02:00:00.000Z'),
+})
+
+let loadPreview: () => Promise<DiscoveryPreviewData>
+const fakeRepository = { loadPreview: () => loadPreview() }
+
+@Module({
+  controllers: [DiscoveryController],
+  providers: [DiscoveryService, { provide: DiscoveryRepository, useValue: fakeRepository }],
+})
+class FakeDiscoveryModule {}
+
 let app: INestApplication
 let previewUrl: URL
-let sampleDir: string
 
 beforeAll(async () => {
-  // 합성 샘플: 검색 4건(중복 1건) → 고유 3개 중 1개는 상세 누락
-  sampleDir = await mkdtemp(path.join(tmpdir(), 'aitube-discovery-'))
-  const searchIds = ['UCpass', 'UCreject', 'UCpass', 'UCmissing']
-  await writeFile(
-    path.join(sampleDir, '채널검색_response.json'),
-    JSON.stringify({ items: searchIds.map((channelId) => ({ id: { channelId } })) }),
-  )
-  await writeFile(
-    path.join(sampleDir, '채널상세_response.json'),
-    JSON.stringify({
-      items: [
-        syntheticChannel({ id: 'UCreject', subscriberCount: '10' }),
-        syntheticChannel({ id: 'UCpass' }),
-      ],
-    }),
-  )
-
-  app = await NestFactory.create(AppModule, { logger: false })
+  app = await NestFactory.create(FakeDiscoveryModule, { logger: false })
   await app.listen(0, '127.0.0.1')
   previewUrl = new URL('/admin/discovery/preview', await app.getUrl())
 })
 
-afterEach(() => {
-  delete process.env.YOUTUBE_SAMPLE_DIR
+beforeEach(() => {
+  loadPreview = async () => ({
+    summary: { total: 2, pass: 1, review: 0, reject: 1 },
+    channels: [
+      { ...channelRow('UCpass', 'pass'), recentVideos: [videoRow('UCpass', 'v1')] },
+      // REJECT인데 영상이 섞여 와도 응답에서는 빈 배열이어야 한다
+      { ...channelRow('UCreject', 'reject'), recentVideos: [videoRow('UCreject', 'vr1')] },
+    ],
+  })
 })
 
 afterAll(async () => {
   await app?.close()
-  await rm(sampleDir, { recursive: true, force: true })
-  if (savedSampleDir !== undefined) process.env.YOUTUBE_SAMPLE_DIR = savedSampleDir
 })
 
 describe('GET /admin/discovery/preview', () => {
-  it('샘플을 중복 제거해 검색 순서대로 판정하고 summary를 집계해 200으로 반환한다', async () => {
-    process.env.YOUTUBE_SAMPLE_DIR = sampleDir
-
+  it('저장된 채널을 계약 모양(ISO 시각·채널별 판정 시각·최근 수집 시각)으로 200 반환한다', async () => {
     const response = await fetch(previewUrl)
     expect(response.status).toBe(200)
 
     const body = (await response.json()) as DiscoveryPreviewResponse
-    expect(body).toMatchObject({
+    expect(Object.keys(body).sort()).toEqual(['channels', 'summary'])
+    expect(body.summary).toEqual({ total: 2, pass: 1, review: 0, reject: 1 })
+    expect(body.channels[0]).toEqual({
+      channelId: 'UCpass',
+      title: '합성 채널 UCpass',
+      customUrl: null,
+      thumbnailUrl: null,
+      description: '합성 설명',
+      publishedAt: '2020-01-02T03:04:05.000Z',
+      country: 'KR',
+      defaultLanguage: null,
+      subscriberCount: 5000,
+      hiddenSubscriberCount: false,
+      videoCount: 50,
+      viewCount: null,
+      uploadsPlaylistId: 'UUUCpass',
+      decision: 'pass',
+      reasons: ['AI_TOPIC_MATCHED'],
+      signals: { categoryHints: [], matchedKeywords: [], subscriberTier: '1k_to_10k', flags: [] },
       ruleVersion: 'v1',
-      totalSearchItems: 4,
-      uniqueChannelCount: 3,
-      duplicateChannelCount: 1,
-      missingChannelIds: ['UCmissing'],
-      summary: { total: 2, pass: 1, review: 0, reject: 1 },
+      evaluatedAt: '2026-12-05T01:00:00.000Z',
+      lastFetchedAt: '2026-12-05T00:59:00.000Z',
+      recentVideos: [
+        {
+          videoId: 'v1',
+          title: '합성 영상 v1',
+          description: '',
+          publishedAt: '2026-11-30T00:00:00.000Z',
+          thumbnailUrl: 'https://example.invalid/v1.jpg',
+        },
+      ],
     })
-    expect(body.channels.map((channel) => [channel.channelId, channel.decision])).toEqual([
-      ['UCpass', 'pass'],
-      ['UCreject', 'reject'],
-    ])
   })
 
-  it('여러 스냅샷 누적: 채널 합집합, 같은 채널은 최신 통계', async () => {
-    // 기존 무접미 파일(오래됨) + 시각별 파일(최신). sampleDir 하위라 afterAll에서 함께 지운다
-    const dir = await mkdtemp(path.join(sampleDir, 'snapshots-'))
-    const search = (ids: string[]) =>
-      JSON.stringify({ items: ids.map((channelId) => ({ id: { channelId } })) })
-    const detail = (items: unknown[]) => JSON.stringify({ items })
-    await writeFile(path.join(dir, '채널검색_response.json'), search(['UCold', 'UCboth']))
-    await writeFile(
-      path.join(dir, '채널검색_response_20261204_120000.json'),
-      search(['UCnew', 'UCboth']),
-    )
-    await writeFile(
-      path.join(dir, '채널상세_response.json'),
-      detail([
-        syntheticChannel({ id: 'UCold' }),
-        syntheticChannel({ id: 'UCboth', subscriberCount: '10' }),
-      ]),
-    )
-    await writeFile(
-      path.join(dir, '채널상세_response_20261204_120000.json'),
-      detail([syntheticChannel({ id: 'UCnew' }), syntheticChannel({ id: 'UCboth' })]),
-    )
-    process.env.YOUTUBE_SAMPLE_DIR = dir
-
+  it('REJECT 채널은 저장된 영상이 있어도 recentVideos가 빈 배열이다', async () => {
     const body = (await (await fetch(previewUrl)).json()) as DiscoveryPreviewResponse
 
-    expect(body).toMatchObject({
-      totalSearchItems: 4,
-      uniqueChannelCount: 3,
-      duplicateChannelCount: 1,
-    })
-    expect(body.channels.map((channel) => [channel.channelId, channel.decision])).toEqual([
-      ['UCnew', 'pass'],
-      ['UCboth', 'pass'],
-      ['UCold', 'pass'],
+    expect(body.channels.map((channel) => [channel.channelId, channel.recentVideos])).toEqual([
+      ['UCpass', expect.any(Array)],
+      ['UCreject', []],
     ])
   })
 
-  it('영상 파일 2개 누적: 채널별로 묶고 같은 영상은 최신 파일, 게시일 내림차순 최대 10편', async () => {
-    const dir = await mkdtemp(path.join(sampleDir, 'uploads-'))
-    await writeFile(
-      path.join(dir, '채널검색_response.json'),
-      JSON.stringify({ items: [{ id: { channelId: 'UCa' } }, { id: { channelId: 'UCb' } }] }),
-    )
-    await writeFile(
-      path.join(dir, '채널상세_response.json'),
-      JSON.stringify({ items: [syntheticChannel({ id: 'UCa' }), syntheticChannel({ id: 'UCb' })] }),
-    )
-    // 합성 playlistItem (가짜 ID·제목). v1은 가장 최근 영상이고 두 파일에 모두 있다
-    const video = (channelId: string, videoId: string, day: number, title = `합성 ${videoId}`) => ({
-      id: `PLI${videoId}`,
-      snippet: {
-        channelId,
-        title,
-        description: `${videoId} 설명`,
-        publishedAt: '2026-01-01T00:00:00Z',
-        thumbnails: { default: { url: `https://example.invalid/${videoId}.jpg` } },
-      },
-      contentDetails: {
-        videoId,
-        videoPublishedAt: `2026-11-${String(day).padStart(2, '0')}T00:00:00Z`,
-      },
+  it('저장된 채널이 없으면 빈 목록과 0 집계를 반환한다', async () => {
+    loadPreview = async () => ({
+      summary: { total: 0, pass: 0, review: 0, reject: 0 },
+      channels: [],
     })
-    const uploads = (items: unknown[]) => JSON.stringify({ items, failures: [] })
-    await writeFile(
-      path.join(dir, '채널동영상목록_response_20261205_000000.json'),
-      uploads([
-        video('UCa', 'v1', 30, '옛 제목'),
-        ...[2, 3, 4, 5, 6].map((n) => video('UCa', `v${n}`, n)),
-        video('UCb', 'vb1', 1),
-      ]),
-    )
-    await writeFile(
-      path.join(dir, '채널동영상목록_response_20261205_120000.json'),
-      uploads([
-        video('UCa', 'v1', 30, '새 제목'),
-        ...[7, 8, 9, 10, 11, 12].map((n) => video('UCa', `v${n}`, n)),
-      ]),
-    )
-    process.env.YOUTUBE_SAMPLE_DIR = dir
 
-    const body = (await (await fetch(previewUrl)).json()) as DiscoveryPreviewResponse
-    const [channelA, channelB] = body.channels
-
-    expect(channelA.recentVideos.map((recent) => recent.videoId)).toEqual([
-      'v1',
-      'v12',
-      'v11',
-      'v10',
-      'v9',
-      'v8',
-      'v7',
-      'v6',
-      'v5',
-      'v4',
-    ])
-    expect(channelA.recentVideos[0]).toEqual({
-      videoId: 'v1',
-      title: '새 제목',
-      description: 'v1 설명',
-      publishedAt: '2026-11-30T00:00:00Z',
-      thumbnailUrl: 'https://example.invalid/v1.jpg',
+    expect(await (await fetch(previewUrl)).json()).toEqual({
+      summary: { total: 0, pass: 0, review: 0, reject: 0 },
+      channels: [],
     })
-    expect(channelB.recentVideos.map((recent) => recent.videoId)).toEqual(['vb1'])
   })
 
-  it('REJECT 채널은 영상 파일에 그 채널 영상이 남아 있어도 recentVideos가 빈 배열이다', async () => {
-    const dir = await mkdtemp(path.join(sampleDir, 'reject-'))
-    await writeFile(
-      path.join(dir, '채널검색_response.json'),
-      JSON.stringify({ items: [{ id: { channelId: 'UCrejected' } }] }),
-    )
-    await writeFile(
-      path.join(dir, '채널상세_response.json'),
-      JSON.stringify({ items: [syntheticChannel({ id: 'UCrejected', subscriberCount: '10' })] }),
-    )
-    await writeFile(
-      path.join(dir, '채널동영상목록_response_20261205_000000.json'),
-      JSON.stringify({
-        items: [
-          {
-            snippet: { channelId: 'UCrejected', title: '합성 영상' },
-            contentDetails: { videoId: 'vrej1', videoPublishedAt: '2026-11-01T00:00:00Z' },
-          },
-        ],
-      }),
-    )
-    process.env.YOUTUBE_SAMPLE_DIR = dir
-
-    const body = (await (await fetch(previewUrl)).json()) as DiscoveryPreviewResponse
-
-    expect(body.channels.map((channel) => [channel.decision, channel.recentVideos])).toEqual([
-      ['reject', []],
-    ])
-  })
-
-  it('YOUTUBE_SAMPLE_DIR가 없으면 503을 반환한다', async () => {
-    const response = await fetch(previewUrl)
-    expect(response.status).toBe(503)
-  })
-
-  it('샘플 파일이 없으면 내부 파일 경로를 노출하지 않고 503을 반환한다', async () => {
-    process.env.YOUTUBE_SAMPLE_DIR = path.join(sampleDir, 'does-not-exist')
+  it('DB 조회가 실패하면 내부 오류 내용을 노출하지 않고 500을 반환한다', async () => {
+    loadPreview = async () => {
+      throw new Error('connect ECONNREFUSED 127.0.0.1:5432 password=secret')
+    }
 
     const response = await fetch(previewUrl)
     const text = await response.text()
 
-    expect(response.status).toBe(503)
-    expect(text).not.toContain(sampleDir)
-    expect(text).not.toMatch(/ENOENT|채널검색_response/)
+    expect(response.status).toBe(500)
+    expect(text).not.toMatch(/ECONNREFUSED|5432|secret/)
+  })
+})
+
+describe('DiscoveryModule 등록', () => {
+  it('앱 부팅에 DB가 필요 없고, 리포지토리는 DB 토큰으로 만들어진다', async () => {
+    const realApp = await NestFactory.create(AppModule, { logger: false })
+    try {
+      await realApp.init()
+      expect(realApp.get(DiscoveryRepository)).toBeInstanceOf(DiscoveryRepository)
+    } finally {
+      await realApp.close()
+    }
   })
 })

@@ -69,7 +69,7 @@ describe('YouTube 원본 로그 저장소(MongoDB)', () => {
 
     const result = await client.getRecentUploads('UUsynthRaw01')
 
-    expect(result.items).toHaveLength(2)
+    expect(result.data.items).toHaveLength(2)
     const doc = await rawLogs().findOne({ 'params.playlistId': 'UUsynthRaw01' })
     expect(doc).not.toBeNull()
     expect(JSON.stringify(doc)).not.toContain(API_KEY)

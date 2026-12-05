@@ -4,6 +4,7 @@ import {
   RawLogIncompleteError,
   RawLogSaveError,
   type RawLogSink,
+  toRecentVideo,
   YouTubeDiscoveryClient,
   YouTubeQuotaExceededError,
 } from '../../../src/modules/discovery/infra/youtube-discovery.client.js'
@@ -35,7 +36,7 @@ describe('YouTube 수집 클라이언트(YouTubeDiscoveryClient)', () => {
 
     const result = await client.searchChannels('"AI 개발" -부업')
 
-    expect(result.items).toEqual([{ id: { channelId: 'UCa' } }])
+    expect(result.data.items).toEqual([{ id: { channelId: 'UCa' } }])
     const [url, init] = fetchImpl.mock.calls[0] as unknown as [URL, RequestInit]
     expect(url.origin + url.pathname).toBe('https://www.googleapis.com/youtube/v3/search')
     expect(Object.fromEntries(url.searchParams)).toEqual({
@@ -100,7 +101,7 @@ describe('YouTube 수집 클라이언트(YouTubeDiscoveryClient)', () => {
       'UUsynthetic0001',
     )
 
-    expect(result.items).toEqual([item])
+    expect(result.data.items).toEqual([item])
     expect(fetchImpl).toHaveBeenCalledTimes(1)
     const [url, init] = fetchImpl.mock.calls[0] as unknown as [URL, RequestInit]
     expect(url.origin + url.pathname).toBe('https://www.googleapis.com/youtube/v3/playlistItems')
@@ -168,6 +169,18 @@ describe('YouTube 수집 클라이언트(YouTubeDiscoveryClient)', () => {
       'YouTube search.list 요청 실패: 403 forbidden Key [REDACTED] is blocked.',
     )
     expect((error as Error).message).not.toContain(API_KEY)
+  })
+
+  it('결과와 함께 저장된 원본 문서의 fetchedAt(요청 시작 시각)을 같은 값으로 돌려준다', async () => {
+    const { entries, sink } = capturingSink()
+    const fetchImpl = vi.fn(async () => jsonResponse({ items: [] }))
+    const before = Date.now()
+
+    const result = await new YouTubeDiscoveryClient(API_KEY, sink, fetchImpl).getChannels(['UCa'])
+
+    expect(entries).toHaveLength(1)
+    expect(result.fetchedAt).toEqual(entries[0].fetchedAt)
+    expect(result.fetchedAt.getTime()).toBeGreaterThanOrEqual(before)
   })
 
   it('원본 저장이 reject하면 성공 응답이어도 결과 없이 저장 실패 오류로 throw한다', async () => {
@@ -342,5 +355,33 @@ describe('YouTube 수집 클라이언트(YouTubeDiscoveryClient)', () => {
       expect((caught as Error).message).toContain('키 형식')
       if (badKey) expect((caught as Error).message).not.toContain(badKey)
     }
+  })
+})
+
+describe('playlistItems 항목 → 최근 영상(toRecentVideo)', () => {
+  it('영상 게시일·medium 썸네일을 우선하고, 빈 제목은 대체 문구로 채운다', () => {
+    expect(
+      toRecentVideo({
+        snippet: {
+          title: '',
+          publishedAt: '2026-01-01T00:00:00Z',
+          thumbnails: {
+            default: { url: 'https://example.invalid/d.jpg' },
+            medium: { url: 'https://example.invalid/m.jpg' },
+          },
+        },
+        contentDetails: { videoId: 'vsyn1', videoPublishedAt: '2026-11-30T00:00:00Z' },
+      }),
+    ).toEqual({
+      videoId: 'vsyn1',
+      title: '(제목 없음)',
+      description: '',
+      publishedAt: '2026-11-30T00:00:00Z',
+      thumbnailUrl: 'https://example.invalid/m.jpg',
+    })
+  })
+
+  it('videoId가 없으면 null을 돌려준다', () => {
+    expect(toRecentVideo({ snippet: { title: '합성' } })).toBeNull()
   })
 })

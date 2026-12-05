@@ -5,5 +5,7 @@ export default defineConfig({
   test: {
     environment: 'node',
     include: ['test/db/**/*.db.test.ts'],
+    // 같은 임시 DB를 쓰는 파일들이 서로의 행·TRUNCATE에 영향받지 않게 순차 실행
+    fileParallelism: false,
   },
 })

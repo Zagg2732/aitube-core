@@ -4,6 +4,14 @@ import { RecentVideos } from './RecentVideos'
 const count = (value: number | null, empty: string) =>
   value === null ? empty : value.toLocaleString('ko-KR')
 
+// 서버 컴포넌트에서 렌더링하므로 시간대를 고정해 서버 환경과 무관하게 같은 값을 보여준다
+const dateTime = (iso: string) =>
+  new Date(iso).toLocaleString('ko-KR', {
+    timeZone: 'Asia/Seoul',
+    dateStyle: 'short',
+    timeStyle: 'short',
+  })
+
 function Badge({ children }: { children: string }) {
   return (
     <span className="rounded bg-zinc-100 px-1.5 py-0.5 font-mono text-xs text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300">
@@ -41,6 +49,10 @@ export function ChannelCard({ channel }: { channel: DiscoveryPreviewChannel }) {
               구독자 {count(channel.subscriberCount, '비공개')} · 영상{' '}
               {count(channel.videoCount, '정보 없음')}
               {channel.customUrl ? ` · ${channel.customUrl}` : ''}
+            </p>
+            <p className="text-xs text-zinc-500">
+              판정 {dateTime(channel.evaluatedAt)} ({channel.ruleVersion}) · 최근 수집{' '}
+              {dateTime(channel.lastFetchedAt)}
             </p>
           </div>
           <div className="flex flex-wrap gap-1">

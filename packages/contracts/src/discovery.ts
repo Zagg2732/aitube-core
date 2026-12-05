@@ -55,7 +55,7 @@ export interface ChannelEvaluation {
   signals: ChannelSignals
 }
 
-/** 채널의 최근 업로드 1편(playlistItems.list 저장본에서 추림) */
+/** 채널의 최근 업로드 1편(playlistItems.list 응답에서 추림) */
 export interface RecentVideo {
   videoId: string
   title: string
@@ -64,18 +64,22 @@ export interface RecentVideo {
   thumbnailUrl: string | null
 }
 
-/** 프리뷰 화면의 채널 1개 = 1차 필터 결과 + 최근 영상(최대 10편, 최신순) */
+/**
+ * 프리뷰 화면의 채널 1개 = 저장된 1차 필터 결과 + 채널별 판정·수집 시각 + 최근 영상(최대 10편, 최신순).
+ * 시각은 ISO 8601 문자열. REJECT 채널의 recentVideos는 항상 빈 배열.
+ */
 export interface DiscoveryPreviewChannel extends ChannelEvaluation {
+  /** 이 판정을 만든 필터 규칙 버전 */
+  ruleVersion: string
+  /** 판정 시각(수집 또는 재평가) */
+  evaluatedAt: string
+  /** channels.list로 채널 정보를 마지막으로 받은 시각 */
+  lastFetchedAt: string
   recentVideos: RecentVideo[]
 }
 
+/** 저장된 발굴 후보 전체(DB). 실행 단위 통계는 담지 않는다. */
 export interface DiscoveryPreviewResponse {
-  ruleVersion: 'v1'
-  evaluatedAt: string
-  totalSearchItems: number
-  uniqueChannelCount: number
-  duplicateChannelCount: number
-  missingChannelIds: string[]
   summary: { total: number; pass: number; review: number; reject: number }
   channels: DiscoveryPreviewChannel[]
 }

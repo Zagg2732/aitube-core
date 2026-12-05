@@ -6,7 +6,7 @@ import { DiscoveryService } from './discovery.service.js'
 export class DiscoveryController {
   constructor(@Inject(DiscoveryService) private readonly discoveryService: DiscoveryService) {}
 
-  /** 샘플 채널 50개에 1차 필터를 적용한 결과 */
+  /** 저장된 발굴 후보(1차 필터 판정·최근 영상)와 판정별 집계 */
   @Get('preview')
   preview(): Promise<DiscoveryPreviewResponse> {
     return this.discoveryService.preview()

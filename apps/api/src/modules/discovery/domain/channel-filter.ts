@@ -29,6 +29,9 @@ export interface ChannelInput {
   }
 }
 
+/** 판정과 함께 저장하는 규칙 버전. 기준을 바꾸면 올린다. */
+export const RULE_VERSION = 'v1'
+
 const MIN_SUBSCRIBERS = 1000
 const MIN_VIDEOS = 10
 

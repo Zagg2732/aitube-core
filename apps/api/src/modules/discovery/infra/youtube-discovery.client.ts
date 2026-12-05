@@ -1,11 +1,38 @@
+import type { RecentVideo } from '@aitube/contracts'
 import type { YouTubeChannel, YouTubePlaylistItem, YouTubeSearchItem } from './youtube.types.js'
 
 const BASE_URL = 'https://www.googleapis.com/youtube/v3'
 const MAX_CHANNEL_IDS = 50
 
-/** list 응답 원형. 저장 시 기존 샘플 파일 형식을 그대로 유지하려고 본문 전체를 반환한다. */
+/** list 응답 원형(가공 전 본문 전체). */
 export interface YouTubeListResponse<T> {
   items: T[]
+}
+
+/**
+ * 원본 저장을 마친 응답 + 그 원본 문서의 fetchedAt(요청 시작 시각).
+ * 가공 데이터의 last_fetched_at에 이 값을 그대로 써서 PG 행과 Mongo 원본을 같은 시각으로 대응시킨다.
+ */
+export interface FetchedList<T> {
+  data: YouTubeListResponse<T>
+  fetchedAt: Date
+}
+
+/**
+ * playlistItems 항목 1개 → 최근 영상 1편(videoId 없으면 null).
+ * 게시일은 영상 게시일(videoPublishedAt) 우선, 썸네일은 medium ?? default.
+ */
+export function toRecentVideo(item: YouTubePlaylistItem): RecentVideo | null {
+  const videoId = item.contentDetails?.videoId
+  if (!videoId) return null
+  const snippet = item.snippet
+  return {
+    videoId,
+    title: snippet?.title || '(제목 없음)',
+    description: snippet?.description ?? '',
+    publishedAt: item.contentDetails?.videoPublishedAt ?? snippet?.publishedAt ?? null,
+    thumbnailUrl: snippet?.thumbnails?.medium?.url ?? snippet?.thumbnails?.default?.url ?? null,
+  }
 }
 
 /** 403 quotaExceeded. 호출 측이 즉시 중단할지 판단할 수 있게 구분한다. */
@@ -63,7 +90,7 @@ export class YouTubeDiscoveryClient {
   }
 
   /** 1페이지(최대 50건)만 가져온다. nextPageToken은 따라가지 않는다. */
-  searchChannels(query: string): Promise<YouTubeListResponse<YouTubeSearchItem>> {
+  searchChannels(query: string): Promise<FetchedList<YouTubeSearchItem>> {
     return this.#get('search', {
       part: 'snippet',
       type: 'channel',
@@ -77,7 +104,7 @@ export class YouTubeDiscoveryClient {
   }
 
   /** 최대 50개 ID를 1회 호출로 조회한다. */
-  getChannels(ids: readonly string[]): Promise<YouTubeListResponse<YouTubeChannel>> {
+  getChannels(ids: readonly string[]): Promise<FetchedList<YouTubeChannel>> {
     if (ids.length > MAX_CHANNEL_IDS) {
       throw new Error(`channels.list는 한 번에 최대 ${MAX_CHANNEL_IDS}개까지 조회합니다.`)
     }
@@ -85,7 +112,7 @@ export class YouTubeDiscoveryClient {
   }
 
   /** 업로드 재생목록의 최근 10편 1페이지만 가져온다. nextPageToken은 따라가지 않는다. */
-  getRecentUploads(playlistId: string): Promise<YouTubeListResponse<YouTubePlaylistItem>> {
+  getRecentUploads(playlistId: string): Promise<FetchedList<YouTubePlaylistItem>> {
     return this.#get('playlistItems', {
       part: 'id,snippet,contentDetails,status',
       playlistId,
@@ -93,7 +120,7 @@ export class YouTubeDiscoveryClient {
     })
   }
 
-  async #get<T>(resource: string, params: Record<string, string>): Promise<YouTubeListResponse<T>> {
+  async #get<T>(resource: string, params: Record<string, string>): Promise<FetchedList<T>> {
     const url = new URL(`${BASE_URL}/${resource}`)
     url.search = new URLSearchParams(params).toString()
     const startedAt = performance.now()
@@ -160,7 +187,8 @@ export class YouTubeDiscoveryClient {
     if (typeof body === 'string') {
       throw new Error(`YouTube ${resource}.list 응답이 JSON이 아닙니다(${response.status}).`)
     }
-    return body as YouTubeListResponse<T>
+    // 저장에 성공한 원본 문서와 같은 fetchedAt을 함께 돌려준다
+    return { data: body as YouTubeListResponse<T>, fetchedAt }
   }
 
   /** 저장을 시도하고, 실패하면 키를 치환한 사유 문자열을 돌려준다(성공이면 null). */

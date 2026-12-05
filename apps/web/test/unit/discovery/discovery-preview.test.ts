@@ -5,12 +5,6 @@ import { fetchDiscoveryPreview } from '../../../src/features/discovery/api/disco
 const BASE_URL = 'http://api.test'
 
 const body: DiscoveryPreviewResponse = {
-  ruleVersion: 'v1',
-  evaluatedAt: '2026-12-04T00:00:00.000Z',
-  totalSearchItems: 0,
-  uniqueChannelCount: 0,
-  duplicateChannelCount: 0,
-  missingChannelIds: [],
   summary: { total: 0, pass: 0, review: 0, reject: 0 },
   channels: [],
 }

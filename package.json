@@ -11,9 +11,9 @@
   },
   "scripts": {
     "lint": "biome check",
-    "discovery:fetch": "node --env-file-if-exists=.env.local --import ./apps/api/scripts/resolve-ts-extension.ts apps/api/scripts/discovery-fetch.ts",
-    "discovery:uploads": "node --env-file-if-exists=.env.local --import ./apps/api/scripts/resolve-ts-extension.ts apps/api/scripts/discovery-uploads.ts",
-    "discovery:reevaluate": "node --env-file-if-exists=.env.local --import ./apps/api/scripts/resolve-ts-extension.ts apps/api/scripts/discovery-reevaluate.ts",
+    "discovery:fetch": "npm run -w @aitube/api build && node --env-file-if-exists=.env.local apps/api/dist/cli.js discovery:fetch",
+    "discovery:uploads": "npm run -w @aitube/api build && node --env-file-if-exists=.env.local apps/api/dist/cli.js discovery:uploads",
+    "discovery:reevaluate": "npm run -w @aitube/api build && node --env-file-if-exists=.env.local apps/api/dist/cli.js discovery:reevaluate",
     "verify": "npm run lint && npm run -w @aitube/api typecheck && npm run -w @aitube/web typecheck && npm run -w @aitube/api build && npm run -w @aitube/web build && node -e \"for (const f of ['server.js', '.next/static']) require('node:fs').accessSync('apps/web/.next/standalone/apps/web/' + f)\" && npm run -w @aitube/api test && npm run -w @aitube/web test",
     "verify:api": "npm run lint && npm run -w @aitube/api typecheck && npm run -w @aitube/api build && npm run -w @aitube/api test",
     "verify:web": "npm run lint && npm run -w @aitube/web typecheck && npm run -w @aitube/web build && node -e \"for (const f of ['server.js', '.next/static']) require('node:fs').accessSync('apps/web/.next/standalone/apps/web/' + f)\" && npm run -w @aitube/web test",
@@ -21,7 +21,7 @@
     "infra:down": "docker compose -f infra/compose.yaml down",
     "verify:compose": "node scripts/verify-compose.mjs",
     "db:generate": "npm run -w @aitube/api db:generate",
-    "db:migrate": "node --env-file-if-exists=.env.local apps/api/scripts/db-migrate.ts",
+    "db:migrate": "npm run -w @aitube/api build && node --env-file-if-exists=.env.local apps/api/dist/cli.js db:migrate",
     "verify:db": "node scripts/verify-db.mjs"
   },
   "devDependencies": {

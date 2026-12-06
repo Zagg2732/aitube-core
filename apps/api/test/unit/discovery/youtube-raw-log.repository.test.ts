@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { sanitizeMongoMessage } from '../../../src/modules/discovery/infra/youtube-raw-log.repository.js'
+import { sanitizeMongoMessage } from '../../../src/modules/discovery/repository/youtube-raw-log.repository.js'
 
 describe('Mongo 오류 메시지 정제(sanitizeMongoMessage)', () => {
   it('다중 호스트 URI에서도 사용자명과 비밀번호(인코딩·디코딩)를 문자열 처리로 치환한다', () => {

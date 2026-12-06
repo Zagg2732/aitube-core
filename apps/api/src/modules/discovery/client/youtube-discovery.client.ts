@@ -269,3 +269,17 @@ function toError(resource: string, status: number, parsed: unknown, apiKey: stri
     .join(' ')
   return new Error(redact(message, apiKey))
 }
+
+/**
+ * 명령 실행 시점에 API 키로 클라이언트를 만드는 팩토리(DI 토큰 YOUTUBE_CLIENT_FACTORY).
+ * 키는 HTTP 부팅에 필요 없으므로 provider 생성 때가 아니라 수집 명령이 시작할 때 읽는다. 테스트는 가짜로 바꾼다.
+ */
+export type YouTubeClientFactory = (
+  apiKey: string,
+  sink: RawLogSink,
+) => Pick<YouTubeDiscoveryClient, 'searchChannels' | 'getChannels' | 'getRecentUploads'>
+
+export const YOUTUBE_CLIENT_FACTORY = Symbol('YOUTUBE_CLIENT_FACTORY')
+
+export const createYouTubeClient: YouTubeClientFactory = (apiKey, sink) =>
+  new YouTubeDiscoveryClient(apiKey, sink)

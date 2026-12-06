@@ -1,19 +1,18 @@
 import { Module } from '@nestjs/common'
-import { type Database, DB } from '../../common/database/database.module.js'
+import { createYouTubeClient, YOUTUBE_CLIENT_FACTORY } from './client/youtube-discovery.client.js'
 import { DiscoveryController } from './discovery.controller.js'
 import { DiscoveryService } from './discovery.service.js'
-import { DiscoveryRepository } from './infra/discovery.repository.js'
+import { DiscoveryRepository } from './repository/discovery.repository.js'
+import { YouTubeRawLogRepository } from './repository/youtube-raw-log.repository.js'
 
+// DB 토큰은 전역 DatabaseModule, MongoClient는 전역 MongoModule이 제공한다(둘 다 부팅 때 연결하지 않음)
 @Module({
   controllers: [DiscoveryController],
   providers: [
     DiscoveryService,
-    // 리포지토리는 스크립트도 쓰는 데코레이터 없는 클래스라 팩토리로 등록한다
-    {
-      provide: DiscoveryRepository,
-      inject: [DB],
-      useFactory: (db: Database) => new DiscoveryRepository(db),
-    },
+    DiscoveryRepository,
+    YouTubeRawLogRepository,
+    { provide: YOUTUBE_CLIENT_FACTORY, useValue: createYouTubeClient },
   ],
 })
 export class DiscoveryModule {}

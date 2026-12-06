@@ -6,7 +6,6 @@
   "exclude": [
     "node_modules",
     "test",
-    "scripts",
     "dist",
     "vitest.config.ts",
     "vitest.db.config.ts",

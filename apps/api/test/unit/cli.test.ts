@@ -1,0 +1,225 @@
+// CLI(src/cli.ts) 단위 테스트: 명령 분기·출력·종료 코드는 가짜 컨텍스트로, 명령별 모듈 구성은 실제 모듈 배선(@nestjs/testing)으로 확인한다.
+// DB·Mongo·YouTube에 접속하지 않는다(모듈은 부팅 때 연결하지 않음).
+import type { INestApplicationContext } from '@nestjs/common'
+import { Test } from '@nestjs/testing'
+import { describe, expect, it, vi } from 'vitest'
+import { CLOSE_FAILED_MESSAGE, COMMANDS, type CreateContext, runCli, USAGE } from '../../src/cli.js'
+import { DatabaseModule, DB } from '../../src/common/database/database.module.js'
+import { MongoModule } from '../../src/common/mongo/mongo.module.js'
+import { DiscoveryModule } from '../../src/modules/discovery/discovery.module.js'
+import { DiscoveryService } from '../../src/modules/discovery/discovery.service.js'
+
+const output = () => {
+  const lines = { log: [] as string[], error: [] as string[] }
+  return {
+    lines,
+    out: {
+      log: (line: string) => lines.log.push(line),
+      error: (line: string) => lines.error.push(line),
+    },
+  }
+}
+
+/** 가짜 컨텍스트: get은 DiscoveryService 자리에 가짜 서비스를 돌려준다 */
+const fakeContext = (service: Partial<Record<keyof DiscoveryService, unknown>>) => {
+  const close = vi.fn(async () => {})
+  const app = { get: vi.fn(() => service), close } as unknown as INestApplicationContext
+  const create = vi.fn<CreateContext>(async () => app)
+  return { app, close, create }
+}
+
+describe('CLI 명령 분기', () => {
+  it.each([[[]], [['discovery:unknown']], [['toString']], [['db:migrate', 'extra']]])(
+    '모르는 명령·인자 없음·인자 초과(%j)면 사용법을 출력하고 컨텍스트 없이 exit 1',
+    async (args) => {
+      const { lines, out } = output()
+      const { create } = fakeContext({})
+
+      expect(await runCli(args, out, create)).toBe(1)
+      expect(lines.error).toEqual([USAGE])
+      expect(create).not.toHaveBeenCalled()
+    },
+  )
+
+  it('명령마다 필요한 모듈만 고른다: db:migrate는 DatabaseModule만, discovery 명령은 DB·Mongo·Discovery', () => {
+    expect(Object.keys(COMMANDS).sort()).toEqual([
+      'db:migrate',
+      'discovery:fetch',
+      'discovery:reevaluate',
+      'discovery:uploads',
+    ])
+    expect(COMMANDS['db:migrate'].imports).toEqual([DatabaseModule])
+    for (const name of ['discovery:fetch', 'discovery:uploads', 'discovery:reevaluate']) {
+      expect(COMMANDS[name].imports).toEqual([DatabaseModule, MongoModule, DiscoveryModule])
+    }
+  })
+
+  it('명령별 모듈 구성만으로 실제 배선이 완성된다(db:migrate는 DB, discovery는 DiscoveryService)', async () => {
+    const migrate = await Test.createTestingModule({
+      imports: COMMANDS['db:migrate'].imports,
+    }).compile()
+    try {
+      expect(migrate.get(DB)).toBeDefined()
+      expect(() => migrate.get(DiscoveryService)).toThrow()
+    } finally {
+      await migrate.close()
+    }
+
+    const discovery = await Test.createTestingModule({
+      imports: COMMANDS['discovery:fetch'].imports,
+    }).compile()
+    try {
+      expect(discovery.get(DiscoveryService)).toBeInstanceOf(DiscoveryService)
+    } finally {
+      await discovery.close()
+    }
+  })
+})
+
+describe('CLI 출력·종료 코드', () => {
+  it('discovery:fetch는 07b와 같은 형식으로 요약을 출력하고 exit 0, 컨텍스트를 닫는다', async () => {
+    const { lines, out } = output()
+    const { create, close } = fakeContext({
+      fetchChannels: async () => ({
+        searchCount: 5,
+        uniqueChannelCount: 3,
+        evaluatedCount: 3,
+        counts: { pass: 1, review: 1, reject: 1 },
+        written: 2,
+        estimatedQuotaUnits: 101,
+      }),
+    })
+
+    expect(await runCli(['discovery:fetch'], out, create)).toBe(0)
+    expect(create).toHaveBeenCalledWith([DatabaseModule, MongoModule, DiscoveryModule])
+    expect(lines.log).toEqual([
+      '검색 결과 5건 · 고유 채널 3개 · 상세 3개',
+      '판정 pass 1 · review 1 · reject 1 · DB 저장 2개 (더 최근 수집본이 있어 건너뜀 1개)',
+      '사용 쿼터 추정: 101 units',
+    ])
+    expect(close).toHaveBeenCalledOnce()
+  })
+
+  it('discovery:uploads는 쿼터 중단·실패를 stderr에, 요약을 stdout에 출력한다', async () => {
+    const { lines, out } = output()
+    const { create } = fakeContext({
+      fetchUploads: async () => ({
+        targetCount: 3,
+        succeeded: 1,
+        failures: [{ channelId: 'UCsynthB', reason: 'YouTube API playlistItems 404' }],
+        videoCount: 4,
+        calls: 3,
+        quotaStop: { message: '쿼터 초과', at: 3 },
+      }),
+    })
+
+    expect(await runCli(['discovery:uploads'], out, create)).toBe(0)
+    expect(lines.error).toEqual([
+      '쿼터 초과 (3/3번째 채널에서 중단)',
+      '실패 UCsynthB: YouTube API playlistItems 404',
+    ])
+    expect(lines.log).toEqual([
+      '대상 채널 3개 · 성공 1 · 실패 1 · 영상 저장 4건',
+      '사용 쿼터 추정: 3 units',
+    ])
+  })
+
+  it('discovery:reevaluate는 갱신·건너뜀·변경 수와 이전·이후 집계를 출력한다', async () => {
+    const { lines, out } = output()
+    const { create } = fakeContext({
+      reevaluate: async () => ({
+        ruleVersion: 'v1',
+        evaluatedCount: 3,
+        updatedCount: 2,
+        skipped: 1,
+        changedCount: 1,
+        before: { pass: 1, review: 0, reject: 2 },
+        after: { pass: 2, review: 0, reject: 1 },
+      }),
+    })
+
+    expect(await runCli(['discovery:reevaluate'], out, create)).toBe(0)
+    expect(lines.log).toEqual([
+      '재평가 3개 (규칙 v1) · 갱신 2 · 건너뜀 1(읽은 뒤 다시 수집됨) · 판정 변경 1개',
+      '이전: pass 1 · review 0 · reject 2',
+      '이후: pass 2 · review 0 · reject 1',
+    ])
+  })
+
+  it('명령이 실패하면 정제된 메시지 한 줄만 stderr에 출력하고 exit 1, 컨텍스트는 닫는다', async () => {
+    const { lines, out } = output()
+    const failure = new Error('MongoDB 연결 실패: [REDACTED]', { cause: new Error('secret-cause') })
+    const { create, close } = fakeContext({
+      fetchChannels: async () => {
+        throw failure
+      },
+    })
+
+    expect(await runCli(['discovery:fetch'], out, create)).toBe(1)
+    expect(lines.error).toEqual(['MongoDB 연결 실패: [REDACTED]'])
+    expect(lines.log).toEqual([])
+    expect(close).toHaveBeenCalledOnce()
+  })
+
+  it('Drizzle 쿼리 오류는 SQL을 빼고 오류 코드만 출력한다(컨텍스트 생성 실패 포함)', async () => {
+    const { lines, out } = output()
+    const drizzleError = Object.assign(new Error('Failed query: select * from secret_table'), {
+      query: 'select * from secret_table',
+      cause: { code: 'ECONNREFUSED' },
+    })
+    const create = vi.fn<CreateContext>(async () => {
+      throw drizzleError
+    })
+
+    expect(await runCli(['db:migrate'], out, create)).toBe(1)
+    expect(create).toHaveBeenCalledWith([DatabaseModule])
+    expect(lines.error).toEqual(['Postgres 쿼리 실패(코드 ECONNREFUSED)'])
+  })
+})
+
+describe('CLI 종료(app.close) 실패', () => {
+  /** 접속 정보가 섞인 종료 오류(출력되면 안 됨) */
+  const closeError = () =>
+    new Error('close failed mongodb://synth:synthClosePw@127.0.0.1:1', {
+      cause: new Error('synth-close-cause'),
+    })
+
+  const reevaluateResult = {
+    ruleVersion: 'v1',
+    evaluatedCount: 0,
+    updatedCount: 0,
+    skipped: 0,
+    changedCount: 0,
+    before: { pass: 0, review: 0, reject: 0 },
+    after: { pass: 0, review: 0, reject: 0 },
+  }
+
+  it('명령은 성공하고 종료만 실패하면 throw하지 않고 정제된 한 줄 + exit 1', async () => {
+    const { lines, out } = output()
+    const { create, close } = fakeContext({ reevaluate: async () => reevaluateResult })
+    close.mockRejectedValue(closeError())
+
+    expect(await runCli(['discovery:reevaluate'], out, create)).toBe(1)
+    expect(close).toHaveBeenCalledOnce()
+    expect(lines.error).toEqual([CLOSE_FAILED_MESSAGE])
+    expect(lines.log).toHaveLength(3)
+    expect(lines.error.join('\n')).not.toMatch(/synthClosePw|synth-close-cause|mongodb:/)
+  })
+
+  it('명령과 종료가 함께 실패해도 명령 오류 한 줄만 출력하고 exit 1, 종료는 시도한다', async () => {
+    const { lines, out } = output()
+    const { create, close } = fakeContext({
+      fetchChannels: async () => {
+        throw new Error('Postgres 사전 점검 실패(코드 ECONNREFUSED)', {
+          cause: new Error('synth-command-cause'),
+        })
+      },
+    })
+    close.mockRejectedValue(closeError())
+
+    expect(await runCli(['discovery:fetch'], out, create)).toBe(1)
+    expect(close).toHaveBeenCalledOnce()
+    expect(lines.error).toEqual(['Postgres 사전 점검 실패(코드 ECONNREFUSED)'])
+    expect(lines.error.join('\n')).not.toMatch(/synthClosePw|synth-close-cause|synth-command-cause/)
+  })
+})

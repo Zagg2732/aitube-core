@@ -7,10 +7,15 @@ import { describe, expect, it } from 'vitest'
 
 const SRC_DIR = path.resolve(import.meta.dirname, '../../src')
 
-const ROOT_FILES = ['app.controller.ts', 'app.module.ts', 'app.service.ts', 'main.ts']
+// cli.ts: main.ts(HTTP)와 나란한 Nest 애플리케이션 컨텍스트 CLI 진입점(Ticket 07d)
+const ROOT_FILES = ['app.controller.ts', 'app.module.ts', 'app.service.ts', 'cli.ts', 'main.ts']
 const ROOT_DIRS = ['common', 'modules']
-const MODULE_SUBDIRS = ['dto', 'domain', 'infra']
+// 07d: infra/는 역할별(repository·schema·client)로 해체, 단수형 이름
+const MODULE_SUBDIRS = ['dto', 'domain', 'repository', 'schema', 'client']
+/** domain/이 import하면 안 되는 I/O 역할 폴더(B-4) */
+const IO_SUBDIRS = ['repository', 'schema', 'client']
 const COMMON_SUBDIRS = ['config', 'database', 'http', 'mongo', 'util']
+const STANDARD_SUFFIXES = ['module', 'controller', 'service']
 const MAX_DEPTH = 3 // modules/<domain>/<role>/x.ts
 const FORBIDDEN_PAIRS: ReadonlyArray<readonly [string, string]> = [['discovery', 'catalog']]
 const KNOWN_DOMAINS = ['discovery', 'catalog']
@@ -138,6 +143,11 @@ function moduleOf(filePath: string | null): string | null {
 
 // ── 규칙(순수 함수): 위반 목록을 반환한다 ──────────────────
 
+/** 모듈 루트에 둘 수 있는 파일: 표준 3종 <d>.{module,controller,service}.ts만 */
+function isModuleRootFile(domain: string, fileName: string): boolean {
+  return STANDARD_SUFFIXES.some((suffix) => fileName === `${domain}.${suffix}.ts`)
+}
+
 function checkLayout(files: readonly SourceFile[]): string[] {
   const violations: string[] = []
   const modules = new Set<string>()
@@ -171,8 +181,10 @@ function checkLayout(files: readonly SourceFile[]): string[] {
     if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(domain)) {
       violations.push(`modules/${domain}: kebab-case 모듈 폴더명이 아님`)
     }
-    if (parts.length === 3 && !fileName.startsWith(`${domain}.`)) {
-      violations.push(`${filePath}: 모듈 루트 파일은 ${domain}.*.ts여야 함`)
+    if (parts.length === 3 && !isModuleRootFile(domain, fileName)) {
+      violations.push(
+        `${filePath}: 모듈 루트 파일은 표준 3종(${domain}.{module,controller,service}.ts)만 허용`,
+      )
     }
     if (parts.length === 4 && !MODULE_SUBDIRS.includes(parts[2])) {
       violations.push(`${filePath}: 허용 하위 폴더(${MODULE_SUBDIRS.join('·')}) 밖`)
@@ -181,7 +193,7 @@ function checkLayout(files: readonly SourceFile[]): string[] {
 
   const paths = new Set(files.map((file) => file.path))
   for (const domain of modules) {
-    for (const role of ['module', 'controller', 'service']) {
+    for (const role of STANDARD_SUFFIXES) {
       const expected = `modules/${domain}/${domain}.${role}.ts`
       if (!paths.has(expected)) violations.push(`${expected}: 표준 3종 누락`)
     }
@@ -195,7 +207,10 @@ function checkRelativeImportExtension(files: readonly SourceFile[]): string[] {
     .map((edge) => `${edge.from} → '${edge.specifier}': 상대 import는 .js 확장자 필요`)
 }
 
-/** B-1: 타 모듈은 <d>.module.ts·<d>.service.ts만 import한다(src 루트 app.* 포함). */
+/**
+ * B-1: 타 모듈은 공개 표면 <d>.module.ts·<d>.service.ts만 import한다.
+ * dto·domain·repository·schema·client 하위와 controller는 내부다(src 루트 app.*·cli.ts 포함).
+ */
 function checkModuleEncapsulation(files: readonly SourceFile[]): string[] {
   const violations: string[] = []
   for (const edge of collectEdges(files)) {
@@ -278,7 +293,7 @@ function isDomainImportAllowed(from: string, target: string): boolean {
   )
 }
 
-/** B-4: domain/은 프레임워크·I/O·infra에 의존하지 않는다. */
+/** B-4: domain/은 프레임워크·I/O(repository·schema·client)에 의존하지 않는다. */
 function checkDomainPurity(files: readonly SourceFile[]): string[] {
   const violations: string[] = []
   for (const file of files.filter((f) => /^modules\/[^/]+\/domain\//.test(f.path))) {
@@ -290,8 +305,10 @@ function checkDomainPurity(files: readonly SourceFile[]): string[] {
             `${file.path} → '${specifier}': domain/은 @aitube/contracts 외 패키지 import 금지`,
           )
         }
-      } else if (/^modules\/[^/]+\/infra\//.test(target)) {
-        violations.push(`${file.path} → ${target}: domain/에서 infra/ import 금지`)
+      } else if (IO_SUBDIRS.includes(target.split('/')[2] ?? '') && moduleOf(target)) {
+        violations.push(
+          `${file.path} → ${target}: domain/에서 ${target.split('/')[2]}/ import 금지`,
+        )
       } else if (!isDomainImportAllowed(file.path, target)) {
         violations.push(
           `${file.path} → ${target}: domain/은 같은 모듈 domain·dto와 common/util만 import`,
@@ -380,7 +397,7 @@ describe('apps/api 구조 규칙 — 실제 src 검사', () => {
     ])
   })
 
-  it('모든 도메인 모듈이 표준 3종을 갖고 허용 하위 폴더(dto·domain·infra)와 깊이 상한을 지킨다', () => {
+  it('모든 도메인 모듈이 표준 3종을 갖고 허용 하위 폴더(dto·domain·repository·schema·client)와 깊이 상한을 지킨다', () => {
     expect(checkLayout(tree.files)).toEqual([])
   })
 
@@ -392,7 +409,7 @@ describe('apps/api 구조 규칙 — 실제 src 검사', () => {
     expect(checkRelativeImportExtension(tree.files)).toEqual([])
   })
 
-  it('B-1 타 모듈 내부(dto·domain·infra 등)를 직접 import하지 않는다', () => {
+  it('B-1 타 모듈 내부(dto·domain·repository·schema·client 등)를 직접 import하지 않는다', () => {
     expect(checkModuleEncapsulation(tree.files)).toEqual([])
   })
 
@@ -404,7 +421,7 @@ describe('apps/api 구조 규칙 — 실제 src 검사', () => {
     expect(checkCycles(tree.files)).toEqual([])
   })
 
-  it('B-4 domain/은 프레임워크·I/O·infra에 의존하지 않는다', () => {
+  it('B-4 domain/은 프레임워크·I/O(repository·schema·client)에 의존하지 않는다', () => {
     expect(checkDomainPurity(tree.files)).toEqual([])
   })
 
@@ -446,13 +463,16 @@ describe('apps/api 구조 규칙 — 합성 위반 사례 자체 검증', () => 
     ])
   })
 
-  it('표준 3종을 갖춘 확장 모듈(dto·domain·infra)은 구조 규칙을 통과한다', () => {
+  it('표준 3종을 갖춘 확장 모듈(dto·domain·repository·schema·client)은 구조 규칙을 통과한다', () => {
     const files = [
       ...rootFiles,
       ...standardModule('discovery'),
       file('modules/discovery/dto/discovery-preview.request.ts'),
       file('modules/discovery/domain/channel-filter.ts'),
-      file('modules/discovery/infra/youtube-discovery.client.ts'),
+      file('modules/discovery/repository/discovery.repository.ts'),
+      file('modules/discovery/repository/discovery-row.mapper.ts'),
+      file('modules/discovery/schema/discovery.schema.ts'),
+      file('modules/discovery/client/youtube-discovery.client.ts'),
       file('common/http/no-store-headers.middleware.ts'),
     ]
     expect(checkLayout(files)).toEqual([])
@@ -467,13 +487,21 @@ describe('apps/api 구조 규칙 — 합성 위반 사례 자체 검증', () => 
       file('modules/review/application/use-case.ts'),
       file('modules/review/domain/rules/deep.ts'),
       file('modules/review/domain/labelRules.ts'),
+      file('modules/review/infra/review.repository.ts'),
+      file('modules/review/repositories/review.repository.ts'),
+      file('modules/review/review-ingest.service.ts'),
+      file('modules/review/review.helper.ts'),
       file('controllers/app-extra.controller.ts'),
       file('common/misc.ts'),
     ]
     expect(checkLayout(files)).toEqual([
-      'modules/review/application/use-case.ts: 허용 하위 폴더(dto·domain·infra) 밖',
+      'modules/review/application/use-case.ts: 허용 하위 폴더(dto·domain·repository·schema·client) 밖',
       'modules/review/domain/rules/deep.ts: 깊이 3단계 초과',
       'modules/review/domain/labelRules.ts: kebab-case 파일명이 아님',
+      'modules/review/infra/review.repository.ts: 허용 하위 폴더(dto·domain·repository·schema·client) 밖',
+      'modules/review/repositories/review.repository.ts: 허용 하위 폴더(dto·domain·repository·schema·client) 밖',
+      'modules/review/review-ingest.service.ts: 모듈 루트 파일은 표준 3종(review.{module,controller,service}.ts)만 허용',
+      'modules/review/review.helper.ts: 모듈 루트 파일은 표준 3종(review.{module,controller,service}.ts)만 허용',
       'controllers/app-extra.controller.ts: src 루트 허용 폴더(common·modules) 밖',
       'common/misc.ts: common/<config|database|http|mongo|util>/x.ts 형식 아님',
       'modules/catalog/catalog.controller.ts: 표준 3종 누락',
@@ -485,7 +513,7 @@ describe('apps/api 구조 규칙 — 합성 위반 사례 자체 검증', () => 
     expect(checkRelativeImportExtension(files)).toHaveLength(1)
   })
 
-  it('B-1 타 모듈의 module·service import는 허용하고 dto·domain·infra·controller 직접 import는 잡아낸다', () => {
+  it('B-1 타 모듈의 module·service import는 허용하고 dto·domain·repository·schema·client·controller와 역할 서비스 직접 import는 잡아낸다', () => {
     const files = [
       file(
         'modules/review/review.service.ts',
@@ -497,14 +525,26 @@ describe('apps/api 구조 규칙 — 합성 위반 사례 자체 검증', () => 
           "import { CatalogController } from '../catalog/catalog.controller.js'",
         ].join('\n'),
       ),
-      file('app.module.ts', "import { x } from './modules/catalog/infra/repo.repository.js'"),
+      file('app.module.ts', "import { x } from './modules/catalog/repository/repo.repository.js'"),
+      file(
+        'cli.ts',
+        [
+          "import { CatalogService } from './modules/catalog/catalog.service.js'",
+          "import { CatalogIngestService } from './modules/catalog/catalog-ingest.service.js'",
+          "import { table } from './modules/catalog/schema/catalog.schema.js'",
+          "import { api } from './modules/catalog/client/catalog-api.client.js'",
+        ].join('\n'),
+      ),
       file('modules/catalog/catalog.service.ts', "import { rule } from './domain/rule.js'"),
     ]
     expect(checkModuleEncapsulation(files)).toEqual([
       'modules/review/review.service.ts → modules/catalog/dto/channel.contract.ts: 타 모듈 내부 직접 import',
       'modules/review/review.service.ts → modules/catalog/domain/rule.ts: 타 모듈 내부 직접 import',
       'modules/review/review.service.ts → modules/catalog/catalog.controller.ts: 타 모듈 내부 직접 import',
-      'app.module.ts → modules/catalog/infra/repo.repository.ts: 타 모듈 내부 직접 import',
+      'app.module.ts → modules/catalog/repository/repo.repository.ts: 타 모듈 내부 직접 import',
+      'cli.ts → modules/catalog/catalog-ingest.service.ts: 타 모듈 내부 직접 import',
+      'cli.ts → modules/catalog/schema/catalog.schema.ts: 타 모듈 내부 직접 import',
+      'cli.ts → modules/catalog/client/catalog-api.client.ts: 타 모듈 내부 직접 import',
     ])
   })
 
@@ -547,7 +587,7 @@ describe('apps/api 구조 규칙 — 합성 위반 사례 자체 검증', () => 
     ])
   })
 
-  it('B-4 domain/은 화이트리스트 밖 패키지(pg·ioredis·bullmq·axios·undici·node:*·@nestjs/*·rxjs)와 infra·서비스·fetch·process.env를 잡아낸다', () => {
+  it('B-4 domain/은 화이트리스트 밖 패키지(pg·ioredis·bullmq·axios·undici·node:*·@nestjs/*·rxjs)와 repository·schema·client·서비스·fetch·process.env를 잡아낸다', () => {
     const files = [
       file(
         'modules/discovery/domain/channel-filter.ts',
@@ -561,7 +601,9 @@ describe('apps/api 구조 규칙 — 합성 위반 사례 자체 검증', () => 
           "import { Queue } from 'bullmq'",
           "import axios from 'axios'",
           "import { request } from 'undici'",
-          "import { client } from '../infra/youtube-discovery.client.js'",
+          "import { client } from '../client/youtube-discovery.client.js'",
+          "import { repo } from '../repository/discovery.repository.js'",
+          "import { table } from '../schema/discovery.schema.js'",
           "import { DiscoveryService } from '../discovery.service.js'",
           'const key = process.env.YOUTUBE_API_KEY',
           'await fetch(url)',
@@ -582,7 +624,9 @@ describe('apps/api 구조 규칙 — 합성 위반 사례 자체 검증', () => 
       pkg('bullmq'),
       pkg('axios'),
       pkg('undici'),
-      `${at} → modules/discovery/infra/youtube-discovery.client.ts: domain/에서 infra/ import 금지`,
+      `${at} → modules/discovery/client/youtube-discovery.client.ts: domain/에서 client/ import 금지`,
+      `${at} → modules/discovery/repository/discovery.repository.ts: domain/에서 repository/ import 금지`,
+      `${at} → modules/discovery/schema/discovery.schema.ts: domain/에서 schema/ import 금지`,
       `${at} → modules/discovery/discovery.service.ts: domain/은 같은 모듈 domain·dto와 common/util만 import`,
       `${at}: domain/에서 fetch 호출 금지`,
       `${at}: domain/에서 process.env 접근 금지`,

@@ -7,7 +7,7 @@ import {
   toRecentVideo,
   YouTubeDiscoveryClient,
   YouTubeQuotaExceededError,
-} from '../../../src/modules/discovery/infra/youtube-discovery.client.js'
+} from '../../../src/modules/discovery/client/youtube-discovery.client.js'
 
 const API_KEY = 'synthetic-test-key'
 const noopSink: RawLogSink = { save: async () => {} }

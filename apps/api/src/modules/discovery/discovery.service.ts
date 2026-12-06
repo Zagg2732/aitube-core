@@ -1,12 +1,77 @@
-import type { DiscoveryPreviewResponse } from '@aitube/contracts'
+import type { Decision, DiscoveryPreviewResponse } from '@aitube/contracts'
 import { Inject, Injectable } from '@nestjs/common'
-import { DiscoveryRepository } from './infra/discovery.repository.js'
+import {
+  RawLogSaveError,
+  toRecentVideo,
+  YOUTUBE_CLIENT_FACTORY,
+  type YouTubeClientFactory,
+  YouTubeQuotaExceededError,
+} from './client/youtube-discovery.client.js'
+import { evaluateChannel, RULE_VERSION } from './domain/channel-filter.js'
+import { DiscoveryRepository } from './repository/discovery.repository.js'
+import { YouTubeRawLogRepository } from './repository/youtube-raw-log.repository.js'
+
+const QUERY =
+  '"AI 개발"|"LLM 개발"|"인공지능"|"랭체인"|"AI 에이전트"|"클로드" -부업 -수익화 -음악 -Tamil -Hindi'
+
+export const MISSING_API_KEY_MESSAGE =
+  'YOUTUBE_API_KEY를 aitube-core/.env.local에 설정한 뒤 다시 실행하세요. (API를 호출하지 않았습니다)'
+
+export type DecisionCounts = Record<Decision, number>
+
+export interface FetchChannelsResult {
+  searchCount: number
+  uniqueChannelCount: number
+  evaluatedCount: number
+  counts: DecisionCounts
+  /** 실제로 쓴 행 수(더 최근 수집본이 있어 건너뛴 채널 제외) */
+  written: number
+  estimatedQuotaUnits: number
+}
+
+export interface FetchUploadsResult {
+  targetCount: number
+  succeeded: number
+  failures: { channelId: string; reason: string }[]
+  /** 실제로 쓴 영상 행 수 */
+  videoCount: number
+  calls: number
+  /** quotaExceeded로 중단했을 때: 메시지와 중단한 순번(1부터) */
+  quotaStop: { message: string; at: number } | null
+}
+
+export interface ReevaluateResult {
+  ruleVersion: string
+  evaluatedCount: number
+  updatedCount: number
+  skipped: number
+  changedCount: number
+  before: DecisionCounts
+  after: DecisionCounts
+}
+
+const tally = (decisions: readonly Decision[]): DecisionCounts => {
+  const counts = { pass: 0, review: 0, reject: 0 }
+  for (const decision of decisions) counts[decision] += 1
+  return counts
+}
 
 const iso = (value: Date | null) => value?.toISOString() ?? null
 
+/**
+ * 발굴 모듈의 공개 서비스.
+ * - 프리뷰(HTTP): 저장된 후보를 응답 계약 모양으로 돌려준다.
+ * - 수동 수집·재평가(CLI src/cli.ts가 호출, 출력은 CLI): 수집 명령 순서는 API 키 확인 → Postgres 사전 점검 →
+ *   Mongo 연결·인덱스 확인 → YouTube API 호출. 앞 단계가 하나라도 실패하면 API를 호출하지 않는다.
+ *   모든 응답은 가공 전에 Mongo에 원본으로 저장된다(fail-closed).
+ */
 @Injectable()
 export class DiscoveryService {
-  constructor(@Inject(DiscoveryRepository) private readonly repository: DiscoveryRepository) {}
+  constructor(
+    @Inject(DiscoveryRepository) private readonly repository: DiscoveryRepository,
+    @Inject(YouTubeRawLogRepository) private readonly rawLog: YouTubeRawLogRepository,
+    @Inject(YOUTUBE_CLIENT_FACTORY) private readonly createClient: YouTubeClientFactory,
+  ) {}
 
   /** 저장된 발굴 후보를 응답 계약 모양으로 바꾼다(시각은 ISO 문자열, 내부 관리 컬럼은 싣지 않음). */
   async preview(): Promise<DiscoveryPreviewResponse> {
@@ -46,5 +111,114 @@ export class DiscoveryService {
               })),
       })),
     }
+  }
+
+  /** search.list 1페이지 → 채널 ID 중복 제거 → channels.list 1배치 → 1차 필터 → channel_candidates upsert */
+  async fetchChannels(): Promise<FetchChannelsResult> {
+    const client = await this.#prepareClient()
+    const search = (await client.searchChannels(QUERY)).data
+    const ids = [
+      ...new Set(search.items.map((item) => item.id?.channelId).filter((id) => id !== undefined)),
+    ]
+    // ID가 없으면 channels.list를 호출하지 않는다 (쿼터: search.list 100 + channels.list 1)
+    const fetched = ids.length > 0 ? await client.getChannels(ids) : null
+
+    // last_fetched_at·evaluated_at = 원본 저장이 끝난 channels.list 문서의 fetchedAt(같은 값)
+    const evaluated = fetched
+      ? fetched.data.items.map((channel) => ({
+          ...evaluateChannel(channel),
+          ruleVersion: RULE_VERSION,
+          evaluatedAt: fetched.fetchedAt,
+        }))
+      : []
+    const written = fetched ? await this.repository.upsertChannels(evaluated, fetched.fetchedAt) : 0
+
+    return {
+      searchCount: search.items.length,
+      uniqueChannelCount: ids.length,
+      evaluatedCount: evaluated.length,
+      counts: tally(evaluated.map((channel) => channel.decision)),
+      written,
+      estimatedQuotaUnits: ids.length > 0 ? 101 : 100,
+    }
+  }
+
+  /**
+   * REJECT가 아니고 업로드 재생목록이 있는 채널마다 최근 업로드 10편(playlistItems.list, 1 unit)을 받아 upsert한다.
+   * 채널마다 별도 트랜잭션이라 중단 전에 저장한 채널은 남는다.
+   * 원본 저장 실패·DB 실패는 전체 중단, quotaExceeded는 그 채널에서 중단, 그 밖의 API 오류는 기록하고 계속한다.
+   */
+  async fetchUploads(): Promise<FetchUploadsResult> {
+    const client = await this.#prepareClient()
+    const targets = await this.repository.listUploadTargets()
+    const result: FetchUploadsResult = {
+      targetCount: targets.length,
+      succeeded: 0,
+      failures: [],
+      videoCount: 0,
+      calls: 0,
+      quotaStop: null,
+    }
+    for (const { channelId, playlistId } of targets) {
+      result.calls += 1
+      let fetched: Awaited<ReturnType<typeof client.getRecentUploads>>
+      try {
+        fetched = await client.getRecentUploads(playlistId)
+      } catch (error) {
+        // 저장 실패·본문 읽기 실패(RawLogIncompleteError는 RawLogSaveError 하위)는 전체 중단
+        if (error instanceof RawLogSaveError) throw error
+        if (error instanceof YouTubeQuotaExceededError) {
+          result.quotaStop = { message: error.message, at: result.calls }
+          break
+        }
+        result.failures.push({ channelId, reason: (error as Error).message })
+        continue
+      }
+      // last_fetched_at = 원본 저장이 끝난 playlistItems 문서의 fetchedAt(같은 값)
+      const videos = fetched.data.items.map(toRecentVideo).filter((video) => video !== null)
+      result.videoCount += await this.repository.upsertVideos(channelId, videos, fetched.fetchedAt)
+      result.succeeded += 1
+    }
+    return result
+  }
+
+  /**
+   * 저장된 입력값으로 1차 필터를 다시 돌려 판정만 갱신한다. YouTube API·Mongo를 쓰지 않는다.
+   * 읽은 뒤 다시 수집된 채널(last_fetched_at 변경)은 건너뛰고, 집계는 실제 갱신 결과 기준(건너뛴 채널은 이전 판정 유지).
+   */
+  async reevaluate(): Promise<ReevaluateResult> {
+    const stored = await this.repository.listForReevaluation()
+    const evaluatedAt = new Date()
+    const evaluated = stored.map(({ input }) => ({
+      ...evaluateChannel(input),
+      ruleVersion: RULE_VERSION,
+      evaluatedAt,
+    }))
+    const { updatedIds, skipped } = await this.repository.updateEvaluations(
+      evaluated.map((channel, index) => ({ channel, lastFetchedAt: stored[index].lastFetchedAt })),
+    )
+
+    const applied = new Set(updatedIds)
+    const after = stored.map((row, index) =>
+      applied.has(row.input.id) ? evaluated[index].decision : row.decision,
+    )
+    return {
+      ruleVersion: RULE_VERSION,
+      evaluatedCount: evaluated.length,
+      updatedCount: updatedIds.length,
+      skipped,
+      changedCount: after.filter((decision, index) => decision !== stored[index].decision).length,
+      before: tally(stored.map((row) => row.decision)),
+      after: tally(after),
+    }
+  }
+
+  /** 키 확인 → Postgres 사전 점검 → Mongo 연결·인덱스 확인을 마친 뒤에만 클라이언트를 만든다. */
+  async #prepareClient() {
+    const apiKey = process.env.YOUTUBE_API_KEY?.trim()
+    if (!apiKey) throw new Error(MISSING_API_KEY_MESSAGE)
+    await this.repository.checkReady()
+    await this.rawLog.ensureIndexes()
+    return this.createClient(apiKey, this.rawLog)
   }
 }

@@ -1,12 +1,11 @@
 // 발굴 가공 데이터(discovery.channel_candidates·channel_videos) Postgres 리포지토리.
-// 데코레이터 없는 일반 클래스: Nest는 discovery.module.ts의 useFactory로 등록하고, 수집 스크립트는 직접 만든다.
-// 스크립트에서는 scripts/resolve-ts-extension.ts 훅이 상대 import의 .js를 .ts로 찾아 준다.
 import type { Decision, RecentVideo } from '@aitube/contracts'
+import { Inject, Injectable } from '@nestjs/common'
 import { and, count, eq, getTableName, isNotNull, lte, ne, sql } from 'drizzle-orm'
-import type { Database } from '../../../common/database/database.module.js'
-import { dbWrite } from '../../../common/database/db-write.js'
+import { type Database, DB } from '../../../common/database/database.module.js'
+import { dbWrite, pgErrorCode } from '../../../common/database/db-write.js'
 import type { ChannelInput } from '../domain/channel-filter.js'
-import { channelCandidates, channelVideos } from './discovery.schema.js'
+import { channelCandidates, channelVideos } from '../schema/discovery.schema.js'
 import {
   type ChannelRow,
   type EvaluatedChannel,
@@ -34,11 +33,26 @@ export interface StoredChannelInput {
   lastFetchedAt: Date
 }
 
+@Injectable()
 export class DiscoveryRepository {
   readonly #db: Database
 
-  constructor(db: Database) {
+  constructor(@Inject(DB) db: Database) {
     this.#db = db
+  }
+
+  /**
+   * 사전 점검: 접속과 discovery 마이그레이션 적용 여부를 확인한다(행은 읽지 않음).
+   * 수집 명령이 YouTube 쿼터를 쓰기 전에 호출한다. 실패하면 오류 코드만 담은 메시지로 던진다(SQL·접속 정보 없음).
+   */
+  async checkReady(): Promise<void> {
+    try {
+      await this.#db.execute(sql`select 1 from ${channelCandidates} limit 0`)
+    } catch (error) {
+      throw new Error(
+        `Postgres 사전 점검 실패(코드 ${pgErrorCode(error)}): DATABASE_URL 접속과 npm run db:migrate 적용 여부를 확인하세요.`,
+      )
+    }
   }
 
   /**

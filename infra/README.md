@@ -44,19 +44,19 @@ docker compose -f infra/compose.yaml down -v
 api는 `DATABASE_URL`로 접속합니다. 비어 있으면 위 Compose 기본값 `postgres://aitube:aitube_local@127.0.0.1:5432/aitube`을 씁니다. 루트 `.env.local`에 넣으면 `npm run db:migrate`와 api `start`·`start:dev`가 함께 읽습니다. 앱은 부팅할 때 DB에 접속하지 않고, 첫 쿼리 때 연결합니다.
 
 ```sh
-npm run db:generate    # apps/api/src/modules/*/infra/*.schema.ts → apps/api/drizzle/에 SQL 생성(DB 접속 없음)
-npm run db:migrate     # apps/api/drizzle/의 SQL을 DATABASE_URL에 적용(이미 적용된 것은 건너뜀)
+npm run db:generate    # apps/api/src/modules/*/schema/*.schema.ts → apps/api/drizzle/에 SQL 생성(DB 접속 없음)
+npm run db:migrate     # api 빌드 후 dist CLI로 apps/api/drizzle/의 SQL을 DATABASE_URL에 적용(이미 적용된 것은 건너뜀)
 ```
 
-스키마를 바꿀 때는 **generate → 생성된 SQL 리뷰 → 커밋 → migrate** 순서를 지킵니다. `drizzle-kit push`나 앱 시작 시 자동 마이그레이션은 쓰지 않습니다. `db:migrate`는 런타임 의존성(`drizzle-orm`, `pg`)만 쓰므로 drizzle-kit이 없는 운영 이미지에서도 적용할 수 있습니다.
+스키마를 바꿀 때는 **generate → 생성된 SQL 리뷰 → 커밋 → migrate** 순서를 지킵니다. `drizzle-kit push`나 앱 시작 시 자동 마이그레이션은 쓰지 않습니다. `db:migrate`는 런타임 의존성(`drizzle-orm`, `pg`)만 쓰므로 drizzle-kit이 없는 운영 이미지에서도 `node dist/cli.js db:migrate`로 적용할 수 있습니다. 마이그레이션 폴더는 빌드된 파일 기준 상대 경로(`apps/api/dist/` 옆의 `apps/api/drizzle/`)로 찾으므로, 운영 이미지에도 `dist/`와 `drizzle/`을 같은 부모 폴더 아래 형제로 복사해야 합니다.
 
 ## YouTube API 원본 로그 (MongoDB)
 
-수집 스크립트(`discovery:fetch`, `discovery:uploads`)는 YouTube에서 받은 모든 응답(성공·실패)을 가공 전에 `aitube.youtube_api_raw` 컬렉션에 저장합니다. 접속 정보는 `MONGODB_URI`이고, 비어 있으면 위 Compose 기본값을 씁니다. 루트 `.env.local`에 넣으면 수집 스크립트가 읽습니다. 원본 저장에 실패하면 그 응답의 가공 데이터는 Postgres에 쓰지 않고 스크립트가 exit 1로 끝납니다(`discovery:uploads`에서 그 전에 저장을 마친 채널은 유지). 그래서 수집 전에 `npm run infra:up`으로 mongo를 띄워 두어야 합니다.
+수집 명령(`discovery:fetch`, `discovery:uploads`)은 YouTube에서 받은 모든 응답(성공·실패)을 가공 전에 `aitube.youtube_api_raw` 컬렉션에 저장합니다. 접속 정보는 `MONGODB_URI`이고, 비어 있으면 위 Compose 기본값을 씁니다. 루트 `.env.local`에 넣으면 수집 명령이 읽습니다. api HTTP 서버는 부팅할 때 Mongo에 연결하지 않습니다. 단, 둘을 구분하세요: **Mongo 서버가 없거나 닿지 않는 것**은 부팅·`discovery:reevaluate`·`db:migrate`와 무관하고 수집 명령만 API 호출 전에 실패합니다. 반면 **`MONGODB_URI` 형식 자체가 잘못된 것**(스킴 오류 등)은 드라이버가 클라이언트를 만들 때 바로 파싱하므로, HTTP 서버 부팅과 MongoModule을 쓰는 CLI 명령(`discovery:*`)의 컨텍스트 생성이 실패합니다. 원본 저장에 실패하면 그 응답의 가공 데이터는 Postgres에 쓰지 않고 명령이 exit 1로 끝납니다(`discovery:uploads`에서 그 전에 저장을 마친 채널은 유지). 그래서 수집 전에 `npm run infra:up`으로 mongo를 띄워 두어야 합니다.
 
 - 문서 필드: `resource`, `params`(요청 쿼리), `status`, `ok`, `body`(응답 원본), `entityIds`(채널·영상 ID), `fetchedAt`, `durationMs`. API 키와 요청·응답 헤더는 저장하지 않고, 본문에 섞인 키 문자열은 `[REDACTED]`로 바꿉니다.
 - **보관 30일**: `fetchedAt`에 TTL 인덱스(`expireAfterSeconds: 2592000`)를 둡니다. 근거는 YouTube API Services Developer Policies §III.E.4.d입니다. MongoDB TTL 삭제는 약 60초 주기의 백그라운드 작업이라 만료 직후 바로 지워지지 않을 수 있습니다.
-- 연결할 때마다 인덱스를 멱등 생성합니다. 기존 TTL 인덱스 값이 다르면 오류로 중단합니다.
+- 수집 명령이 YouTube API를 호출하기 전에 연결하고 인덱스를 멱등 생성·검증합니다. 기존 TTL 인덱스 값이 다르면 API를 호출하지 않고 오류로 중단합니다.
 
 ## 발굴 데이터 (Postgres `discovery` 스키마)
 
@@ -72,4 +72,4 @@ npm run discovery:reevaluate  # 저장된 입력값으로 1차 필터만 다시 
 - 재평가는 판정(`decision`·`reasons`·`signals`·`rule_version`·`evaluated_at`)만 바꿉니다. 읽은 뒤 다시 수집된 채널은 건너뛰고 그 수를 출력합니다.
 - `discovery:uploads`는 채널마다 따로 커밋합니다. 원본 저장 실패나 Postgres 저장 실패로 도중에 멈추면 그 채널부터 쓰지 않고, 그 전에 저장한 채널은 그대로 남습니다. Postgres 쓰기 오류는 `Postgres {테이블} {작업} 실패(코드 {코드})` 형식으로 테이블·작업·오류 코드만 출력합니다(SQL·저장 값은 출력하지 않음).
 - 최근 10편에서 밀려난 영상 행은 지우지 않습니다. 화면에는 채널별 게시일 최신 10편만 나옵니다.
-- 스크립트는 Node 타입 스트리핑으로 `.ts`를 바로 실행합니다. `--import ./apps/api/scripts/resolve-ts-extension.ts`가 src의 상대 import `.js`를 `.ts`로 찾아 줍니다.
+- 명령은 api를 빌드한 뒤 `node --env-file-if-exists=.env.local apps/api/dist/cli.js <명령>`으로 실행합니다(Nest 애플리케이션 컨텍스트에서 필요한 모듈만 띄움). 수집 명령은 `YOUTUBE_API_KEY` 확인 → Postgres 사전 점검(접속·마이그레이션 적용) → Mongo 인덱스 확인을 모두 통과한 뒤에만 API를 호출합니다. 실패하면 정제된 메시지 한 줄(SQL·접속 비밀번호·키 미포함)을 출력하고 exit 1로 끝납니다.

@@ -1,8 +1,7 @@
 // discovery DB 행 ↔ 필터 입력·판정 결과·최근 영상 변환(순수 함수). 쿼리·트랜잭션은 discovery.repository.ts에 둔다.
-// 데코레이터·I/O 없는 파일이라 Node 타입 스트리핑으로 도는 스크립트도 import할 수 있다.
 import type { ChannelEvaluation, RecentVideo } from '@aitube/contracts'
 import type { ChannelInput } from '../domain/channel-filter.js'
-import type { channelCandidates, channelVideos } from './discovery.schema.js'
+import type { channelCandidates, channelVideos } from '../schema/discovery.schema.js'
 
 /** 저장할 판정 1건: 필터 결과 + 규칙 버전·판정 시각 */
 export interface EvaluatedChannel extends ChannelEvaluation {

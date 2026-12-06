@@ -6,6 +6,7 @@ import { MongoClient } from 'mongodb'
 import pg from 'pg'
 import { afterAll, beforeEach, describe, expect, it } from 'vitest'
 import { DbWriteError } from '../../src/common/database/db-write.js'
+import { YouTubeDiscoveryClient } from '../../src/modules/discovery/client/youtube-discovery.client.js'
 import {
   type ChannelInput,
   evaluateChannel,
@@ -14,18 +15,17 @@ import {
 import {
   DiscoveryRepository,
   type EvaluatedChannel,
-} from '../../src/modules/discovery/infra/discovery.repository.js'
-import {
-  channelCandidates,
-  channelVideos,
-} from '../../src/modules/discovery/infra/discovery.schema.js'
-import { YouTubeDiscoveryClient } from '../../src/modules/discovery/infra/youtube-discovery.client.js'
+} from '../../src/modules/discovery/repository/discovery.repository.js'
 import {
   RAW_LOG_COLLECTION,
   RAW_LOG_DB,
-  YouTubeRawLogRepository,
-} from '../../src/modules/discovery/infra/youtube-raw-log.repository.js'
+} from '../../src/modules/discovery/repository/youtube-raw-log.repository.js'
+import {
+  channelCandidates,
+  channelVideos,
+} from '../../src/modules/discovery/schema/discovery.schema.js'
 import { type ChannelOptions, syntheticChannel } from '../fixtures/youtube/channels.js'
+import { openRawLog } from '../support/raw-log.js'
 
 const testDatabaseUrl = process.env.AITUBE_TEST_DATABASE_URL
 if (!testDatabaseUrl) {
@@ -274,13 +274,13 @@ describe('Postgres 쓰기 오류', () => {
 
 describe('수집 시각 대응(Mongo 원본 ↔ Postgres)', () => {
   it('클라이언트가 돌려준 fetchedAt으로 upsert하면 PG last_fetched_at이 Mongo 원본 fetchedAt과 같다', async () => {
-    const rawLog = await YouTubeRawLogRepository.connect(testMongoUri)
+    const rawLog = await openRawLog(testMongoUri)
     const mongo = new MongoClient(testMongoUri)
     try {
       const channel = syntheticChannel({ id: 'UCsynthLink01' })
       const client = new YouTubeDiscoveryClient(
         'synthetic-link-key',
-        rawLog,
+        rawLog.repository,
         async () => new Response(JSON.stringify({ items: [channel] }), { status: 200 }),
       )
 
@@ -305,6 +305,43 @@ describe('수집 시각 대응(Mongo 원본 ↔ Postgres)', () => {
     } finally {
       await rawLog.close()
       await mongo.close()
+    }
+  })
+})
+
+describe('사전 점검(checkReady)', () => {
+  it('마이그레이션된 DB에서는 통과하고, 실패하면 SQL·접속 정보 없이 오류 코드만 담는다', async () => {
+    await expect(repository.checkReady()).resolves.toBeUndefined()
+
+    // 존재하지 않는 DB로 접속하면 3D000
+    const missingDbUrl = new URL(testDatabaseUrl)
+    missingDbUrl.pathname = '/aitube_missing_db'
+    const missingPool = new pg.Pool({ connectionString: missingDbUrl.toString() })
+    try {
+      const error = await new DiscoveryRepository(drizzle(missingPool))
+        .checkReady()
+        .catch((caught: Error) => caught)
+      expect((error as Error).message).toMatch(/^Postgres 사전 점검 실패\(코드 3D000\)/)
+      expect((error as Error).message).not.toMatch(/select|aitube_verify|channel_candidates/i)
+    } finally {
+      await missingPool.end()
+    }
+  })
+
+  it('접속은 되지만 discovery.channel_candidates가 없으면(마이그레이션 미적용) 42P01로 실패한다', async () => {
+    // 같은 서버의 기본 DB postgres: 접속은 성공하고 discovery 스키마·테이블은 없다(DDL 불필요)
+    const emptyDbUrl = new URL(testDatabaseUrl)
+    emptyDbUrl.pathname = '/postgres'
+    const emptyPool = new pg.Pool({ connectionString: emptyDbUrl.toString() })
+    try {
+      await expect(emptyPool.query('select 1')).resolves.toBeDefined()
+      const error = await new DiscoveryRepository(drizzle(emptyPool))
+        .checkReady()
+        .catch((caught: Error) => caught)
+      expect((error as Error).message).toMatch(/^Postgres 사전 점검 실패\(코드 42P01\)/)
+      expect((error as Error).message).not.toMatch(/select|aitube_verify|channel_candidates/i)
+    } finally {
+      await emptyPool.end()
     }
   })
 })

@@ -1,7 +1,8 @@
-// YouTube API 원본 응답 로그(MongoDB `youtube_api_raw`). 수집 스크립트가 가공 전에 저장한다(fail-closed).
-// 데코레이터가 없는 파일이라 Node 타입 스트리핑으로 도는 스크립트도 import할 수 있다.
-import { type Collection, MongoClient } from 'mongodb'
-import type { RawLogEntry, RawLogSink } from './youtube-discovery.client.js'
+// YouTube API 원본 응답 로그(MongoDB `youtube_api_raw`). 수집 명령(DiscoveryService)이 가공 전에 저장한다(fail-closed).
+import { Inject, Injectable } from '@nestjs/common'
+import type { Collection, MongoClient } from 'mongodb'
+import { MONGO_CLIENT, MONGO_URI } from '../../../common/mongo/mongo.module.js'
+import type { RawLogEntry, RawLogSink } from '../client/youtube-discovery.client.js'
 
 /**
  * 원본 보관 기간 30일.
@@ -76,13 +77,18 @@ function safeDecode(value: string): string {
 
 const messageOf = (error: unknown) => String((error as Error)?.message ?? error)
 
-/** 연결할 때마다 인덱스를 멱등 생성·검증하고, 실패하면 저장소를 돌려주지 않는다. */
+/**
+ * MongoModule의 MongoClient로 원본을 저장한다. 앱 부팅 때는 연결하지 않고,
+ * 수집 명령(DiscoveryService)이 API 호출 전에 ensureIndexes()를 명시적으로 호출해 연결·인덱스 생성·TTL 검증을 마친다.
+ * 클라이언트 종료는 MongoModule이 앱 종료 때 한다.
+ */
+@Injectable()
 export class YouTubeRawLogRepository implements RawLogSink {
   readonly #client: MongoClient
   readonly #uri: string
   readonly #collection: Collection<RawLogDocument>
 
-  private constructor(client: MongoClient, uri: string) {
+  constructor(@Inject(MONGO_CLIENT) client: MongoClient, @Inject(MONGO_URI) uri: string) {
     this.#client = client
     this.#uri = uri
     // URI의 w=0 등 비확인 쓰기를 무력화: 컬렉션 수준 writeConcern이 URI·클라이언트 설정보다 우선한다
@@ -91,22 +97,17 @@ export class YouTubeRawLogRepository implements RawLogSink {
       .collection<RawLogDocument>(RAW_LOG_COLLECTION, { writeConcern: { w: 'majority' } })
   }
 
-  static async connect(uri: string): Promise<YouTubeRawLogRepository> {
-    let client: MongoClient | undefined
+  /** 연결하고 인덱스를 멱등 생성·검증한다. 실패하면 정제된 메시지(URI 자격 증명 제거, cause 없음)로 던진다. */
+  async ensureIndexes(): Promise<void> {
     try {
-      client = new MongoClient(uri, { serverSelectionTimeoutMS: 5000 })
-      await client.connect()
+      await this.#client.connect()
     } catch (error) {
-      await client?.close().catch(() => {})
-      throw new Error(`MongoDB 연결 실패: ${sanitizeMongoMessage(messageOf(error), uri)}`)
+      throw new Error(`MongoDB 연결 실패: ${sanitizeMongoMessage(messageOf(error), this.#uri)}`)
     }
-    const repository = new YouTubeRawLogRepository(client, uri)
     try {
-      await repository.#ensureIndexes()
-      return repository
+      await this.#createAndVerifyIndexes()
     } catch (error) {
-      await client.close().catch(() => {})
-      throw new Error(sanitizeMongoMessage(messageOf(error), uri))
+      throw new Error(sanitizeMongoMessage(messageOf(error), this.#uri))
     }
   }
 
@@ -122,11 +123,7 @@ export class YouTubeRawLogRepository implements RawLogSink {
     }
   }
 
-  close(): Promise<void> {
-    return this.#client.close()
-  }
-
-  async #ensureIndexes(): Promise<void> {
+  async #createAndVerifyIndexes(): Promise<void> {
     try {
       await this.#collection.createIndex(
         { fetchedAt: 1 },

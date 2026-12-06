@@ -1,17 +1,17 @@
-// DB 없이 가짜 리포지토리로 GET /admin/discovery/preview의 응답 모양을 확인한다(실제 PG는 test/db).
+// 실제 AppModule 배선에서 리포지토리만 가짜로 바꿔(overrideProvider) GET /admin/discovery/preview의 응답 모양을 확인한다.
+// 실제 PG는 test/db.
 import type { DiscoveryPreviewResponse } from '@aitube/contracts'
-import { type INestApplication, Module } from '@nestjs/common'
-import { NestFactory } from '@nestjs/core'
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import type { INestApplication } from '@nestjs/common'
+import { Test } from '@nestjs/testing'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { AppModule } from '../../src/app.module.js'
-import { DiscoveryController } from '../../src/modules/discovery/discovery.controller.js'
 import { DiscoveryService } from '../../src/modules/discovery/discovery.service.js'
 import {
   type ChannelRow,
   type DiscoveryPreviewData,
   DiscoveryRepository,
   type VideoRow,
-} from '../../src/modules/discovery/infra/discovery.repository.js'
+} from '../../src/modules/discovery/repository/discovery.repository.js'
 
 const channelRow = (channelId: string, decision: ChannelRow['decision']): ChannelRow => ({
   channelId,
@@ -50,17 +50,15 @@ const videoRow = (channelId: string, videoId: string): VideoRow => ({
 let loadPreview: () => Promise<DiscoveryPreviewData>
 const fakeRepository = { loadPreview: () => loadPreview() }
 
-@Module({
-  controllers: [DiscoveryController],
-  providers: [DiscoveryService, { provide: DiscoveryRepository, useValue: fakeRepository }],
-})
-class FakeDiscoveryModule {}
-
 let app: INestApplication
 let previewUrl: URL
 
 beforeAll(async () => {
-  app = await NestFactory.create(FakeDiscoveryModule, { logger: false })
+  const moduleRef = await Test.createTestingModule({ imports: [AppModule] })
+    .overrideProvider(DiscoveryRepository)
+    .useValue(fakeRepository)
+    .compile()
+  app = moduleRef.createNestApplication({ logger: false })
   await app.listen(0, '127.0.0.1')
   previewUrl = new URL('/admin/discovery/preview', await app.getUrl())
 })
@@ -154,12 +152,24 @@ describe('GET /admin/discovery/preview', () => {
   })
 })
 
-describe('DiscoveryModule 등록', () => {
-  it('앱 부팅에 DB가 필요 없고, 리포지토리는 DB 토큰으로 만들어진다', async () => {
-    const realApp = await NestFactory.create(AppModule, { logger: false })
+describe('앱 부팅(DiscoveryModule 실제 배선)', () => {
+  afterEach(() => {
+    vi.unstubAllEnvs()
+  })
+
+  it('Postgres·Mongo에 닿지 않고 YOUTUBE_API_KEY가 없어도 HTTP 서버가 뜨고, 리포지토리·서비스가 실제 클래스로 만들어진다', async () => {
+    vi.stubEnv('DATABASE_URL', 'postgres://synth:synth@127.0.0.1:1/aitube')
+    vi.stubEnv('MONGODB_URI', 'mongodb://synth:synth@127.0.0.1:1/aitube?authSource=admin')
+    vi.stubEnv('YOUTUBE_API_KEY', '')
+    const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile()
+    const realApp = moduleRef.createNestApplication({ logger: false })
     try {
-      await realApp.init()
+      await realApp.listen(0, '127.0.0.1')
+      const response = await fetch(new URL('/health', await realApp.getUrl()))
+
+      expect(response.status).toBe(200)
       expect(realApp.get(DiscoveryRepository)).toBeInstanceOf(DiscoveryRepository)
+      expect(realApp.get(DiscoveryService)).toBeInstanceOf(DiscoveryService)
     } finally {
       await realApp.close()
     }

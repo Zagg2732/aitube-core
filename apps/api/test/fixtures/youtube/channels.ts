@@ -1,5 +1,5 @@
 // 합성(synthetic) YouTube 채널 fixture. 실제 채널·개인정보를 담지 않는다.
-import type { YouTubeChannel } from '../../../src/modules/discovery/infra/youtube.types.js'
+import type { YouTubeChannel } from '../../../src/modules/discovery/client/youtube.types.js'
 
 export interface ChannelOptions {
   id?: string

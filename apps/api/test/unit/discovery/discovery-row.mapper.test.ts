@@ -10,7 +10,7 @@ import {
   toChannelInput,
   toChannelValues,
   toVideoValues,
-} from '../../../src/modules/discovery/infra/discovery-row.mapper.js'
+} from '../../../src/modules/discovery/repository/discovery-row.mapper.js'
 import { syntheticChannel } from '../../fixtures/youtube/channels.js'
 
 const T1 = new Date('2026-12-01T00:00:00.000Z')

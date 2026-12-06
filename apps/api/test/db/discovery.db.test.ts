@@ -6,7 +6,7 @@ import { afterAll, describe, expect, it } from 'vitest'
 import {
   channelCandidates,
   channelVideos,
-} from '../../src/modules/discovery/infra/discovery.schema.js'
+} from '../../src/modules/discovery/schema/discovery.schema.js'
 
 // 앱 기본값(사용자 개발 DB)으로 붙지 않도록, verify:db가 주입하는 전용 변수가 없으면 쿼리 전에 중단한다
 const testDatabaseUrl = process.env.AITUBE_TEST_DATABASE_URL

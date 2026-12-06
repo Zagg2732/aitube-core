@@ -1,8 +1,8 @@
 // DB 검증(Ticket 07a·07m): 개발 스택(aitube)과 분리된, 실행마다 고유한 Compose 프로젝트로 postgres·mongo만 띄운다.
-// 순서: 기동(healthy 대기) → 마이그레이션 → DB 테스트 → 마이그레이션 재실행이 no-op인지 확인 → 정리.
+// 순서: 기동(healthy 대기) → api 빌드 → 마이그레이션(dist CLI) → DB 테스트 → 마이그레이션 재실행이 no-op인지 확인 → 정리.
 // 정리(down -v)는 성공·실패·중단 신호(SIGINT·SIGTERM)와 무관하게 실행하고, 정리 실패나 잔여 리소스는 exit 1로 반영한다.
 // 신호를 받으면 진행 중인 자식(compose up 등)에 신호를 전달해 종료를 기다린 뒤에 정리한다.
-// 루트 .env.local은 읽지 않는다: 마이그레이션은 --env-file 없이 진입점을 직접 실행하고, 이 실행 전용 환경만 넘긴다.
+// 루트 .env.local은 읽지 않는다: 마이그레이션은 api를 빌드한 뒤 --env-file 없이 dist CLI(db:migrate)를 직접 실행하고, 이 실행 전용 환경만 넘긴다.
 import { execFile } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { createServer } from 'node:net'
@@ -59,7 +59,7 @@ const exec = async (file, args) => {
 const docker = (...args) => exec('docker', args)
 const compose = (...args) => docker('compose', '-f', composeFile, '-p', projectName, ...args)
 const npm = (...args) => exec('npm', ['run', '--silent', ...args])
-const migrate = () => exec(process.execPath, ['apps/api/scripts/db-migrate.ts'])
+const migrate = () => exec(process.execPath, ['apps/api/dist/cli.js', 'db:migrate'])
 const psql = (sql) =>
   compose('exec', '-T', 'postgres', 'psql', '-U', 'aitube', '-d', 'aitube', '-tAc', sql)
 const appliedCount = async () =>
@@ -144,7 +144,14 @@ const steps = [
     },
   ],
   [
-    '(2) 마이그레이션 적용(db-migrate.ts)',
+    '(2) api 빌드(dist/cli.js)',
+    async () => {
+      await npm('-w', '@aitube/api', 'build')
+      return [true, 'nest build']
+    },
+  ],
+  [
+    '(3) 마이그레이션 적용(dist/cli.js db:migrate)',
     async () => {
       await migrate()
       const count = await appliedCount()
@@ -152,7 +159,7 @@ const steps = [
     },
   ],
   [
-    '(3) DB 테스트(test/db)',
+    '(4) DB 테스트(test/db)',
     async () => {
       const output = await npm('-w', '@aitube/api', 'test:db')
       const summary = output.match(/Tests\s+.*$/m)?.[0] ?? '요약 없음'
@@ -160,7 +167,7 @@ const steps = [
     },
   ],
   [
-    '(4) 마이그레이션 재실행 no-op',
+    '(5) 마이그레이션 재실행 no-op(dist/cli.js db:migrate)',
     async () => {
       await migrate()
       const count = await appliedCount()

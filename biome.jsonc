@@ -22,6 +22,15 @@
           }
         }
       }
+    },
+    {
+      // API 테스트의 합성 컨트롤러 파라미터 데코레이터(@Body 등) 허용
+      "includes": ["apps/api/test/**"],
+      "javascript": {
+        "parser": {
+          "unsafeParameterDecoratorsEnabled": true
+        }
+      }
     }
   ],
 

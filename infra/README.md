@@ -23,7 +23,7 @@
 ```sh
 npm run infra:up       # 기동 (healthcheck 통과까지 대기)
 npm run infra:down     # 중지 (데이터 볼륨 유지)
-npm run verify:compose # 별도 프로젝트(aitube-verify)로 띄워 검사하고 down -v로 정리
+npm run verify:compose # 별도 프로젝트(aitube-verify-*)로 띄워 검사하고 down -v로 정리(정리 실패·잔여 리소스면 exit 1)
 npm run verify:db      # 별도 프로젝트로 postgres·mongo만 띄워 마이그레이션·DB 테스트 후 down -v로 정리
 ```
 
@@ -33,7 +33,7 @@ npm run verify:db      # 별도 프로젝트로 postgres·mongo만 띄워 마이
 docker compose -f infra/compose.yaml down -v
 ```
 
-> ⚠️ `down -v`는 Postgres·Redis 데이터 볼륨을 **영구 삭제**합니다.
+> ⚠️ `down -v`는 Postgres·Redis·MongoDB(YouTube 원본 응답 로그 포함) 데이터 볼륨을 **영구 삭제**합니다.
 
 ## 확장(vector, pg_trgm)
 

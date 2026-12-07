@@ -1,5 +1,5 @@
 // YouTube 원본 로그(MongoDB) DB 통합 테스트. npm run verify:db가 임시 mongo를 띄우고 AITUBE_TEST_MONGODB_URI를 넘겨 실행한다.
-import { Collection, MongoClient } from 'mongodb'
+import { Collection, type CommandStartedEvent, MongoClient } from 'mongodb'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import {
   RawLogSaveError,
@@ -116,12 +116,17 @@ describe('YouTube 원본 로그 저장소(MongoDB)', () => {
     expect(doc).toMatchObject({ status: 404, ok: false, entityIds: [], body: errorBody })
   })
 
-  it('URI의 DB 경로·w=0과 무관하게 aitube DB에 확인된 쓰기로 저장한다', async () => {
+  it('URI의 DB 경로·w=0과 무관하게 aitube DB에 majority 확인 쓰기로 저장한다', async () => {
     const uri = variantUri((url) => {
       url.pathname = '/aitube_other'
       url.searchParams.set('w', '0')
     })
-    const other = await openRawLog(uri)
+    // 실제로 서버에 보낸 insert 명령의 writeConcern을 기록한다
+    const other = await openRawLog(uri, { monitorCommands: true })
+    const inserts: CommandStartedEvent[] = []
+    other.client.on('commandStarted', (event) => {
+      if (event.commandName === 'insert') inserts.push(event)
+    })
     try {
       const client = new YouTubeDiscoveryClient(API_KEY, other.repository, async () =>
         jsonResponse({ items: [{ id: 'UCsynthW0' }] }),
@@ -131,6 +136,10 @@ describe('YouTube 원본 로그 저장소(MongoDB)', () => {
       await other.close()
     }
 
+    expect(inserts).toHaveLength(1)
+    expect(inserts[0].databaseName).toBe(RAW_LOG_DB)
+    expect(inserts[0].command.insert).toBe(RAW_LOG_COLLECTION)
+    expect(inserts[0].command.writeConcern?.w).toBe('majority')
     expect(await rawLogs().findOne({ entityIds: 'UCsynthW0' })).toMatchObject({
       resource: 'channels',
     })
@@ -181,5 +190,25 @@ describe('YouTube 원본 로그 저장소(MongoDB)', () => {
       await collection.dropIndex('fetchedAt_1')
       await (await openRawLog(testMongoUri)).close()
     }
+  })
+
+  it('인덱스 생성은 성공해도 목록에 fetchedAt 인덱스가 하나 더 있으면 TTL 정책 재검증에서 실패한다', async () => {
+    const collection = rawLogs()
+    // 정책 TTL 인덱스(fetchedAt_1)는 그대로 두어 createIndex는 충돌 없이 성공한다
+    await collection.createIndex({ fetchedAt: -1 }, { name: 'synth_fetchedAt_desc' })
+    try {
+      const error = await openRawLog(testMongoUri).catch((caught: Error) => caught)
+
+      expect(error).toBeInstanceOf(Error)
+      expect((error as Error).message).toMatch(
+        /fetchedAt TTL 인덱스가 정책 값\(2592000초\)과 다릅니다/,
+      )
+      expect((error as Error).message).not.toContain('인덱스 생성 실패')
+      expect((error as Error).message).toContain('synth_fetchedAt_desc')
+    } finally {
+      await collection.dropIndex('synth_fetchedAt_desc')
+    }
+    // 정리 후에는 다시 정상 통과한다
+    await (await openRawLog(testMongoUri)).close()
   })
 })

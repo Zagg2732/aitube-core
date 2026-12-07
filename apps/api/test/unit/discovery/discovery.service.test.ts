@@ -172,6 +172,8 @@ describe('DiscoveryService.fetchChannels', () => {
   it('원본 저장 실패·quotaExceeded·DB 실패는 그대로 던진다', async () => {
     client.searchChannels.mockRejectedValueOnce(new RawLogSaveError('MongoDB 저장 실패'))
     await expect(service.fetchChannels()).rejects.toBeInstanceOf(RawLogSaveError)
+    expect(client.getChannels).not.toHaveBeenCalled()
+    expect(repository.upsertChannels).not.toHaveBeenCalled()
 
     client.searchChannels.mockRejectedValueOnce(new YouTubeQuotaExceededError('쿼터 초과'))
     await expect(service.fetchChannels()).rejects.toBeInstanceOf(YouTubeQuotaExceededError)
@@ -182,6 +184,15 @@ describe('DiscoveryService.fetchChannels', () => {
       new DbWriteError('channel_candidates', 'upsert', '23505'),
     )
     await expect(service.fetchChannels()).rejects.toBeInstanceOf(DbWriteError)
+  })
+
+  it('검색은 성공했지만 채널 상세(channels) 원본 저장이 실패하면 Postgres에 쓰지 않고 그대로 던진다', async () => {
+    client.searchChannels.mockResolvedValue(list([{ id: { channelId: 'UCsynthA' } }]))
+    client.getChannels.mockRejectedValue(new RawLogSaveError('MongoDB 저장 실패'))
+
+    await expect(service.fetchChannels()).rejects.toBeInstanceOf(RawLogSaveError)
+    expect(client.getChannels).toHaveBeenCalledOnce()
+    expect(repository.upsertChannels).not.toHaveBeenCalled()
   })
 })
 
@@ -242,6 +253,7 @@ describe('DiscoveryService.fetchUploads', () => {
     client.getRecentUploads.mockRejectedValueOnce(new RawLogSaveError('MongoDB 저장 실패'))
     await expect(service.fetchUploads()).rejects.toBeInstanceOf(RawLogSaveError)
     expect(client.getRecentUploads).toHaveBeenCalledTimes(1)
+    expect(repository.upsertVideos).not.toHaveBeenCalled()
 
     client.getRecentUploads.mockReset()
     client.getRecentUploads.mockResolvedValue(list([playlistItem('vA1')]))

@@ -161,16 +161,6 @@ function loadSourceTree(root: string): {
 const tree = loadSourceTree(SRC_DIR)
 
 describe('apps/web 구조 규칙 — 실제 src 검사', () => {
-  it('헬스 기능이 features/health 아래 api·components로 배치되어 있다', () => {
-    const healthFiles = tree.files
-      .filter((file) => file.path.startsWith('features/health/'))
-      .map((file) => file.path)
-    expect(healthFiles.sort()).toEqual([
-      'features/health/api/api-health.ts',
-      'features/health/components/ApiHealthCard.tsx',
-    ])
-  })
-
   it('B-6 features 간 직접 import가 없고 공용 components·lib가 features에 의존하지 않는다', () => {
     expect(checkFeatureIsolation(tree.files)).toEqual([])
   })

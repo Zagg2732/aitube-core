@@ -41,20 +41,12 @@ describe('CLI 명령 분기', () => {
     },
   )
 
-  it('명령마다 필요한 모듈만 고른다: db:migrate는 DatabaseModule만, discovery 명령은 DB·Mongo·Discovery', () => {
-    expect(Object.keys(COMMANDS).sort()).toEqual([
-      'db:migrate',
-      'discovery:fetch',
-      'discovery:reevaluate',
-      'discovery:uploads',
-    ])
-    expect(COMMANDS['db:migrate'].imports).toEqual([DatabaseModule])
-    for (const name of ['discovery:fetch', 'discovery:uploads', 'discovery:reevaluate']) {
-      expect(COMMANDS[name].imports).toEqual([DatabaseModule, MongoModule, DiscoveryModule])
-    }
-  })
+  it('네 명령을 인식하고 명령별 모듈 구성만으로 실제 배선이 완성된다(db:migrate는 DB만, discovery는 DB·Mongo·DiscoveryService)', async () => {
+    expect(new Set(Object.keys(COMMANDS))).toEqual(
+      new Set(['db:migrate', 'discovery:fetch', 'discovery:uploads', 'discovery:reevaluate']),
+    )
 
-  it('명령별 모듈 구성만으로 실제 배선이 완성된다(db:migrate는 DB, discovery는 DiscoveryService)', async () => {
+    expect(new Set(COMMANDS['db:migrate'].imports)).toEqual(new Set([DatabaseModule]))
     const migrate = await Test.createTestingModule({
       imports: COMMANDS['db:migrate'].imports,
     }).compile()
@@ -65,13 +57,18 @@ describe('CLI 명령 분기', () => {
       await migrate.close()
     }
 
-    const discovery = await Test.createTestingModule({
-      imports: COMMANDS['discovery:fetch'].imports,
-    }).compile()
-    try {
-      expect(discovery.get(DiscoveryService)).toBeInstanceOf(DiscoveryService)
-    } finally {
-      await discovery.close()
+    for (const name of ['discovery:fetch', 'discovery:uploads', 'discovery:reevaluate']) {
+      expect(new Set(COMMANDS[name].imports)).toEqual(
+        new Set([DatabaseModule, MongoModule, DiscoveryModule]),
+      )
+      const discovery = await Test.createTestingModule({
+        imports: COMMANDS[name].imports,
+      }).compile()
+      try {
+        expect(discovery.get(DiscoveryService)).toBeInstanceOf(DiscoveryService)
+      } finally {
+        await discovery.close()
+      }
     }
   })
 })
@@ -91,7 +88,7 @@ describe('CLI 출력·종료 코드', () => {
     })
 
     expect(await runCli(['discovery:fetch'], out, create)).toBe(0)
-    expect(create).toHaveBeenCalledWith([DatabaseModule, MongoModule, DiscoveryModule])
+    expect(create).toHaveBeenCalledWith(COMMANDS['discovery:fetch'].imports)
     expect(lines.log).toEqual([
       '검색 결과 5건 · 고유 채널 3개 · 상세 3개',
       '판정 pass 1 · review 1 · reject 1 · DB 저장 2개 (더 최근 수집본이 있어 건너뜀 1개)',
@@ -172,7 +169,7 @@ describe('CLI 출력·종료 코드', () => {
     })
 
     expect(await runCli(['db:migrate'], out, create)).toBe(1)
-    expect(create).toHaveBeenCalledWith([DatabaseModule])
+    expect(create).toHaveBeenCalledWith(COMMANDS['db:migrate'].imports)
     expect(lines.error).toEqual(['Postgres 쿼리 실패(코드 ECONNREFUSED)'])
   })
 })

@@ -160,6 +160,7 @@ export class YouTubeDiscoveryClient {
       )
     }
     const body = parseJson(text)
+    const redactedBody = redactDeep(body, this.#apiKey)
 
     // 1) 오류 메시지 포매팅보다 먼저 저장한다. 키는 디코딩된 값(파싱 결과·params) 기준으로 제거한다.
     const saveFailure = await this.#save({
@@ -167,7 +168,7 @@ export class YouTubeDiscoveryClient {
       params: redactDeep(params, this.#apiKey) as Record<string, string>,
       status: response.status,
       ok: response.ok,
-      body: redactDeep(body, this.#apiKey),
+      body: redactedBody,
       fetchedAt,
       durationMs: Math.round(performance.now() - startedAt),
     })
@@ -187,8 +188,8 @@ export class YouTubeDiscoveryClient {
     if (typeof body === 'string') {
       throw new Error(`YouTube ${resource}.list 응답이 JSON이 아닙니다(${response.status}).`)
     }
-    // 저장에 성공한 원본 문서와 같은 fetchedAt을 함께 돌려준다
-    return { data: body as YouTubeListResponse<T>, fetchedAt }
+    // 저장에 성공한 원본 문서와 같은 (키 치환) 본문·fetchedAt을 돌려준다
+    return { data: redactedBody as YouTubeListResponse<T>, fetchedAt }
   }
 
   /** 저장을 시도하고, 실패하면 키를 치환한 사유 문자열을 돌려준다(성공이면 null). */

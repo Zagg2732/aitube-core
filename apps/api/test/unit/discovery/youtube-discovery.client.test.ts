@@ -247,10 +247,12 @@ describe('YouTube 수집 클라이언트(YouTubeDiscoveryClient)', () => {
     expect((error as Error).message).toContain('500')
   })
 
-  it('JSON 이스케이프로 온 키와 params에 든 키도 디코딩된 값 기준으로 [REDACTED] 처리해 저장한다', async () => {
+  it('JSON 이스케이프로 온 키와 params에 든 키도 디코딩된 값 기준으로 [REDACTED] 처리해 저장하고, 반환 data에도 원문 키가 없다', async () => {
     // "synthetic-test-key"의 첫 글자를 s로 이스케이프한 원문(문자열 치환으로는 잡히지 않는 형태)
     const escapedKey = `\\u0073${API_KEY.slice(1)}`
-    const text = `{"items":[],"note":"echo ${escapedKey}","${escapedKey}":{"nested":["${escapedKey}"]}}`
+    // 가공 필드(제목·설명)에 키가 섞인 합성 성공 응답
+    const item = `{"id":{"channelId":"UCa"},"snippet":{"title":"제목 ${escapedKey}","description":"설명 ${API_KEY}"}}`
+    const text = `{"items":[${item}],"note":"echo ${escapedKey}","${escapedKey}":{"nested":["${escapedKey}"]}}`
     const { entries, sink } = capturingSink()
     const client = new YouTubeDiscoveryClient(
       API_KEY,
@@ -258,16 +260,23 @@ describe('YouTube 수집 클라이언트(YouTubeDiscoveryClient)', () => {
       async () => new Response(text, { status: 200 }),
     )
 
-    await client.searchChannels(`AI ${API_KEY}`)
+    const result = await client.searchChannels(`AI ${API_KEY}`)
 
-    expect(text).not.toContain(API_KEY)
-    expect(JSON.stringify(entries[0])).not.toContain(API_KEY)
-    expect(entries[0].body).toEqual({
-      items: [],
+    const redactedBody = {
+      items: [
+        {
+          id: { channelId: 'UCa' },
+          snippet: { title: '제목 [REDACTED]', description: '설명 [REDACTED]' },
+        },
+      ],
       note: 'echo [REDACTED]',
       '[REDACTED]': { nested: ['[REDACTED]'] },
-    })
+    }
+    expect(JSON.stringify(entries[0])).not.toContain(API_KEY)
+    expect(entries[0].body).toEqual(redactedBody)
     expect(entries[0].params.q).toBe('AI [REDACTED]')
+    expect(JSON.stringify(result.data)).not.toContain(API_KEY)
+    expect(result.data).toEqual(redactedBody)
   })
 
   it('저장 실패 오류는 키를 치환한 메시지만 담고 원본 예외를 cause로 붙이지 않는다', async () => {

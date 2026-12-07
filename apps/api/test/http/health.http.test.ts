@@ -9,23 +9,7 @@ const compileApp = () => Test.createTestingModule({ imports: [AppModule] }).comp
 const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
 
 describe('헬스 체크 API', () => {
-  it('AppModule이 HealthService를 주입하고 일관된 부팅 메타데이터를 반환한다', async () => {
-    const moduleRef = await compileApp()
-    try {
-      const healthService = moduleRef.get(HealthService)
-      const first = healthService.getHealth()
-
-      expect(Object.keys(first).sort()).toEqual(['bootId', 'startedAt', 'status'])
-      expect(first.status).toBe('ok')
-      expect(first.bootId).toMatch(UUID_V4)
-      expect(new Date(first.startedAt).toISOString()).toBe(first.startedAt)
-      expect(healthService.getHealth()).toEqual(first)
-    } finally {
-      await moduleRef.close()
-    }
-  })
-
-  it('GET /health가 HTTP 200 JSON으로 일관된 부팅 메타데이터를 반환한다', async () => {
+  it('GET /health가 HTTP 200 JSON으로 주입된 HealthService와 같은 일관된 부팅 메타데이터를 반환한다', async () => {
     const app = (await compileApp()).createNestApplication({ logger: false })
     try {
       await app.listen(0, '127.0.0.1')
@@ -40,6 +24,7 @@ describe('헬스 체크 API', () => {
       expect(body.status).toBe('ok')
       expect(body.bootId).toMatch(UUID_V4)
       expect(new Date(String(body.startedAt)).toISOString()).toBe(body.startedAt)
+      expect(app.get(HealthService).getHealth()).toEqual(body)
 
       const repeated = await fetch(url)
       expect(repeated.status).toBe(200)

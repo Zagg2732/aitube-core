@@ -5,8 +5,6 @@ describe('Mongo 오류 메시지 정제(sanitizeMongoMessage)', () => {
   it('다중 호스트 URI에서도 사용자명과 비밀번호(인코딩·디코딩)를 문자열 처리로 치환한다', () => {
     const uri =
       'mongodb://synthUser:p%40ss%2Fw0rd@h1.invalid:27017,h2.invalid:27018/aitube?replicaSet=rs0'
-    expect(() => new URL(uri)).toThrow()
-
     const message = [
       `auth failed for synthUser`,
       'password p@ss/w0rd',

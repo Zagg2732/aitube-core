@@ -1,0 +1,104 @@
+# 백엔드 검수 체크리스트 (apps/api)
+
+기준 diff(`git diff <기준>` + 신규 파일 전체)에 아래 항목을 Pass/Fail로 적용한다. 규칙의 근거는 [`backend-structure.md`](./backend-structure.md)다.
+
+- **판정**: 필수 항목이 하나라도 Fail이거나 계약 회귀가 있으면 `CHANGES_REQUESTED`다. Fail에는 파일 위치와 재현 증거(명령·출력, 테스트 이름)를 적는다.
+- **조건부 항목**: 해당 변경이 없고 diff에 위반이 없으면 Pass로 기록한다.
+- **기존 부채**: 이번 diff가 만들거나 키우지 않은 기존 위반은 판정에 넣지 않고 "기존 부채"에 따로 적는다.
+
+재현 명령은 마지막 절에 모았다. 저장소 루트에서 실행하며, grep 명령은 출력이 없어야 Pass다.
+
+## A. 실행 검증 (필수)
+
+| #   | 항목                                                                      | 증거                         |
+| --- | ------------------------------------------------------------------------- | ---------------------------- |
+| A1  | `npm run verify` exit 0                                                   | 마지막 출력과 종료 코드      |
+| A2  | DB·Mongo·마이그레이션 관련 변경이면 `npm run verify:db` exit 0, 잔여 0    | `정리: … 잔여 0` 줄, 명령 A2 |
+| A3  | 마이그레이션: 스키마를 바꿨으면 생성·리뷰한 SQL이 있고, 아니면 무변경     | 명령 A3                      |
+| A4  | 의존성·잠금 파일·버전을 승인 없이 바꾸지 않음                             | 명령 A4                      |
+| A5  | 테스트 설명 한글, 합성 데이터, 임시 루프백 포트(`listen(0, '127.0.0.1')`) | diff 검토, 명령 A5           |
+
+## B. 구조 (필수)
+
+| #   | 반려 항목                                                                                                     | 증거                                                     |
+| --- | ------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------- |
+| B1  | 전역 기술 계층 폴더(`src/controllers`·`services`·`repositories`·`utils`·`shared` 등)나 허용 밖 기능 하위 폴더 | 명령 B1(`common`·`modules`만), 아키텍처 테스트 구조 규칙 |
+| B2  | 앱 내부 `index.ts` 배럴, 범용 `CommonModule`·`SharedModule`                                                   | 명령 B2, 아키텍처 테스트                                 |
+| B3  | 기능 간 내부 import(B-1), Discovery↔Catalog(B-2), 순환·`forwardRef`(B-3)                                      | 아키텍처 테스트 B-1~B-3, 명령 B3                         |
+| B4  | `domain/` 순수성(B-4), `common/`의 기능 의존·기능명 하드코딩(B-5)                                             | 아키텍처 테스트 B-4·B-5                                  |
+| B5  | `src` 루트 파일이 `main.ts`·`cli.ts`·`app.module.ts` 외에 있음. AppModule에 라우트·업무 provider가 있음       | 명령 B5                                                  |
+| B6  | `dto/`에 `*.dto.ts` 외 파일, DTO 파일의 함수·값 export(파서·유틸)                                             | 아키텍처 테스트, 명령 B6                                 |
+
+## C. 계층 책임 (필수)
+
+| #   | 반려 항목                                                                                     | 증거                                                                                                                                      |
+| --- | --------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| C1  | Controller의 업무 로직·DB 접근: 저장소·드라이버·스키마·클라이언트 import, 분기·계산·반복      | 명령 C1, 메서드 본문이 Service 호출·반환 외 로직을 갖는지 diff 검토                                                                       |
+| C2  | Service의 HTTP 객체: Express `Request`/`Response`, `@Req()`/`@Res()`, 헤더·상태코드 직접 조작 | 명령 C2                                                                                                                                   |
+| C3  | Repository의 외부 API 호출·응답 파싱, 범용 오류·문자열 유틸(자격 증명 정제 등) 정의           | 명령 C3, diff 검토                                                                                                                        |
+| C4  | `process.env`를 `src/common/config/` 밖에서 읽음                                              | 명령 C4, 아키텍처 테스트 설정 경계                                                                                                        |
+| C5  | 외부 입력(HTTP 본문·쿼리·경로, 환경, 외부 API·Mongo 문서)에 `any`                             | 명령 C5                                                                                                                                   |
+| C6  | 생성·수정·응답 타입 혼용, DB 행 타입을 요청·응답으로 직접 노출                                | Controller 시그니처와 `dto/`·`@aitube/contracts` diff 검토: 요청 DTO와 응답 타입이 분리되고, 스키마 `$inferSelect`를 반환형으로 쓰지 않음 |
+| C7  | 트랜잭션 안에서 큐 투입, payload에 전체 객체·비밀·개인정보                                    | 명령 C7의 결과가 트랜잭션 콜백 안인지 검토, payload 타입이 식별자·최소 파라미터인지 확인                                                  |
+
+## D. 설정·보안·라이프사이클 (필수)
+
+| #   | 반려 항목                                                                                                                                      | 증거                                                                                                                                       |
+| --- | ---------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| D1  | 설정 기본값·의미 회귀: HOST 기본 `127.0.0.1`, PORT 기본 3001·0 허용·범위 밖 거절, DB·Mongo 기본 URI, 드라이버 URI 그대로 전달, YouTube 키 trim | `test/unit/common/api-config.test.ts`                                                                                                      |
+| D2  | `db:migrate`가 HTTP·Mongo·YouTube 설정을 요구하거나, HTTP·재평가가 YouTube 키를 요구                                                           | `test/unit/cli.test.ts` 명령별 모듈 구성 테스트, `test/http/discovery.http.test.ts` 부팅 테스트, `discovery.service.test.ts` 재평가 테스트 |
+| D3  | 부팅 시 DB·Mongo 연결, 종료 시 미정리                                                                                                          | HTTP 부팅 테스트(닿지 않는 DB·Mongo로 `/health` 200), 모듈 `onApplicationShutdown`                                                         |
+| D4  | 수집 fail-closed 회귀(키 → PG → Mongo → API 순서, 원본 저장 실패 시 가공 미쓰기)                                                               | `test/unit/discovery/discovery.service.test.ts` 사전 점검·저장 실패 케이스                                                                 |
+| D5  | 오류·로그·응답에 URI 자격 증명·키·원본 예외(`cause`) 노출 증가                                                                                 | `test/unit/common/mongo-error.test.ts`, 관련 HTTP·DB 테스트의 비밀 미포함 단정                                                             |
+
+## 재현 명령
+
+```sh
+BASE=<기준 커밋>
+# A2 격리 리소스 잔여(각 0)
+docker ps -a --format '{{.Names}}' | grep -c aitube-verify
+docker volume ls -q | grep -c aitube-verify
+docker network ls --format '{{.Name}}' | grep -c aitube-verify
+# A3 스키마 무변경 증거
+npm run db:generate                      # "No schema changes"
+git diff --stat "$BASE" -- apps/api/drizzle
+# A4 의존성·잠금 파일·버전
+git diff --stat "$BASE" -- package-lock.json package.json apps/api/package.json apps/web/package.json packages/contracts/package.json
+# A5 고정 포트
+grep -rnE "listen\((3000|3001)" apps/api/test
+# B1 src 루트 폴더(common·modules만)
+find apps/api/src -mindepth 1 -maxdepth 1 -type d
+# B2 배럴·범용 모듈
+find apps/api/src -name index.ts
+grep -rnE "class (Common|Shared)Module" apps/api/src
+# B3 forwardRef
+grep -rn "forwardRef" apps/api/src
+# B5 src 루트 파일, AppModule 라우트
+ls apps/api/src/*.ts
+grep -nE "controllers:|@(Get|Post|Put|Patch|Delete)\(" apps/api/src/app.module.ts
+# B6 DTO 파일의 함수·값 export
+grep -rnE "export (default )?(async )?function|export (const|let|var)" apps/api/src/modules | grep "/dto/"
+# C1 Controller의 저장소·드라이버·스키마·클라이언트 import
+grep -nE "from '(drizzle-orm|pg|mongodb)|/(repository|schema|client)/" apps/api/src/modules/*/*.controller.ts
+# C2 Service의 HTTP 객체
+grep -nE "from 'express'|@(Req|Res)\(|\.status\(|setHeader" apps/api/src/modules/*/*.service.ts
+# C3 Repository의 외부 API 호출·범용 정제 함수
+grep -nE "fetch\(|function (sanitize|redact)" apps/api/src/modules/*/repository/*.ts
+# C4 설정 밖 process.env
+grep -rn "process\.env" apps/api/src | grep -v "^apps/api/src/common/config/"
+# C5 any
+grep -rnE ": any\b|as any\b|<any>" apps/api/src
+# C7 큐 투입 위치
+grep -rnE "\.add\(|enqueue" apps/api/src
+```
+
+## 보고 형식
+
+```text
+판정: APPROVED | CHANGES_REQUESTED
+기준: <커밋>, 범위: git diff --stat <커밋> + 신규 파일 N개
+A1 Pass — verify exit 0 (api N, web N)
+…
+C3 Fail — apps/api/src/…:12  <명령과 출력>
+기존 부채(판정 제외): …
+```

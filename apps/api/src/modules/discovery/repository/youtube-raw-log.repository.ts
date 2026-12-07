@@ -2,6 +2,7 @@
 import { Inject, Injectable } from '@nestjs/common'
 import type { Collection, MongoClient } from 'mongodb'
 import { MONGO_CLIENT, MONGO_URI } from '../../../common/mongo/mongo.module.js'
+import { sanitizeMongoMessage } from '../../../common/mongo/mongo-error.js'
 import type { RawLogEntry, RawLogSink } from '../client/youtube-discovery.client.js'
 
 /**
@@ -33,46 +34,6 @@ export function extractEntityIds(entry: Pick<RawLogEntry, 'resource' | 'ok' | 'b
     }
   })
   return [...new Set(ids.filter((id): id is string => typeof id === 'string' && id !== ''))]
-}
-
-/**
- * Mongo 오류 메시지에서 URI 자격 증명을 지운다. CLI에는 이 정제된 메시지만 전달하고 원본 예외는 cause로 붙이지 않는다.
- * 드라이버 오류 객체는 토폴로지 등 진단 정보를 담고 있어 그대로 출력하면 접속 정보가 남을 수 있다.
- */
-export function sanitizeMongoMessage(message: string, uri: string): string {
-  let text = message.replace(/(mongodb(?:\+srv)?:\/\/)[^@/\s]*@/gi, '$1[REDACTED]@')
-  for (const secret of credentialLiterals(uri)) text = text.replaceAll(secret, '[REDACTED]')
-  return text
-}
-
-/**
- * URI에서 사용자명·비밀번호 리터럴(인코딩·디코딩 둘 다)을 문자열 처리로 뽑는다.
- * new URL()은 다중 호스트(mongodb://u:p@h1,h2/)를 거절하므로 쓰지 않는다.
- * 자격 증명 = '://' 뒤 authority(첫 '/'·'?' 전)에서 마지막 '@' 앞부분.
- */
-function credentialLiterals(uri: string): string[] {
-  const scheme = uri.indexOf('://')
-  const rest = scheme >= 0 ? uri.slice(scheme + 3) : uri
-  const authority = rest.split(/[/?]/, 1)[0]
-  const at = authority.lastIndexOf('@')
-  if (at < 0) return []
-  const credentials = authority.slice(0, at)
-  const colon = credentials.indexOf(':')
-  const parts =
-    colon < 0 ? [credentials] : [credentials.slice(0, colon), credentials.slice(colon + 1)]
-  const literals = parts.flatMap((part) => [part, safeDecode(part)])
-  // 긴 것부터 치환해야 부분 문자열이 먼저 바뀌어 긴 리터럴이 남는 일이 없다
-  return [...new Set(literals.filter((literal) => literal !== ''))].sort(
-    (a, b) => b.length - a.length,
-  )
-}
-
-function safeDecode(value: string): string {
-  try {
-    return decodeURIComponent(value)
-  } catch {
-    return value
-  }
 }
 
 const messageOf = (error: unknown) => String((error as Error)?.message ?? error)

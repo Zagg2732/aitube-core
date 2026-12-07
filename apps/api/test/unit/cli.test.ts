@@ -1,9 +1,14 @@
 // CLI(src/cli.ts) 단위 테스트: 명령 분기·출력·종료 코드는 가짜 컨텍스트로, 명령별 모듈 구성은 실제 모듈 배선(@nestjs/testing)으로 확인한다.
 // DB·Mongo·YouTube에 접속하지 않는다(모듈은 부팅 때 연결하지 않음).
 import type { INestApplicationContext } from '@nestjs/common'
-import { Test } from '@nestjs/testing'
+import { Test, type TestingModule } from '@nestjs/testing'
 import { describe, expect, it, vi } from 'vitest'
 import { CLOSE_FAILED_MESSAGE, COMMANDS, type CreateContext, runCli, USAGE } from '../../src/cli.js'
+import {
+  HTTP_CONFIG,
+  MONGO_CONFIG,
+  YOUTUBE_CONFIG,
+} from '../../src/common/config/api-config.module.js'
 import { DatabaseModule, DB } from '../../src/common/database/database.module.js'
 import { MongoModule } from '../../src/common/mongo/mongo.module.js'
 import { DiscoveryModule } from '../../src/modules/discovery/discovery.module.js'
@@ -41,20 +46,29 @@ describe('CLI 명령 분기', () => {
     },
   )
 
-  it('네 명령을 인식하고 명령별 모듈 구성만으로 실제 배선이 완성된다(db:migrate는 DB만, discovery는 DB·Mongo·DiscoveryService)', async () => {
+  it('네 명령을 인식하고 명령별 모듈 구성만으로 실제 배선이 완성된다(db:migrate는 DB만·HTTP·Mongo·YouTube 설정 불필요, discovery는 DB·Mongo·DiscoveryService)', async () => {
     expect(new Set(Object.keys(COMMANDS))).toEqual(
       new Set(['db:migrate', 'discovery:fetch', 'discovery:uploads', 'discovery:reevaluate']),
     )
 
     expect(new Set(COMMANDS['db:migrate'].imports)).toEqual(new Set([DatabaseModule]))
-    const migrate = await Test.createTestingModule({
-      imports: COMMANDS['db:migrate'].imports,
-    }).compile()
+    // db:migrate는 HTTP·Mongo·YouTube 설정을 만들지 않는다: 잘못된 PORT·MONGODB_URI, 키 없음과 무관하게 뜬다
+    vi.stubEnv('PORT', 'not-a-port')
+    vi.stubEnv('MONGODB_URI', 'not-a-mongo-uri')
+    vi.stubEnv('YOUTUBE_API_KEY', '')
+    let migrate: TestingModule | undefined
     try {
+      migrate = await Test.createTestingModule({
+        imports: COMMANDS['db:migrate'].imports,
+      }).compile()
       expect(migrate.get(DB)).toBeDefined()
-      expect(() => migrate.get(DiscoveryService)).toThrow()
+      expect(() => migrate?.get(DiscoveryService)).toThrow()
+      for (const token of [HTTP_CONFIG, MONGO_CONFIG, YOUTUBE_CONFIG]) {
+        expect(() => migrate?.get(token)).toThrow()
+      }
     } finally {
-      await migrate.close()
+      await migrate?.close()
+      vi.unstubAllEnvs()
     }
 
     for (const name of ['discovery:fetch', 'discovery:uploads', 'discovery:reevaluate']) {

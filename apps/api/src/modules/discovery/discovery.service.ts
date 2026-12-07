@@ -1,5 +1,7 @@
 import type { Decision, DiscoveryPreviewResponse } from '@aitube/contracts'
 import { Inject, Injectable } from '@nestjs/common'
+import type { YouTubeConfig } from '../../common/config/api-config.js'
+import { YOUTUBE_CONFIG } from '../../common/config/api-config.module.js'
 import {
   RawLogSaveError,
   toRecentVideo,
@@ -71,6 +73,7 @@ export class DiscoveryService {
     @Inject(DiscoveryRepository) private readonly repository: DiscoveryRepository,
     @Inject(YouTubeRawLogRepository) private readonly rawLog: YouTubeRawLogRepository,
     @Inject(YOUTUBE_CLIENT_FACTORY) private readonly createClient: YouTubeClientFactory,
+    @Inject(YOUTUBE_CONFIG) private readonly youtube: YouTubeConfig,
   ) {}
 
   /** 저장된 발굴 후보를 응답 계약 모양으로 바꾼다(시각은 ISO 문자열, 내부 관리 컬럼은 싣지 않음). */
@@ -215,7 +218,7 @@ export class DiscoveryService {
 
   /** 키 확인 → Postgres 사전 점검 → Mongo 연결·인덱스 확인을 마친 뒤에만 클라이언트를 만든다. */
   async #prepareClient() {
-    const apiKey = process.env.YOUTUBE_API_KEY?.trim()
+    const { apiKey } = this.youtube
     if (!apiKey) throw new Error(MISSING_API_KEY_MESSAGE)
     await this.repository.checkReady()
     await this.rawLog.ensureIndexes()

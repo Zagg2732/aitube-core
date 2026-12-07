@@ -1,0 +1,42 @@
+import { type DynamicModule, type FactoryProvider, Module } from '@nestjs/common'
+import {
+  type DatabaseConfig,
+  type HttpConfig,
+  type MongoConfig,
+  readDatabaseConfig,
+  readHttpConfig,
+  readMongoConfig,
+  readYouTubeConfig,
+  type YouTubeConfig,
+} from './api-config.js'
+
+/** 타입 지정 설정 DI 토큰: `@Inject(DATABASE_CONFIG) config: DatabaseConfig` 등 */
+export const HTTP_CONFIG = Symbol('HTTP_CONFIG')
+export const DATABASE_CONFIG = Symbol('DATABASE_CONFIG')
+export const MONGO_CONFIG = Symbol('MONGO_CONFIG')
+export const YOUTUBE_CONFIG = Symbol('YOUTUBE_CONFIG')
+
+const PROVIDERS = {
+  http: { provide: HTTP_CONFIG, useFactory: (): HttpConfig => readHttpConfig() },
+  database: { provide: DATABASE_CONFIG, useFactory: (): DatabaseConfig => readDatabaseConfig() },
+  mongo: { provide: MONGO_CONFIG, useFactory: (): MongoConfig => readMongoConfig() },
+  youtube: { provide: YOUTUBE_CONFIG, useFactory: (): YouTubeConfig => readYouTubeConfig() },
+} satisfies Record<string, FactoryProvider>
+
+export type ApiConfigFeature = keyof typeof PROVIDERS
+
+/**
+ * 설정 provider 모듈. 쓰는 모듈이 필요한 설정만 등록한다(예: DatabaseModule은 'database'만).
+ * 그래서 db:migrate 컨텍스트는 HTTP·Mongo·YouTube 설정을 만들지 않고, 각 설정은 그 컨텍스트가 만들어질 때 한 번 읽힌다.
+ */
+@Module({})
+export class ApiConfigModule {
+  static forFeature(...features: ApiConfigFeature[]): DynamicModule {
+    const providers = features.map((feature) => PROVIDERS[feature])
+    return {
+      module: ApiConfigModule,
+      providers,
+      exports: providers.map((provider) => provider.provide),
+    }
+  }
+}

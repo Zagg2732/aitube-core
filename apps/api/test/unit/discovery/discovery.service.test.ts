@@ -42,7 +42,7 @@ const rawLog = { ensureIndexes: vi.fn(), save: vi.fn() }
 const client = { searchChannels: vi.fn(), getChannels: vi.fn(), getRecentUploads: vi.fn() }
 const createClient = vi.fn(() => client)
 
-let moduleRef: TestingModule
+let moduleRef: TestingModule | undefined
 let service: DiscoveryService
 
 beforeEach(async () => {
@@ -51,7 +51,12 @@ beforeEach(async () => {
   repository.checkReady.mockResolvedValue(undefined)
   rawLog.ensureIndexes.mockResolvedValue(undefined)
   vi.stubEnv('YOUTUBE_API_KEY', API_KEY)
+  await compileService()
+})
 
+async function compileService() {
+  await moduleRef?.close()
+  moduleRef = undefined
   moduleRef = await Test.createTestingModule({
     imports: [DatabaseModule, MongoModule, DiscoveryModule],
   })
@@ -63,11 +68,12 @@ beforeEach(async () => {
     .useValue(createClient)
     .compile()
   service = moduleRef.get(DiscoveryService)
-})
+}
 
 afterEach(async () => {
   vi.unstubAllEnvs()
-  await moduleRef.close()
+  await moduleRef?.close()
+  moduleRef = undefined
 })
 
 const noApiCalls = () => {
@@ -79,8 +85,9 @@ const noApiCalls = () => {
 
 describe('DiscoveryService 사전 점검(API 호출 전)', () => {
   for (const command of ['fetchChannels', 'fetchUploads'] as const) {
-    it(`${command}: YOUTUBE_API_KEY가 없으면 DB·Mongo·API 모두 건드리지 않고 실패한다`, async () => {
+    it(`${command}: YOUTUBE_API_KEY가 없으면 실패한다`, async () => {
       vi.stubEnv('YOUTUBE_API_KEY', '  ')
+      await compileService()
 
       await expect(service[command]()).rejects.toThrow(MISSING_API_KEY_MESSAGE)
       expect(repository.checkReady).not.toHaveBeenCalled()
@@ -268,6 +275,7 @@ describe('DiscoveryService.fetchUploads', () => {
 describe('DiscoveryService.reevaluate', () => {
   it('API 키·Mongo 없이 저장된 입력으로 재판정하고, 건너뛴 채널은 이전 판정으로 집계한다', async () => {
     vi.stubEnv('YOUTUBE_API_KEY', '')
+    await compileService()
     const stored = (
       id: string,
       decision: 'pass' | 'review' | 'reject',

@@ -1,4 +1,4 @@
-// 프로젝트 구조 규칙(docs/agents/project-structure.md v1.0)의 apps/api 자동 강제 테스트.
+// 백엔드 구조 표준(docs/standards/backend-structure.md)의 apps/api 자동 강제 테스트.
 // 의존성 추가 없이 node:fs로 src를 읽고 import 지정자를 정적으로 분석한다.
 // 각 규칙은 순수 함수로 만들어 실제 src 검사와 합성 위반 사례 자체 검증을 함께 수행한다.
 import { readdirSync, readFileSync, statSync } from 'node:fs'
@@ -7,15 +7,18 @@ import { describe, expect, it } from 'vitest'
 
 const SRC_DIR = path.resolve(import.meta.dirname, '../../src')
 
-// cli.ts: main.ts(HTTP)와 나란한 Nest 애플리케이션 컨텍스트 CLI 진입점(Ticket 07d)
-const ROOT_FILES = ['app.controller.ts', 'app.module.ts', 'app.service.ts', 'cli.ts', 'main.ts']
+// src 루트: HTTP 부트스트랩(main.ts)·CLI 진입점(cli.ts)·조립 전용 AppModule. GET /는 modules/status가 맡는다.
+const ROOT_FILES = ['app.module.ts', 'cli.ts', 'main.ts']
 const ROOT_DIRS = ['common', 'modules']
 // 07d: infra/는 역할별(repository·schema·client)로 해체, 단수형 이름
 const MODULE_SUBDIRS = ['dto', 'domain', 'repository', 'schema', 'client']
 /** domain/이 import하면 안 되는 I/O 역할 폴더(B-4) */
 const IO_SUBDIRS = ['repository', 'schema', 'client']
 const COMMON_SUBDIRS = ['config', 'database', 'http', 'mongo', 'util']
-const STANDARD_SUFFIXES = ['module', 'controller', 'service']
+/** 기능 루트 파일 역할: module은 필수, controller·service는 필요할 때만 */
+const MODULE_ROOT_ROLES = ['module', 'controller', 'service']
+/** process.env를 읽을 수 있는 유일한 위치 */
+const CONFIG_DIR = 'common/config/'
 const MAX_DEPTH = 3 // modules/<domain>/<role>/x.ts
 const FORBIDDEN_PAIRS: ReadonlyArray<readonly [string, string]> = [['discovery', 'catalog']]
 const KNOWN_DOMAINS = ['discovery', 'catalog']
@@ -143,9 +146,9 @@ function moduleOf(filePath: string | null): string | null {
 
 // ── 규칙(순수 함수): 위반 목록을 반환한다 ──────────────────
 
-/** 모듈 루트에 둘 수 있는 파일: 표준 3종 <d>.{module,controller,service}.ts만 */
+/** 기능 루트에 둘 수 있는 파일: <d>.{module,controller,service}.ts만 */
 function isModuleRootFile(domain: string, fileName: string): boolean {
-  return STANDARD_SUFFIXES.some((suffix) => fileName === `${domain}.${suffix}.ts`)
+  return MODULE_ROOT_ROLES.some((role) => fileName === `${domain}.${role}.ts`)
 }
 
 function checkLayout(files: readonly SourceFile[]): string[] {
@@ -156,6 +159,10 @@ function checkLayout(files: readonly SourceFile[]): string[] {
     const fileName = parts.at(-1) ?? ''
     if (!KEBAB_FILE.test(fileName)) violations.push(`${filePath}: kebab-case 파일명이 아님`)
     if (parts.length - 1 > MAX_DEPTH) violations.push(`${filePath}: 깊이 ${MAX_DEPTH}단계 초과`)
+    if (fileName === 'index.ts') {
+      violations.push(`${filePath}: 앱 내부 배럴(index.ts) 금지`)
+      continue
+    }
 
     if (parts.length === 1) {
       if (!ROOT_FILES.includes(fileName)) violations.push(`${filePath}: src 루트 허용 파일 아님`)
@@ -183,22 +190,66 @@ function checkLayout(files: readonly SourceFile[]): string[] {
     }
     if (parts.length === 3 && !isModuleRootFile(domain, fileName)) {
       violations.push(
-        `${filePath}: 모듈 루트 파일은 표준 3종(${domain}.{module,controller,service}.ts)만 허용`,
+        `${filePath}: 기능 루트 파일은 ${domain}.{module,controller,service}.ts만 허용`,
       )
     }
     if (parts.length === 4 && !MODULE_SUBDIRS.includes(parts[2])) {
       violations.push(`${filePath}: 허용 하위 폴더(${MODULE_SUBDIRS.join('·')}) 밖`)
     }
-  }
-
-  const paths = new Set(files.map((file) => file.path))
-  for (const domain of modules) {
-    for (const role of STANDARD_SUFFIXES) {
-      const expected = `modules/${domain}/${domain}.${role}.ts`
-      if (!paths.has(expected)) violations.push(`${expected}: 표준 3종 누락`)
+    if (parts.length === 4 && parts[2] === 'dto' && !fileName.endsWith('.dto.ts')) {
+      violations.push(`${filePath}: dto/ 파일은 *.dto.ts만 허용`)
     }
   }
+
+  // module 파일만 필수(controller·service는 필요할 때만)
+  const paths = new Set(files.map((file) => file.path))
+  for (const domain of modules) {
+    const expected = `modules/${domain}/${domain}.module.ts`
+    if (!paths.has(expected)) violations.push(`${expected}: 모듈 파일 누락`)
+  }
   return violations
+}
+
+/** 범용 CommonModule·SharedModule 금지(공용 인프라는 역할별 모듈로 나눈다). */
+function checkNoGenericModules(files: readonly SourceFile[]): string[] {
+  return files
+    .filter(
+      (file) =>
+        /(?:^|\/)(?:common|shared)\.module\.ts$/.test(file.path) ||
+        /\bclass\s+(?:Common|Shared)Module\b/.test(stripComments(file.source)),
+    )
+    .map((file) => `${file.path}: 범용 CommonModule·SharedModule 금지`)
+}
+
+/** 설정 경계: process.env는 common/config/에서만 읽는다(구조 분해·대괄호 접근 포함). */
+function checkConfigBoundary(files: readonly SourceFile[]): string[] {
+  const envAccess = [
+    /\bprocess\s*\.\s*env\b/,
+    /\bprocess\s*\[\s*['"`]env['"`]\s*\]/,
+    /\{[^}]*\benv\b[^}]*\}\s*=\s*process\b/,
+  ]
+  return files
+    .filter((file) => !file.path.startsWith(CONFIG_DIR))
+    .filter((file) => {
+      const code = stripComments(file.source)
+      return envAccess.some((pattern) => pattern.test(code))
+    })
+    .map((file) => `${file.path}: process.env는 ${CONFIG_DIR}에서만 읽음`)
+}
+
+/** dto/*.dto.ts에는 DTO 클래스·형태(class·interface·type·enum)만 둔다. 함수·값 export(파서·유틸) 금지. */
+function checkDtoFiles(files: readonly SourceFile[]): string[] {
+  const valueExport = [
+    /\bexport\s+(?:default\s+)?(?:async\s+)?function\b/,
+    /\bexport\s+(?:const|let|var)\b/,
+  ]
+  return files
+    .filter((file) => /^modules\/[^/]+\/dto\//.test(file.path))
+    .filter((file) => {
+      const code = stripComments(file.source)
+      return valueExport.some((pattern) => pattern.test(code))
+    })
+    .map((file) => `${file.path}: dto/에 함수·값 export 금지(DTO 클래스·형태만)`)
 }
 
 function checkRelativeImportExtension(files: readonly SourceFile[]): string[] {
@@ -381,7 +432,7 @@ const tree = loadSourceTree(SRC_DIR)
 // ── 실제 apps/api/src 검사 ───────────────────────────────
 
 describe('apps/api 구조 규칙 — 실제 src 검사', () => {
-  it('src 루트에 NestJS 표준 app.module·app.controller·app.service와 main.ts가 있다', () => {
+  it('src 루트에는 main.ts·cli.ts·조립 전용 app.module.ts만 있다', () => {
     const rootFiles = tree.files.filter((file) => !file.path.includes('/')).map((file) => file.path)
     expect(rootFiles.sort()).toEqual(ROOT_FILES)
   })
@@ -397,8 +448,24 @@ describe('apps/api 구조 규칙 — 실제 src 검사', () => {
     ])
   })
 
-  it('모든 도메인 모듈이 표준 3종을 갖고 허용 하위 폴더(dto·domain·repository·schema·client)와 깊이 상한을 지킨다', () => {
+  it('모든 기능이 모듈 파일을 갖고 허용 루트 파일·하위 폴더(dto·domain·repository·schema·client)·깊이·dto 접미사·배럴 금지를 지킨다', () => {
     expect(checkLayout(tree.files)).toEqual([])
+  })
+
+  it('GET /는 modules/status의 Controller→Service가 맡는다', () => {
+    expect(
+      tree.files.filter((f) => f.path.startsWith('modules/status/')).map((f) => f.path),
+    ).toEqual([
+      'modules/status/status.controller.ts',
+      'modules/status/status.module.ts',
+      'modules/status/status.service.ts',
+    ])
+  })
+
+  it('process.env는 common/config/에서만 읽고, 범용 Common·Shared 모듈과 DTO 파일의 함수·값 export가 없다', () => {
+    expect(checkConfigBoundary(tree.files)).toEqual([])
+    expect(checkNoGenericModules(tree.files)).toEqual([])
+    expect(checkDtoFiles(tree.files)).toEqual([])
   })
 
   it('빈 폴더가 없다', () => {
@@ -433,6 +500,7 @@ describe('apps/api 구조 규칙 — 실제 src 검사', () => {
 // ── 규칙 자체 검증(합성 사례) ─────────────────────────────
 
 const file = (filePath: string, source = ''): SourceFile => ({ path: filePath, source })
+/** module·controller·service를 모두 둔 기능(controller·service는 선택이지만 합성 사례 편의상 모두 둔다) */
 const standardModule = (domain: string, serviceSource = ''): SourceFile[] => [
   file(`modules/${domain}/${domain}.module.ts`),
   file(`modules/${domain}/${domain}.controller.ts`),
@@ -463,11 +531,13 @@ describe('apps/api 구조 규칙 — 합성 위반 사례 자체 검증', () => 
     ])
   })
 
-  it('표준 3종을 갖춘 확장 모듈(dto·domain·repository·schema·client)은 구조 규칙을 통과한다', () => {
+  it('역할 하위 폴더를 갖춘 기능과 controller·service가 없는 모듈 전용 기능은 구조 규칙을 통과한다', () => {
     const files = [
       ...rootFiles,
       ...standardModule('discovery'),
-      file('modules/discovery/dto/discovery-preview.request.ts'),
+      file('modules/discovery/dto/discovery-preview.dto.ts'),
+      file('modules/jobs/jobs.module.ts'),
+      file('common/config/api-config.ts'),
       file('modules/discovery/domain/channel-filter.ts'),
       file('modules/discovery/repository/discovery.repository.ts'),
       file('modules/discovery/repository/discovery-row.mapper.ts'),
@@ -478,10 +548,11 @@ describe('apps/api 구조 규칙 — 합성 위반 사례 자체 검증', () => 
     expect(checkLayout(files)).toEqual([])
   })
 
-  it('표준 3종 누락·허용 외 하위 폴더·깊이 초과·전역 controllers 폴더·camelCase 파일을 잡아낸다', () => {
+  it('모듈 파일 누락·허용 외 루트 파일·하위 폴더·깊이 초과·전역 기술 계층 폴더·camelCase·dto 접미사·배럴을 잡아낸다', () => {
     const files = [
       ...rootFiles,
-      file('modules/catalog/catalog.module.ts'),
+      file('app.controller.ts'),
+      file('modules/catalog/catalog.controller.ts'),
       file('modules/catalog/catalog.service.ts'),
       ...standardModule('review'),
       file('modules/review/application/use-case.ts'),
@@ -491,20 +562,69 @@ describe('apps/api 구조 규칙 — 합성 위반 사례 자체 검증', () => 
       file('modules/review/repositories/review.repository.ts'),
       file('modules/review/review-ingest.service.ts'),
       file('modules/review/review.helper.ts'),
+      file('modules/review/dto/review.request.ts'),
+      file('modules/review/dto/review.dto.ts'),
+      file('modules/review/index.ts'),
       file('controllers/app-extra.controller.ts'),
+      file('services/app-extra.service.ts'),
       file('common/misc.ts'),
     ]
     expect(checkLayout(files)).toEqual([
+      'app.controller.ts: src 루트 허용 파일 아님',
       'modules/review/application/use-case.ts: 허용 하위 폴더(dto·domain·repository·schema·client) 밖',
       'modules/review/domain/rules/deep.ts: 깊이 3단계 초과',
       'modules/review/domain/labelRules.ts: kebab-case 파일명이 아님',
       'modules/review/infra/review.repository.ts: 허용 하위 폴더(dto·domain·repository·schema·client) 밖',
       'modules/review/repositories/review.repository.ts: 허용 하위 폴더(dto·domain·repository·schema·client) 밖',
-      'modules/review/review-ingest.service.ts: 모듈 루트 파일은 표준 3종(review.{module,controller,service}.ts)만 허용',
-      'modules/review/review.helper.ts: 모듈 루트 파일은 표준 3종(review.{module,controller,service}.ts)만 허용',
+      'modules/review/review-ingest.service.ts: 기능 루트 파일은 review.{module,controller,service}.ts만 허용',
+      'modules/review/review.helper.ts: 기능 루트 파일은 review.{module,controller,service}.ts만 허용',
+      'modules/review/dto/review.request.ts: dto/ 파일은 *.dto.ts만 허용',
+      'modules/review/index.ts: 앱 내부 배럴(index.ts) 금지',
       'controllers/app-extra.controller.ts: src 루트 허용 폴더(common·modules) 밖',
+      'services/app-extra.service.ts: src 루트 허용 폴더(common·modules) 밖',
       'common/misc.ts: common/<config|database|http|mongo|util>/x.ts 형식 아님',
-      'modules/catalog/catalog.controller.ts: 표준 3종 누락',
+      'modules/catalog/catalog.module.ts: 모듈 파일 누락',
+    ])
+  })
+
+  it('process.env를 common/config/ 밖에서 읽으면(점·대괄호·구조 분해) 잡아내고 주석은 무시한다', () => {
+    const files = [
+      file('common/config/api-config.ts', 'export const port = process.env.PORT'),
+      file('main.ts', 'const host = process.env.HOST'),
+      file('modules/discovery/discovery.service.ts', "const key = process['env'].YOUTUBE_API_KEY"),
+      file('common/database/database.module.ts', 'const { env } = process'),
+      file('modules/health/health.service.ts', '// process.env 는 주석이면 무시'),
+    ]
+    expect(checkConfigBoundary(files)).toEqual([
+      'main.ts: process.env는 common/config/에서만 읽음',
+      'modules/discovery/discovery.service.ts: process.env는 common/config/에서만 읽음',
+      'common/database/database.module.ts: process.env는 common/config/에서만 읽음',
+    ])
+  })
+
+  it('범용 CommonModule·SharedModule과 DTO 파일의 함수·값 export를 잡아내고 DTO 클래스·형태는 허용한다', () => {
+    const files = [
+      file('common/util/shared.module.ts'),
+      file('modules/review/review.module.ts', 'export class CommonModule {}'),
+      file(
+        'modules/review/dto/create-review.dto.ts',
+        [
+          "import { IsString } from 'class-validator'",
+          'export class CreateReviewDto { @IsString() title!: string }',
+          'export interface ReviewResponse { id: string }',
+          "export type ReviewStatus = 'open' | 'closed'",
+        ].join('\n'),
+      ),
+      file('modules/review/dto/parse-review.dto.ts', 'export function parseReview(x: unknown) {}'),
+      file('modules/review/dto/review-limit.dto.ts', 'export const REVIEW_LIMIT = 50'),
+    ]
+    expect(checkNoGenericModules(files)).toEqual([
+      'common/util/shared.module.ts: 범용 CommonModule·SharedModule 금지',
+      'modules/review/review.module.ts: 범용 CommonModule·SharedModule 금지',
+    ])
+    expect(checkDtoFiles(files)).toEqual([
+      'modules/review/dto/parse-review.dto.ts: dto/에 함수·값 export 금지(DTO 클래스·형태만)',
+      'modules/review/dto/review-limit.dto.ts: dto/에 함수·값 export 금지(DTO 클래스·형태만)',
     ])
   })
 

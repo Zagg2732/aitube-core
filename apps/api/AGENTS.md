@@ -1,0 +1,25 @@
+# apps/api 작업 지침
+
+정본은 [`docs/standards/backend-structure.md`](../../docs/standards/backend-structure.md)이고, 검수 게이트는 [`docs/standards/backend-review-checklist.md`](../../docs/standards/backend-review-checklist.md)다. 이 파일은 요약이다.
+
+## 핵심 규칙
+
+1. 코드는 `src/modules/<기능>/`에 둔다. 루트에는 `<기능>.module.ts`(필수)와 필요할 때만 `<기능>.controller.ts`·`<기능>.service.ts`를 두고, 하위 폴더는 `dto/`·`domain/`·`repository/`·`schema/`·`client/`만 쓴다.
+2. `src` 루트는 `main.ts`·`cli.ts`·`app.module.ts`뿐이다. AppModule은 조립만 한다. 전역 기술 계층 폴더, 앱 내부 `index.ts`, `CommonModule`·`SharedModule`을 만들지 않는다.
+3. 다른 기능은 `<기능>.module.ts`·`<기능>.service.ts`만 import한다. 순환·`forwardRef`를 쓰지 않고 Discovery↔Catalog는 서로 import하지 않는다.
+4. Controller는 바인딩과 Service 호출만, Service는 업무 흐름만(HTTP req/res 없음), Repository는 저장소 접근만 맡는다(외부 API 파싱·범용 유틸 없음).
+5. `dto/*.dto.ts`에는 DTO 클래스와 형태만 둔다. 생성·수정·응답 타입을 섞지 않고 외부 입력에 `any`를 쓰지 않는다.
+6. `process.env`는 `src/common/config/`에서만 읽는다. 다른 곳은 `ApiConfigModule.forFeature(…)` 토큰을 `@Inject`로 받는다.
+7. DB·Mongo는 부팅 때 연결하지 않는다. 수집은 키 → PG → Mongo → API 순서로 실패를 먼저 확인하고, 원본 저장에 실패하면 가공 데이터를 쓰지 않는다.
+8. 오류·로그·응답에 자격 증명·키·원본 예외를 싣지 않는다. 큐 투입은 트랜잭션 밖(Outbox)에서 하고 payload에는 식별자만 넣는다.
+9. 테스트는 `test/{unit,http,db}`에 두고 설명은 한글, 데이터는 합성만 쓴다. 실제 모듈에 `overrideProvider`를 쓰고, `listen(0, '127.0.0.1')`로 띄운다.
+10. 스키마를 바꾸면 생성된 마이그레이션 SQL을 리뷰해 커밋한다. 바꾸지 않았으면 "No schema changes" 증거를 남긴다. 스택과 의존성 버전은 승인 없이 바꾸지 않는다.
+
+## 명령 (저장소 루트)
+
+```sh
+npm run verify          # lint·typecheck·build·api/web 테스트
+npm run verify:db       # 격리 Postgres·Mongo로 마이그레이션·DB 테스트(잔여 0 확인)
+npm run db:generate     # 스키마 → apps/api/drizzle SQL 생성(DB 접속 없음)
+npm run -w @aitube/api test -- test/unit/architecture.test.ts   # 구조 규칙만
+```

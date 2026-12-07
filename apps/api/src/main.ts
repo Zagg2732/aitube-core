@@ -1,13 +1,13 @@
 import 'reflect-metadata'
 import { NestFactory } from '@nestjs/core'
 import { AppModule } from './app.module.js'
+import type { HttpConfig } from './common/config/api-config.js'
+import { HTTP_CONFIG } from './common/config/api-config.module.js'
 
 async function bootstrap() {
-  const host = process.env.HOST || '127.0.0.1'
-  const port = Number(process.env.PORT || '3001')
-
   const app = await NestFactory.create(AppModule)
   app.enableShutdownHooks()
+  const { host, port } = app.get<HttpConfig>(HTTP_CONFIG)
   await app.listen(port, host)
 }
 

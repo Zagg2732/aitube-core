@@ -83,3 +83,24 @@ export interface DiscoveryPreviewResponse {
   summary: { total: number; pass: number; review: number; reject: number }
   channels: DiscoveryPreviewChannel[]
 }
+
+export interface RawLogSummary {
+  id: string
+  resource: string
+  status: number
+  ok: boolean
+  fetchedAt: string
+  expiresAt: string
+  durationMs: number
+  bodyReadError?: string
+}
+
+export interface RawLogListResponse {
+  entityId: string
+  items: RawLogSummary[]
+}
+
+export interface RawLogDetail extends RawLogSummary {
+  params: Record<string, string>
+  body: unknown
+}

@@ -1,6 +1,7 @@
-import type { DiscoveryPreviewResponse } from '@aitube/contracts'
-import { Controller, Get, Inject } from '@nestjs/common'
+import type { DiscoveryPreviewResponse, RawLogDetail, RawLogListResponse } from '@aitube/contracts'
+import { Controller, Get, Inject, Param, Query } from '@nestjs/common'
 import { DiscoveryService } from './discovery.service.js'
+import { RawLogDetailParams, RawLogListQuery } from './dto/raw-log.dto.js'
 
 @Controller('admin/discovery')
 export class DiscoveryController {
@@ -10,5 +11,15 @@ export class DiscoveryController {
   @Get('preview')
   preview(): Promise<DiscoveryPreviewResponse> {
     return this.discoveryService.preview()
+  }
+
+  @Get('raw')
+  listRawLogs(@Query() query: RawLogListQuery): Promise<RawLogListResponse> {
+    return this.discoveryService.listRawLogs(query.entityId)
+  }
+
+  @Get('raw/:id')
+  rawLog(@Param() params: RawLogDetailParams): Promise<RawLogDetail> {
+    return this.discoveryService.getRawLog(params.id)
   }
 }

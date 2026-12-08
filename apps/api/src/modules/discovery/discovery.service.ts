@@ -1,5 +1,17 @@
-import type { Decision, DiscoveryPreviewResponse } from '@aitube/contracts'
-import { Inject, Injectable } from '@nestjs/common'
+import type {
+  Decision,
+  DiscoveryPreviewResponse,
+  RawLogDetail,
+  RawLogListResponse,
+  RawLogSummary,
+} from '@aitube/contracts'
+import {
+  Inject,
+  Injectable,
+  Logger,
+  NotFoundException,
+  ServiceUnavailableException,
+} from '@nestjs/common'
 import type { YouTubeConfig } from '../../common/config/api-config.js'
 import { YOUTUBE_CONFIG } from '../../common/config/api-config.module.js'
 import {
@@ -11,7 +23,12 @@ import {
 } from './client/youtube-discovery.client.js'
 import { evaluateChannel, RULE_VERSION } from './domain/channel-filter.js'
 import { DiscoveryRepository } from './repository/discovery.repository.js'
-import { YouTubeRawLogRepository } from './repository/youtube-raw-log.repository.js'
+import {
+  RAW_LOG_TTL_SECONDS,
+  type RawLogMetadata,
+  RawLogReadError,
+  YouTubeRawLogRepository,
+} from './repository/youtube-raw-log.repository.js'
 
 const QUERY =
   '"AI 개발"|"LLM 개발"|"인공지능"|"랭체인"|"AI 에이전트"|"클로드" -부업 -수익화 -음악 -Tamil -Hindi'
@@ -60,6 +77,19 @@ const tally = (decisions: readonly Decision[]): DecisionCounts => {
 
 const iso = (value: Date | null) => value?.toISOString() ?? null
 
+function rawLogSummary(row: RawLogMetadata): RawLogSummary {
+  return {
+    id: row._id.toHexString(),
+    resource: row.resource,
+    status: row.status,
+    ok: row.ok,
+    fetchedAt: row.fetchedAt.toISOString(),
+    expiresAt: new Date(row.fetchedAt.getTime() + RAW_LOG_TTL_SECONDS * 1000).toISOString(),
+    durationMs: row.durationMs,
+    ...(row.bodyReadError === undefined ? {} : { bodyReadError: row.bodyReadError }),
+  }
+}
+
 /**
  * 발굴 모듈의 공개 서비스.
  * - 프리뷰(HTTP): 저장된 후보를 응답 계약 모양으로 돌려준다.
@@ -69,12 +99,35 @@ const iso = (value: Date | null) => value?.toISOString() ?? null
  */
 @Injectable()
 export class DiscoveryService {
+  readonly #logger = new Logger(DiscoveryService.name)
+
   constructor(
     @Inject(DiscoveryRepository) private readonly repository: DiscoveryRepository,
     @Inject(YouTubeRawLogRepository) private readonly rawLog: YouTubeRawLogRepository,
     @Inject(YOUTUBE_CLIENT_FACTORY) private readonly createClient: YouTubeClientFactory,
     @Inject(YOUTUBE_CONFIG) private readonly youtube: YouTubeConfig,
   ) {}
+
+  async listRawLogs(entityId: string): Promise<RawLogListResponse> {
+    const rows = await this.#readRawLog(() => this.rawLog.listByEntityId(entityId))
+    return { entityId, items: rows.map(rawLogSummary) }
+  }
+
+  async getRawLog(id: string): Promise<RawLogDetail> {
+    const row = await this.#readRawLog(() => this.rawLog.findById(id))
+    if (row === null) throw new NotFoundException('보관 중인 원본 응답을 찾을 수 없습니다.')
+    return { ...rawLogSummary(row), params: row.params, body: row.body }
+  }
+
+  async #readRawLog<T>(read: () => Promise<T>): Promise<T> {
+    try {
+      return await read()
+    } catch (error) {
+      if (!(error instanceof RawLogReadError)) throw error
+      this.#logger.warn(`원본 응답 조회 실패: ${error.message}`)
+      throw new ServiceUnavailableException('원본 응답 저장소에 연결할 수 없습니다.')
+    }
+  }
 
   /** 저장된 발굴 후보를 응답 계약 모양으로 바꾼다(시각은 ISO 문자열, 내부 관리 컬럼은 싣지 않음). */
   async preview(): Promise<DiscoveryPreviewResponse> {

@@ -2,6 +2,7 @@
 // 실제 모듈 배선(DatabaseModule·MongoModule·DiscoveryModule)을 쓰고
 // 리포지토리·원본 로그 저장소·YouTube 클라이언트 팩토리만 가짜로 바꾼다(overrideProvider). DB·Mongo·YouTube에 접속하지 않는다.
 import { Test, type TestingModule } from '@nestjs/testing'
+import { ObjectId } from 'mongodb'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DatabaseModule } from '../../../src/common/database/database.module.js'
 import { DbWriteError } from '../../../src/common/database/db-write.js'
@@ -38,7 +39,7 @@ const repository = {
   listForReevaluation: vi.fn(),
   updateEvaluations: vi.fn(),
 }
-const rawLog = { ensureIndexes: vi.fn(), save: vi.fn() }
+const rawLog = { ensureIndexes: vi.fn(), save: vi.fn(), listByEntityId: vi.fn(), findById: vi.fn() }
 const client = { searchChannels: vi.fn(), getChannels: vi.fn(), getRecentUploads: vi.fn() }
 const createClient = vi.fn(() => client)
 
@@ -82,6 +83,43 @@ const noApiCalls = () => {
   expect(client.getChannels).not.toHaveBeenCalled()
   expect(client.getRecentUploads).not.toHaveBeenCalled()
 }
+
+describe('발굴 원본 응답 조회 서비스', () => {
+  it('조회 메타데이터에 만료 시각과 본문 읽기 오류를 포함한다', async () => {
+    const _id = new ObjectId()
+    rawLog.findById.mockResolvedValue({
+      _id,
+      resource: 'channels',
+      status: 502,
+      ok: false,
+      fetchedAt: T1,
+      durationMs: 5,
+      bodyReadError: '합성 본문 읽기 실패',
+      params: {},
+      body: null,
+    })
+
+    expect(await service.getRawLog(_id.toHexString())).toEqual({
+      id: _id.toHexString(),
+      resource: 'channels',
+      status: 502,
+      ok: false,
+      fetchedAt: '2026-12-06T00:00:00.000Z',
+      expiresAt: '2027-01-05T00:00:00.000Z',
+      durationMs: 5,
+      bodyReadError: '합성 본문 읽기 실패',
+      params: {},
+      body: null,
+    })
+    expect(rawLog.ensureIndexes).not.toHaveBeenCalled()
+  })
+
+  it('저장소 조회 오류 유형이 아닌 오류는 503으로 바꾸지 않는다', async () => {
+    const error = new TypeError('합성 프로그래밍 오류')
+    rawLog.listByEntityId.mockRejectedValue(error)
+    await expect(service.listRawLogs('synthetic01')).rejects.toBe(error)
+  })
+})
 
 describe('DiscoveryService 사전 점검(API 호출 전)', () => {
   for (const command of ['fetchChannels', 'fetchUploads'] as const) {

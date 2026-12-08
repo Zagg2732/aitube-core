@@ -1,5 +1,7 @@
 import type { DiscoveryPreviewChannel } from '@aitube/contracts'
+import Link from 'next/link'
 import { RecentVideos } from './RecentVideos'
+import { rawLogChannelHref } from './raw-log-view'
 
 const count = (value: number | null, empty: string) =>
   value === null ? empty : value.toLocaleString('ko-KR')
@@ -70,6 +72,13 @@ export function ChannelCard({ channel }: { channel: DiscoveryPreviewChannel }) {
           </div>
         </div>
       </div>
+      <Link
+        href={rawLogChannelHref(channel.channelId)}
+        prefetch={false}
+        className="self-start text-sm underline"
+      >
+        원본 응답 보기
+      </Link>
       {channel.recentVideos.length > 0 && <RecentVideos videos={channel.recentVideos} />}
     </li>
   )

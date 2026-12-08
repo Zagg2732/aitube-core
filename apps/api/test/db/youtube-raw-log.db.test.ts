@@ -1,5 +1,5 @@
 // YouTube 원본 로그(MongoDB) DB 통합 테스트. npm run verify:db가 임시 mongo를 띄우고 AITUBE_TEST_MONGODB_URI를 넘겨 실행한다.
-import { Collection, type CommandStartedEvent, MongoClient } from 'mongodb'
+import { Collection, type CommandStartedEvent, MongoClient, ObjectId } from 'mongodb'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import {
   RawLogSaveError,
@@ -9,7 +9,8 @@ import {
   RAW_LOG_COLLECTION,
   RAW_LOG_DB,
   RAW_LOG_TTL_SECONDS,
-  type YouTubeRawLogRepository,
+  type RawLogDocument,
+  YouTubeRawLogRepository,
 } from '../../src/modules/discovery/repository/youtube-raw-log.repository.js'
 import { type OpenedRawLog, openRawLog } from '../support/raw-log.js'
 
@@ -210,5 +211,69 @@ describe('YouTube 원본 로그 저장소(MongoDB)', () => {
     }
     // 정리 후에는 다시 정상 통과한다
     await (await openRawLog(testMongoUri)).close()
+  })
+
+  it('TTL 인덱스 없이 읽고 식별자 일치·수집 시각/동률 정렬·50건 제한·목록 필드 투영을 지킨다', async () => {
+    const collection = rawLogs()
+    const entityId = `UC${'b'.repeat(22)}`
+    const now = Date.now()
+    const data: RawLogDocument = {
+      entityIds: [entityId],
+      resource: 'channels',
+      status: 200,
+      ok: true,
+      params: { part: 'snippet' },
+      body: { items: ['합성 원본'] },
+      fetchedAt: new Date(now),
+      durationMs: 1,
+    }
+    const ids = Array.from(
+      { length: 53 },
+      (_, i) => new ObjectId((i + 1).toString(16).padStart(24, '0')),
+    )
+    await collection.dropIndex('fetchedAt_1')
+    try {
+      await collection.insertMany([
+        ...ids.map((_id, i) => ({
+          ...data,
+          _id,
+          fetchedAt: new Date(now - Math.floor(i / 2) * 1000),
+        })),
+        { ...data, entityIds: ['다른 식별자'] },
+      ])
+      const client = new MongoClient(testMongoUri, { monitorCommands: true })
+      const commands: string[] = []
+      client.on('commandStarted', ({ commandName }) => commands.push(commandName))
+      try {
+        const reader = new YouTubeRawLogRepository(client, testMongoUri)
+        const rows = await reader.listByEntityId(entityId)
+        const sorted = Array.from({ length: ids.length / 2 }, (_, group) => {
+          const first = ids[group * 2]
+          const second = ids[group * 2 + 1]
+          return [second, first].sort((left, right) =>
+            right.toHexString().localeCompare(left.toHexString()),
+          )
+        })
+          .flat()
+          .slice(0, 50)
+        expect(rows.map(({ _id }) => _id)).toEqual(sorted)
+        for (const row of rows) {
+          expect(row).not.toHaveProperty('body')
+          expect(row).not.toHaveProperty('params')
+          expect(row).not.toHaveProperty('entityIds')
+        }
+
+        const detail = await reader.findById(ids[0].toHexString().toUpperCase())
+        expect(detail).toMatchObject({ _id: ids[0], params: data.params, body: data.body })
+        expect(await reader.findById(new ObjectId().toHexString())).toBeNull()
+        expect(commands).toEqual(['find', 'find', 'find'])
+        expect((await collection.listIndexes().toArray()).some((i) => i.key.fetchedAt)).toBe(false)
+      } finally {
+        await client.close()
+      }
+    } finally {
+      await collection.deleteMany({ entityIds: { $in: [entityId, '다른 식별자'] } })
+      await (await openRawLog(testMongoUri)).close()
+    }
   })
 })

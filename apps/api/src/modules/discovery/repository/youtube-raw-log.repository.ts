@@ -1,6 +1,6 @@
 // YouTube API 원본 응답 로그(MongoDB `youtube_api_raw`). 수집 명령(DiscoveryService)이 가공 전에 저장한다(fail-closed).
 import { Inject, Injectable } from '@nestjs/common'
-import type { Collection, MongoClient } from 'mongodb'
+import { type Collection, type MongoClient, ObjectId, type WithId } from 'mongodb'
 import { MONGO_CLIENT, MONGO_URI } from '../../../common/mongo/mongo.module.js'
 import { sanitizeMongoMessage } from '../../../common/mongo/mongo-error.js'
 import type { RawLogEntry, RawLogSink } from '../client/youtube-discovery.client.js'
@@ -16,6 +16,10 @@ export const RAW_LOG_DB = 'aitube'
 export const RAW_LOG_COLLECTION = 'youtube_api_raw'
 
 export type RawLogDocument = RawLogEntry & { entityIds: string[] }
+
+export type RawLogMetadata = Omit<WithId<RawLogDocument>, 'body' | 'params' | 'entityIds'>
+
+export class RawLogReadError extends Error {}
 
 /** 응답에 등장한 채널·영상 ID(중복 제거). 실패 응답이나 형식이 다른 본문은 []. */
 export function extractEntityIds(entry: Pick<RawLogEntry, 'resource' | 'ok' | 'body'>): string[] {
@@ -81,6 +85,34 @@ export class YouTubeRawLogRepository implements RawLogSink {
     }
     if (result.acknowledged !== true) {
       throw new Error('MongoDB 저장 실패: 쓰기가 확인되지 않았습니다(acknowledged=false).')
+    }
+  }
+
+  listByEntityId(entityId: string): Promise<RawLogMetadata[]> {
+    return this.#read(() =>
+      this.#collection
+        .find<RawLogMetadata>(
+          { entityIds: entityId },
+          { projection: { body: 0, params: 0, entityIds: 0 } },
+        )
+        .sort({ fetchedAt: -1, _id: -1 })
+        .limit(50)
+        .toArray(),
+    )
+  }
+
+  findById(id: string): Promise<WithId<RawLogDocument> | null> {
+    const objectId = new ObjectId(id)
+    return this.#read(() => this.#collection.findOne({ _id: objectId }))
+  }
+
+  /** 읽기 경로는 연결만 사용한다. 인덱스는 수집 명령에서 관리한다. */
+  async #read<T>(query: () => Promise<T>): Promise<T> {
+    try {
+      await this.#client.connect()
+      return await query()
+    } catch (error) {
+      throw new RawLogReadError(sanitizeMongoMessage(messageOf(error), this.#uri))
     }
   }
 

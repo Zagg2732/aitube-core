@@ -1,10 +1,12 @@
 // 실제 AppModule 배선에서 리포지토리만 가짜로 바꿔(overrideProvider) GET /admin/discovery/preview의 응답 모양을 확인한다.
 // 실제 PG는 test/db.
 import type { DiscoveryPreviewResponse } from '@aitube/contracts'
-import type { INestApplication } from '@nestjs/common'
+import { type INestApplication, Logger } from '@nestjs/common'
 import { Test } from '@nestjs/testing'
+import { ObjectId } from 'mongodb'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { AppModule } from '../../src/app.module.js'
+import { MONGO_CLIENT, MONGO_URI } from '../../src/common/mongo/mongo.module.js'
 import { DiscoveryService } from '../../src/modules/discovery/discovery.service.js'
 import {
   type ChannelRow,
@@ -50,20 +52,55 @@ const videoRow = (channelId: string, videoId: string): VideoRow => ({
 let loadPreview: () => Promise<DiscoveryPreviewData>
 const fakeRepository = { loadPreview: () => loadPreview() }
 
+const entityId = `UC${'a'.repeat(22)}`
+const videoId = 'synthetic01'
+const objectId = new ObjectId('abcdef0123456789abcdef01')
+const rawDocument = {
+  _id: objectId,
+  entityIds: [entityId, videoId],
+  resource: 'channels',
+  status: 200,
+  ok: true,
+  fetchedAt: new Date('2026-12-01T00:00:00Z'),
+  durationMs: 1,
+  body: { items: ['합성 원본'] },
+  params: { part: 'snippet' },
+}
+const cursor = { sort: vi.fn(), limit: vi.fn(), toArray: vi.fn() }
+const collection = { find: vi.fn(), findOne: vi.fn(), createIndex: vi.fn(), listIndexes: vi.fn() }
+const mongoClient = {
+  connect: vi.fn(),
+  db: () => ({ collection: () => collection }),
+  close: vi.fn(),
+}
+const mongoUri = 'mongodb://synthetic-user:synthetic-password@127.0.0.1:1'
+
 let app: INestApplication
 let previewUrl: URL
+let rawUrl: URL
 
 beforeAll(async () => {
   const moduleRef = await Test.createTestingModule({ imports: [AppModule] })
     .overrideProvider(DiscoveryRepository)
     .useValue(fakeRepository)
+    .overrideProvider(MONGO_CLIENT)
+    .useValue(mongoClient)
+    .overrideProvider(MONGO_URI)
+    .useValue(mongoUri)
     .compile()
   app = moduleRef.createNestApplication({ logger: false })
   await app.listen(0, '127.0.0.1')
   previewUrl = new URL('/admin/discovery/preview', await app.getUrl())
+  rawUrl = new URL('/admin/discovery/raw', previewUrl)
 })
 
 beforeEach(() => {
+  mongoClient.connect.mockReset().mockResolvedValue(undefined)
+  collection.find.mockReset().mockReturnValue(cursor)
+  collection.findOne.mockReset().mockResolvedValue(rawDocument)
+  cursor.sort.mockReset().mockReturnValue(cursor)
+  cursor.limit.mockReset().mockReturnValue(cursor)
+  cursor.toArray.mockReset().mockResolvedValue([rawDocument])
   loadPreview = async () => ({
     summary: { total: 2, pass: 1, review: 0, reject: 1 },
     channels: [
@@ -72,6 +109,97 @@ beforeEach(() => {
       { ...channelRow('UCreject', 'reject'), recentVideos: [videoRow('UCreject', 'vr1')] },
     ],
   })
+})
+
+describe('원본 응답 조회', () => {
+  it('채널과 영상 식별자를 허용하고 목록에는 선택한 메타데이터만 반환한다', async () => {
+    const expected = {
+      id: objectId.toHexString(),
+      resource: 'channels',
+      status: 200,
+      ok: true,
+      fetchedAt: '2026-12-01T00:00:00.000Z',
+      expiresAt: '2026-12-31T00:00:00.000Z',
+      durationMs: 1,
+    }
+    for (const id of [entityId, videoId]) {
+      const url = new URL(rawUrl)
+      url.searchParams.set('entityId', id)
+      const response = await fetch(url)
+      expect(response.status).toBe(200)
+      expect(await response.json()).toEqual({ entityId: id, items: [expected] })
+      expect(collection.find).toHaveBeenLastCalledWith(
+        { entityIds: id },
+        { projection: { body: 0, params: 0, entityIds: 0 } },
+      )
+    }
+    expect(mongoClient.connect).toHaveBeenCalledTimes(2)
+    expect(collection.createIndex).not.toHaveBeenCalled()
+    expect(collection.listIndexes).not.toHaveBeenCalled()
+  })
+
+  it('누락·중복·미정의 목록 쿼리 키와 형식 오류는 연결 전에 거부한다', async () => {
+    for (const query of [
+      '',
+      '?entityId=잘못된값',
+      `?entityId=${entityId}&entityId=${entityId}`,
+      `?entityId=${entityId}&extra=1`,
+      `?entityId=${entityId}%0A`,
+    ]) {
+      expect((await fetch(`${rawUrl}${query}`)).status).toBe(400)
+    }
+    expect(mongoClient.connect).not.toHaveBeenCalled()
+    expect(collection.find).not.toHaveBeenCalled()
+  })
+
+  it('상세 식별자 형식을 검증하고 존재하는 원본의 본문과 매개변수를 반환한다', async () => {
+    expect((await fetch(`${rawUrl}/abcdefghijklmnopqrstuvwx`)).status).toBe(400)
+    expect(mongoClient.connect).not.toHaveBeenCalled()
+    const response = await fetch(`${rawUrl}/${objectId.toHexString().toUpperCase()}`)
+    expect(response.status).toBe(200)
+    expect(await response.json()).toMatchObject({
+      id: objectId.toHexString(),
+      body: rawDocument.body,
+      params: rawDocument.params,
+    })
+    expect(collection.findOne).toHaveBeenCalledWith({ _id: objectId })
+    collection.findOne.mockResolvedValueOnce(null)
+    expect((await fetch(`${rawUrl}/${objectId}`)).status).toBe(404)
+  })
+
+  it.each([
+    ['연결', mongoClient.connect, () => `${rawUrl}?entityId=${entityId}`],
+    ['연결 후 목록 조회', collection.find, () => `${rawUrl}?entityId=${entityId}`],
+    ['연결 후 상세 조회', collection.findOne, () => `${rawUrl}/${objectId}`],
+  ] as const)(
+    '%s 실패는 원본 조회만 503으로 격리하고 정제된 경고만 기록한다',
+    async (phase, operation, url) => {
+      operation.mockImplementationOnce(() => {
+        throw new Error(`합성 장애 ${mongoUri}`, { cause: new Error('원인 원문') })
+      })
+      const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined)
+      try {
+        const response = await fetch(url())
+        expect(response.status).toBe(503)
+        expect(await response.json()).toEqual({
+          statusCode: 503,
+          error: 'Service Unavailable',
+          message: '원본 응답 저장소에 연결할 수 없습니다.',
+        })
+        expect(warn.mock.calls).toEqual([
+          ['원본 응답 조회 실패: 합성 장애 mongodb://[REDACTED]@127.0.0.1:1'],
+        ])
+        expect(mongoClient.connect).toHaveBeenCalledTimes(1)
+        if (phase === '연결') expect(collection.find).not.toHaveBeenCalled()
+        else expect(operation).toHaveBeenCalledTimes(1)
+        expect((await fetch(new URL('/health', rawUrl))).status).toBe(200)
+        expect((await fetch(previewUrl)).status).toBe(200)
+        expect(mongoClient.connect).toHaveBeenCalledTimes(1)
+      } finally {
+        warn.mockRestore()
+      }
+    },
+  )
 })
 
 afterAll(async () => {

@@ -1,7 +1,11 @@
 // 실제 AppModule 배선에서 리포지토리만 가짜로 바꿔(overrideProvider) GET /admin/discovery/preview의 응답 모양을 확인한다.
 // 관리자 API라 합성 관리자 자격증명으로 실제 로그인해 받은 세션 토큰을 보낸다(인증 자체는 admin-auth.http.test.ts).
 // 실제 PG는 test/db.
-import type { DiscoveryPreviewResponse, HumanReviewResult } from '@aitube/contracts'
+import type {
+  DiscoveryPreviewResponse,
+  HumanReviewHistoryResponse,
+  HumanReviewResult,
+} from '@aitube/contracts'
 import { type INestApplication, Logger } from '@nestjs/common'
 import { Test } from '@nestjs/testing'
 import { ObjectId } from 'mongodb'
@@ -67,7 +71,9 @@ const humanLabelRow = (overrides: Partial<HumanLabelRow> = {}): HumanLabelRow =>
 
 let loadPreview: () => Promise<DiscoveryPreviewData>
 const addHumanLabel = vi.fn<(input: HumanLabelInput) => Promise<HumanLabelSaveResult>>()
-const fakeRepository = { loadPreview: () => loadPreview(), addHumanLabel }
+const listHumanLabels =
+  vi.fn<(channelId: string, limit: number) => Promise<HumanLabelRow[] | null>>()
+const fakeRepository = { loadPreview: () => loadPreview(), addHumanLabel, listHumanLabels }
 
 const entityId = `UC${'a'.repeat(22)}`
 const videoId = 'synthetic01'
@@ -139,12 +145,14 @@ beforeEach(() => {
         ...channelRow('UCpass', 'pass'),
         recentVideos: [videoRow('UCpass', 'v1')],
         humanReview: humanLabelRow({ reasonText: '합성 직접 사유' }),
+        humanReviewCount: 3,
       },
       // REJECT인데 영상이 섞여 와도 응답에서는 빈 배열이어야 한다
       {
         ...channelRow('UCreject', 'reject'),
         recentVideos: [videoRow('UCreject', 'vr1')],
         humanReview: null,
+        humanReviewCount: 0,
       },
     ],
   })
@@ -289,9 +297,11 @@ describe('GET /admin/discovery/preview', () => {
         reviewedBy: 'synthetic-admin',
         reviewedAt: '2026-12-06T00:00:00.000Z',
       },
+      humanReviewCount: 3,
     })
-    // 관리자 판정 기록이 없으면 미검토(null)
+    // 관리자 판정 기록이 없으면 미검토(null)·이력 0건
     expect(body.channels[1].humanReview).toBeNull()
+    expect(body.channels[1].humanReviewCount).toBe(0)
   })
 
   it('REJECT 채널은 저장된 영상이 있어도 recentVideos가 빈 배열이다', async () => {
@@ -325,6 +335,71 @@ describe('GET /admin/discovery/preview', () => {
 
     expect(response.status).toBe(500)
     expect(text).not.toMatch(/ECONNREFUSED|5432|secret/)
+  })
+})
+
+describe('GET /admin/discovery/channels/:channelId/reviews', () => {
+  const channelId = `UC${'h'.repeat(22)}`
+  const historyUrl = (id = channelId) =>
+    new URL(`/admin/discovery/channels/${id}/reviews`, previewUrl)
+
+  beforeEach(() => {
+    listHumanLabels.mockReset()
+  })
+
+  it('이력을 리포지토리 순서(최신순) 그대로 상한 100으로 읽어 계약 모양·no-store로 200 반환한다', async () => {
+    listHumanLabels.mockResolvedValue([
+      humanLabelRow({
+        id: 2,
+        channelId,
+        status: 'on_hold',
+        reasonCode: null,
+        reasonText: '합성 메모',
+        createdAt: new Date('2026-12-07T00:00:00.000Z'),
+      }),
+      humanLabelRow({ id: 1, channelId }),
+    ])
+    const response = await adminFetch(historyUrl())
+    expect(response.status).toBe(200)
+    expect(response.headers.get('cache-control')).toBe('no-store')
+    expect(listHumanLabels).toHaveBeenCalledExactlyOnceWith(channelId, 100)
+    expect((await response.json()) as HumanReviewHistoryResponse).toEqual({
+      channelId,
+      items: [
+        {
+          status: 'on_hold',
+          reasonCode: null,
+          reasonText: '합성 메모',
+          reviewedBy: 'synthetic-admin',
+          reviewedAt: '2026-12-07T00:00:00.000Z',
+        },
+        {
+          status: 'approved',
+          reasonCode: 'TOPIC_FIT',
+          reasonText: null,
+          reviewedBy: 'synthetic-admin',
+          reviewedAt: '2026-12-06T00:00:00.000Z',
+        },
+      ],
+    })
+  })
+
+  it('이력이 없으면 200과 빈 배열, 후보가 없으면 404다', async () => {
+    listHumanLabels.mockResolvedValue([])
+    const empty = await adminFetch(historyUrl())
+    expect(empty.status).toBe(200)
+    expect(await empty.json()).toEqual({ channelId, items: [] })
+
+    listHumanLabels.mockResolvedValue(null)
+    expect((await adminFetch(historyUrl())).status).toBe(404)
+  })
+
+  it('채널 식별자 형식이 틀리면 400, 세션이 없으면 401이고 둘 다 조회하지 않는다', async () => {
+    expect((await adminFetch(historyUrl('bad-id'))).status).toBe(400)
+    const unauthorized = await fetch(historyUrl())
+    expect(unauthorized.status).toBe(401)
+    expect(unauthorized.headers.get('www-authenticate')).toBe('Bearer')
+    expect(listHumanLabels).not.toHaveBeenCalled()
   })
 })
 

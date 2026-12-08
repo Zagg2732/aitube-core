@@ -668,6 +668,79 @@ describe('관리자 판정 이력(discovery.human_labels)', () => {
     expect(await labelRows()).toHaveLength(1)
   })
 
+  it('이력은 최신순(같은 시각이면 나중 행 먼저)이고 상한을 넘으면 최신 limit건만, 후보가 없으면 null·이력이 없으면 빈 배열이다', async () => {
+    await repository.upsertChannels([evaluated({ id: 'UC_fake_no_labels' })], T1)
+    const same = new Date('2026-12-06T00:00:00.000Z')
+    const values = [
+      { status: 'approved', reasonText: 'a', createdAt: new Date('2026-12-05T00:00:00.000Z') },
+      { status: 'rejected', reasonText: 'b', createdAt: same },
+      { status: 'on_hold', reasonText: 'c', createdAt: same },
+      { status: 'approved', reasonText: 'd', createdAt: new Date('2026-12-07T00:00:00.000Z') },
+    ] as const
+    for (const value of values) {
+      await db.insert(humanLabels).values({ ...label({ reasonCode: null }), ...value })
+    }
+
+    const all = await repository.listHumanLabels(channelId, 100)
+    expect(all?.map((row) => row.reasonText)).toEqual(['d', 'c', 'b', 'a'])
+    expect((await repository.listHumanLabels(channelId, 2))?.map((row) => row.reasonText)).toEqual([
+      'd',
+      'c',
+    ])
+    expect(await repository.listHumanLabels('UC_fake_no_labels', 100)).toEqual([])
+    expect(await repository.listHumanLabels('UC_fake_missing', 100)).toBeNull()
+  })
+
+  it('프리뷰 쿼리 수는 채널·이력 수와 무관하다(이력 건수 집계가 채널별 N+1이 아님)', async () => {
+    let queries = 0
+    const counted = new DiscoveryRepository(
+      drizzle(pool, {
+        logger: {
+          logQuery: () => {
+            queries += 1
+          },
+        },
+      }),
+    )
+    const countPreviewQueries = async () => {
+      queries = 0
+      await counted.loadPreview()
+      return queries
+    }
+
+    // 채널 1개(beforeEach), 이력 1건
+    await repository.addHumanLabel(label())
+    const single = await countPreviewQueries()
+
+    // 여러 채널: 이력 여러 건·없음 섞기
+    await repository.upsertChannels(
+      ['UC_fake_q1', 'UC_fake_q2', 'UC_fake_q3', 'UC_fake_q4'].map((id) => evaluated({ id })),
+      T1,
+    )
+    for (const id of ['UC_fake_q1', 'UC_fake_q1', 'UC_fake_q3']) {
+      await repository.addHumanLabel(label({ channelId: id }))
+    }
+    const many = await countPreviewQueries()
+
+    expect(single).toBeGreaterThan(0)
+    expect(many).toBe(single)
+  })
+
+  it('프리뷰의 이력 건수는 채널별로 정확하고 이력이 없는 채널은 0이다', async () => {
+    await repository.upsertChannels(
+      [evaluated({ id: 'UC_fake_two' }), evaluated({ id: 'UC_fake_zero' })],
+      T1,
+    )
+    for (let i = 0; i < 3; i += 1) await repository.addHumanLabel(label())
+    for (let i = 0; i < 2; i += 1)
+      await repository.addHumanLabel(label({ channelId: 'UC_fake_two' }))
+
+    const counts = Object.fromEntries(
+      (await repository.loadPreview()).channels.map((c) => [c.channelId, c.humanReviewCount]),
+    )
+    expect(counts).toEqual({ [channelId]: 3, UC_fake_two: 2, UC_fake_zero: 0 })
+  })
+
   it('후보 재수집·재평가는 관리자 판정을 바꾸지 않는다', async () => {
     await repository.addHumanLabel(label({ status: 'rejected', reasonCode: 'TOPIC_MISMATCH' }))
     await repository.upsertChannels([evaluated({ id: channelId, subscriberCount: '99' }, T2)], T2)

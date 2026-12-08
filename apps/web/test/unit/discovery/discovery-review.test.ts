@@ -2,8 +2,12 @@ import type { DiscoveryPreviewChannel, HumanReviewResult } from '@aitube/contrac
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { reviewChannelAction } from '../../../src/app/admin/(protected)/discovery/actions'
 import {
+  loadReviewHistoryAction,
+  reviewChannelAction,
+} from '../../../src/app/admin/(protected)/discovery/actions'
+import {
+  fetchReviewHistory,
   nextRequestKey,
   type ReviewFormState,
   readReviewForm,
@@ -201,6 +205,18 @@ describe('판정 저장 서버 액션(reviewChannelAction)', () => {
     expect(next.revalidatePath).not.toHaveBeenCalled()
   })
 
+  it('판정 저장은 1차·2차 판정 화면을 모두 다시 그리게 한다', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn<typeof fetch>().mockResolvedValue(Response.json(saved, { status: 201 })),
+    )
+    await reviewChannelAction(undefined, form({ status: 'approved', reasonCode: 'TOPIC_FIT' }))
+    expect(next.revalidatePath.mock.calls.map(([path]) => path)).toEqual([
+      '/admin/discovery',
+      '/admin/review',
+    ])
+  })
+
   it('연결 실패·400·404처럼 키를 폐기하지 않는 실패는 retiredKey가 없다(같은 키로 재시도)', async () => {
     for (const fetchMock of [
       vi.fn<typeof fetch>().mockRejectedValue(new Error('synthetic')),
@@ -285,6 +301,7 @@ describe('채널 카드의 관리자 판정 표시', () => {
     lastFetchedAt: '2026-12-05T01:00:00.000Z',
     recentVideos: [],
     humanReview,
+    humanReviewCount: humanReview ? 1 : 0,
   })
   const render = (review: DiscoveryPreviewChannel['humanReview'], withForm = true) =>
     renderToStaticMarkup(
@@ -293,6 +310,43 @@ describe('채널 카드의 관리자 판정 표시', () => {
         reviewAction: withForm ? async () => undefined : undefined,
       }),
     )
+
+  it('1차 거절 카드에는 판정 폼이 없고(보기만) 이력·원본 링크는 남으며, 통과·보류 카드에는 폼이 있다', () => {
+    const card = (decision: DiscoveryPreviewChannel['decision']) =>
+      renderToStaticMarkup(
+        createElement(ChannelCard, {
+          channel: { ...channel(saved), decision, humanReviewCount: 2 },
+          reviewAction: async () => undefined,
+          historyAction: async () => ({ ok: true as const, items: [] }),
+        }),
+      )
+    const reject = card('reject')
+    expect(reject).not.toContain('<form')
+    expect(reject).not.toContain('name="status"')
+    expect(reject).toContain('판정 이력 (2건)')
+    expect(reject).toContain('관리자 판정: <strong>승인</strong>')
+    expect(reject).toContain(`href="/admin/discovery/raw/${channelId}"`)
+    for (const decision of ['pass', 'review'] as const) {
+      const html = card(decision)
+      expect(html).toContain('<form')
+      expect(html).toContain('판정 이력 (2건)')
+    }
+  })
+
+  it('판정 이력 영역은 이력이 있을 때만 "판정 이력 (N건)"으로 접혀 보이고, 0건이면 숨긴다', () => {
+    const historyAction = async () => ({ ok: true as const, items: [] })
+    const withCount = (count: number) =>
+      renderToStaticMarkup(
+        createElement(ChannelCard, {
+          channel: { ...channel(count > 0 ? saved : null), humanReviewCount: count },
+          historyAction,
+        }),
+      )
+    const html = withCount(3)
+    expect(html).toContain('판정 이력 (3건)')
+    expect(html).toMatch(/<details(?![^>]*open)/)
+    expect(withCount(0)).not.toContain('판정 이력')
+  })
 
   it('기록이 없으면 미검토, 있으면 최신 상태·사전 사유·직접 작성 사유·작성자를 보여주고 자동 판정 사유도 그대로 둔다', () => {
     expect(render(null)).toContain('관리자 판정: 미검토')
@@ -322,5 +376,72 @@ describe('채널 카드의 관리자 판정 표시', () => {
     // 키는 브라우저에서 만들 때까지 저장 버튼을 막는다(서버 렌더 값 불일치 방지)
     expect(html).toMatch(/<button[^>]*disabled/)
     expect(render(null, false)).not.toContain('<form')
+  })
+})
+
+describe('판정 이력 조회(fetchReviewHistory·loadReviewHistoryAction)', () => {
+  const history = { channelId, items: [saved] }
+  const call = (status: number | Error) =>
+    fetchReviewHistory(channelId, {
+      token,
+      baseUrl: BASE_URL,
+      fetchImpl: vi.fn<typeof fetch>(async () => {
+        if (status instanceof Error) throw status
+        return status === 200 ? Response.json(history) : new Response('{}', { status })
+      }),
+    })
+
+  it('관리자 세션 헤더·no-store로 이력 경로를 조회하고 본문을 돌려준다', async () => {
+    const fetchImpl = vi.fn<typeof fetch>().mockResolvedValue(Response.json(history))
+    expect(await fetchReviewHistory(channelId, { token, baseUrl: BASE_URL, fetchImpl })).toEqual({
+      ok: true,
+      data: history,
+    })
+    const [url, init] = fetchImpl.mock.calls[0]
+    expect(String(url)).toBe(`${BASE_URL}/admin/discovery/channels/${channelId}/reviews`)
+    expect(init).toEqual({ headers: { authorization: `Bearer ${token}` }, cache: 'no-store' })
+  })
+
+  it('토큰이 없으면 요청하지 않고, 401·400·404·500·연결 실패를 구분한다', async () => {
+    expect(await fetchReviewHistory(channelId, { baseUrl: BASE_URL })).toMatchObject({
+      unauthorized: true,
+    })
+    expect(await call(401)).toMatchObject({ ok: false, unauthorized: true })
+    expect(await call(404)).toEqual({ ok: false, message: '발굴 후보 채널을 찾을 수 없습니다.' })
+    expect(await call(400)).toEqual({ ok: false, message: '발굴 후보 채널을 찾을 수 없습니다.' })
+    expect(await call(500)).toEqual({
+      ok: false,
+      message: 'API가 오류 상태코드(500)를 반환했습니다.',
+    })
+    expect(await call(new Error('synthetic'))).toEqual({
+      ok: false,
+      message: 'API에 연결할 수 없습니다.',
+    })
+  })
+
+  it('서버 액션은 쿠키 세션으로 조회해 이력 행만 돌려주고(토큰 미포함), 세션이 없거나 401이면 로그인으로 보낸다', async () => {
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(Response.json(history))
+    vi.stubGlobal('fetch', fetchMock)
+    const result = await loadReviewHistoryAction(channelId)
+    expect(result).toEqual({ ok: true, items: [saved] })
+    expect(JSON.stringify(result)).not.toContain(token)
+    expect(fetchMock.mock.calls[0][1]?.headers).toEqual({ authorization: `Bearer ${token}` })
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn<typeof fetch>().mockResolvedValue(new Response('{}', { status: 404 })),
+    )
+    expect(await loadReviewHistoryAction(channelId)).toEqual({
+      ok: false,
+      message: '발굴 후보 채널을 찾을 수 없습니다.',
+    })
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn<typeof fetch>().mockResolvedValue(new Response('{}', { status: 401 })),
+    )
+    await expect(loadReviewHistoryAction(channelId)).rejects.toThrow('redirect:/admin/login')
+    next.token = undefined
+    await expect(loadReviewHistoryAction(channelId)).rejects.toThrow('redirect:/admin/login')
   })
 })

@@ -2,6 +2,7 @@ import type { DiscoveryPreviewChannel, HumanReview } from '@aitube/contracts'
 import Link from 'next/link'
 import { REVIEW_REASON_LABELS, REVIEW_STATUS_LABELS } from '../api/discovery-review'
 import { ChannelReviewForm, type ReviewAction } from './ChannelReviewForm'
+import { type HistoryAction, HumanReviewHistory } from './HumanReviewHistory'
 import { RecentVideos } from './RecentVideos'
 import { rawLogChannelHref } from './raw-log-view'
 
@@ -49,10 +50,13 @@ function HumanReviewSummary({ review }: { review: HumanReview | null }) {
 export function ChannelCard({
   channel,
   reviewAction,
+  historyAction,
 }: {
   channel: DiscoveryPreviewChannel
-  /** 있으면 관리자 판정 입력 폼을 보여준다 */
+  /** 있으면 관리자 판정 입력 폼을 보여준다(1차 reject 채널 제외) */
   reviewAction?: ReviewAction
+  /** 있으면 판정 이력 접힘 영역을 보여준다(이력 0건이면 숨김) */
+  historyAction?: HistoryAction
 }) {
   const { signals } = channel
   return (
@@ -101,7 +105,19 @@ export function ChannelCard({
       </div>
       <div className="flex flex-col gap-2 border-t border-zinc-200 pt-3 dark:border-zinc-800">
         <HumanReviewSummary review={channel.humanReview} />
-        {reviewAction && <ChannelReviewForm channelId={channel.channelId} action={reviewAction} />}
+        {historyAction && (
+          // 건수가 바뀌면(새 판정 저장) 펼침 상태·이전 조회 결과를 버리고 다시 조회한다
+          <HumanReviewHistory
+            key={channel.humanReviewCount}
+            channelId={channel.channelId}
+            count={channel.humanReviewCount}
+            action={historyAction}
+          />
+        )}
+        {/* 1차 거절(reject) 채널은 2차 판정 대상이 아니라 보기만 한다(이력·원본 링크는 유지) */}
+        {reviewAction && channel.decision !== 'reject' && (
+          <ChannelReviewForm channelId={channel.channelId} action={reviewAction} />
+        )}
       </div>
       <Link
         href={rawLogChannelHref(channel.channelId)}

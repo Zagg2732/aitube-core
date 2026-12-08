@@ -1,4 +1,6 @@
 import type {
+  HumanReview,
+  HumanReviewHistoryResponse,
   HumanReviewReason,
   HumanReviewRequest,
   HumanReviewResult,
@@ -93,6 +95,13 @@ export function readReviewForm(
   }
 }
 
+/** 이력 펼침 결과(클라이언트로 돌려줄 값. 토큰은 싣지 않는다) */
+export type ReviewHistoryState = { ok: true; items: HumanReview[] } | { ok: false; message: string }
+
+export type FetchReviewHistoryResult =
+  | { ok: true; data: HumanReviewHistoryResponse }
+  | { ok: false; message: string; unauthorized?: true }
+
 interface SaveChannelReviewOptions {
   token?: string
   baseUrl?: string
@@ -147,5 +156,31 @@ export async function saveChannelReview(
       ok: false,
       message: 'API에 연결할 수 없습니다. 같은 내용으로 다시 저장할 수 있습니다.',
     }
+  }
+}
+
+/** 서버 측에서 API의 GET /admin/discovery/channels/:channelId/reviews를 관리자 세션으로 캐시 없이 조회한다. 예외를 던지지 않는다 */
+export async function fetchReviewHistory(
+  channelId: string,
+  options: SaveChannelReviewOptions = {},
+): Promise<FetchReviewHistoryResult> {
+  if (!options.token) return UNAUTHORIZED
+  const baseUrl = options.baseUrl ?? (process.env.API_BASE_URL?.trim() || 'http://127.0.0.1:3001')
+  const fetchImpl = options.fetchImpl ?? fetch
+  try {
+    const response = await fetchImpl(
+      new URL(`/admin/discovery/channels/${encodeURIComponent(channelId)}/reviews`, baseUrl),
+      { headers: { authorization: `Bearer ${options.token}` }, cache: 'no-store' },
+    )
+    if (response.status === 401) return UNAUTHORIZED
+    if (response.status === 400 || response.status === 404) {
+      return { ok: false, message: '발굴 후보 채널을 찾을 수 없습니다.' }
+    }
+    if (!response.ok) {
+      return { ok: false, message: `API가 오류 상태코드(${response.status})를 반환했습니다.` }
+    }
+    return { ok: true, data: (await response.json()) as HumanReviewHistoryResponse }
+  } catch {
+    return { ok: false, message: 'API에 연결할 수 없습니다.' }
   }
 }

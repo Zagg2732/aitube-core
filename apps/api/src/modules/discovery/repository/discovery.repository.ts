@@ -37,7 +37,11 @@ export type {
 
 export interface DiscoveryPreviewData {
   /** 전체 채널. REJECT 채널의 recentVideos는 조회하지 않아 항상 빈 배열 */
-  channels: (ChannelRow & { recentVideos: VideoRow[]; humanReview: HumanLabelRow | null })[]
+  channels: (ChannelRow & {
+    recentVideos: VideoRow[]
+    humanReview: HumanLabelRow | null
+    humanReviewCount: number
+  })[]
   summary: { total: number; pass: number; review: number; reject: number }
 }
 
@@ -333,6 +337,12 @@ export class DiscoveryRepository {
           .from(humanLabels)
           .orderBy(humanLabels.channelId, desc(humanLabels.createdAt), desc(humanLabels.id))
         const reviewByChannel = new Map(latestReviews.map((row) => [row.channelId, row]))
+        // 채널별 이력 건수도 한 번의 집계로 읽는다(N+1 없음)
+        const reviewCounts = await tx
+          .select({ channelId: humanLabels.channelId, count: count() })
+          .from(humanLabels)
+          .groupBy(humanLabels.channelId)
+        const reviewCountByChannel = new Map(reviewCounts.map((row) => [row.channelId, row.count]))
 
         const counts = await tx
           .select({ decision: channelCandidates.decision, count: count() })
@@ -349,9 +359,33 @@ export class DiscoveryRepository {
             ...channel,
             recentVideos: byChannel.get(channel.channelId) ?? [],
             humanReview: reviewByChannel.get(channel.channelId) ?? null,
+            humanReviewCount: reviewCountByChannel.get(channel.channelId) ?? 0,
           })),
           summary,
         }
+      },
+      { isolationLevel: 'repeatable read', accessMode: 'read only' },
+    )
+  }
+
+  /**
+   * 채널의 관리자 판정 이력을 최신순(created_at desc, id desc)으로 최대 limit건 읽는다.
+   * 후보 채널이 없으면 null(이력 0건과 구분). 한 읽기 트랜잭션에서 후보 확인과 이력을 함께 읽는다.
+   */
+  listHumanLabels(channelId: string, limit: number): Promise<HumanLabelRow[] | null> {
+    return this.#db.transaction(
+      async (tx) => {
+        const [candidate] = await tx
+          .select({ channelId: channelCandidates.channelId })
+          .from(channelCandidates)
+          .where(eq(channelCandidates.channelId, channelId))
+        if (!candidate) return null
+        return tx
+          .select()
+          .from(humanLabels)
+          .where(eq(humanLabels.channelId, channelId))
+          .orderBy(desc(humanLabels.createdAt), desc(humanLabels.id))
+          .limit(limit)
       },
       { isolationLevel: 'repeatable read', accessMode: 'read only' },
     )

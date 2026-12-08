@@ -2,6 +2,7 @@ import type {
   Decision,
   DiscoveryPreviewResponse,
   HumanReview,
+  HumanReviewHistoryResponse,
   HumanReviewResult,
   RawLogDetail,
   RawLogListResponse,
@@ -82,6 +83,9 @@ export interface ReevaluateResult {
   before: DecisionCounts
   after: DecisionCounts
 }
+
+/** 판정 이력 조회 상한(append-only라 채널당 행이 적다. 넘으면 최신 100건만) */
+export const HUMAN_REVIEW_HISTORY_LIMIT = 100
 
 const toHumanReview = (row: HumanLabelRow): HumanReview => ({
   status: row.status,
@@ -201,8 +205,16 @@ export class DiscoveryService {
                 thumbnailUrl: video.thumbnailUrl,
               })),
         humanReview: channel.humanReview ? toHumanReview(channel.humanReview) : null,
+        humanReviewCount: channel.humanReviewCount,
       })),
     }
+  }
+
+  /** 채널의 관리자 판정 이력(최신순, 최대 HUMAN_REVIEW_HISTORY_LIMIT건). 후보가 없으면 404, 이력이 없으면 빈 배열 */
+  async getChannelReviewList(channelId: string): Promise<HumanReviewHistoryResponse> {
+    const rows = await this.repository.listHumanLabels(channelId, HUMAN_REVIEW_HISTORY_LIMIT)
+    if (rows === null) throw new NotFoundException('발굴 후보 채널을 찾을 수 없습니다.')
+    return { channelId, items: rows.map(toHumanReview) }
   }
 
   /**

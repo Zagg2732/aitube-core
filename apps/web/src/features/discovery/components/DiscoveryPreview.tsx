@@ -4,12 +4,15 @@ import type { DiscoveryPreviewResult } from '../api/discovery-preview'
 import { ChannelCard } from './ChannelCard'
 import type { ReviewAction } from './ChannelReviewForm'
 import { channelsForDecision, DECISION_TABS, decisionHref, decisionTabLabel } from './decision-tabs'
+import type { HistoryAction } from './HumanReviewHistory'
 
 interface DiscoveryPreviewProps {
   result: DiscoveryPreviewResult
   decision: Decision
   /** 관리자 판정 저장 서버 액션(app에서 주입) */
   reviewAction?: ReviewAction
+  /** 판정 이력 조회 서버 액션(app에서 주입) */
+  historyAction?: HistoryAction
 }
 
 /** 1차 필터 프리뷰: 통과/보류/거절 링크 탭(?decision=, 건수 표시) + 해당 판정의 채널 목록 */
@@ -17,6 +20,7 @@ export function DiscoveryPreview({
   result,
   decision: current,
   reviewAction,
+  historyAction,
 }: DiscoveryPreviewProps) {
   if (!result.ok) {
     return (
@@ -50,7 +54,12 @@ export function DiscoveryPreview({
       ) : (
         <ul className="flex flex-col gap-3">
           {visible.map((channel) => (
-            <ChannelCard key={channel.channelId} channel={channel} reviewAction={reviewAction} />
+            <ChannelCard
+              key={channel.channelId}
+              channel={channel}
+              reviewAction={reviewAction}
+              historyAction={historyAction}
+            />
           ))}
         </ul>
       )}

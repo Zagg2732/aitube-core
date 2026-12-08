@@ -7,10 +7,12 @@ import {
   ADMIN_SESSION_COOKIE,
   checkAdminSession,
 } from '@/features/admin-auth/api/admin-auth'
+import { CHANNEL_JUDGMENT_NAV } from '@/features/discovery/components/stage-tabs'
 import { QuotaConsoleLink } from '@/features/quota/components/QuotaConsoleLink'
 import { logoutAction } from '../login/actions'
 
-const UPCOMING = ['승인 검토', '알림', '통계']
+// '승인 검토'는 채널 판정의 2차 판정(/admin/review)으로 대체됐다
+const UPCOMING = ['알림', '통계']
 
 /**
  * 로그인이 필요한 관리자 화면. 세션이 없거나 무효면 로그인으로 보낸다.
@@ -25,11 +27,13 @@ export default async function ProtectedAdminLayout({ children }: LayoutProps<'/a
       <aside className="w-48 shrink-0 border-r border-zinc-200 p-4 dark:border-zinc-800">
         <p className="mb-4 font-semibold">aitube 어드민</p>
         <nav className="flex flex-col gap-1 text-sm">
+          {/* 보호 화면은 모두 채널 판정(1차 /admin/discovery·2차 /admin/review와 그 하위)이라 항상 활성으로 표시한다 */}
           <Link
-            href="/admin/discovery"
+            href={CHANNEL_JUDGMENT_NAV.href}
+            aria-current="page"
             className="rounded-md bg-zinc-100 px-3 py-2 font-medium dark:bg-zinc-800"
           >
-            채널 발굴
+            {CHANNEL_JUDGMENT_NAV.label}
           </Link>
           {UPCOMING.map((label) => (
             <span key={label} className="flex justify-between px-3 py-2 text-zinc-400">

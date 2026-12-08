@@ -78,6 +78,8 @@ export interface DiscoveryPreviewChannel extends ChannelEvaluation {
   recentVideos: RecentVideo[]
   /** 최신 관리자 판정. 기록이 없으면 null(미검토). 자동 1차 필터 결과(decision)와 별개다 */
   humanReview: HumanReview | null
+  /** 이 채널의 관리자 판정 이력 건수(0이면 이력 없음) */
+  humanReviewCount: number
 }
 
 /** 관리자 판정: 승인·보류·거절. 승인은 판정 기록일 뿐 카탈로그 등록이 아니다 */
@@ -104,6 +106,12 @@ export interface HumanReviewRequest {
   status: HumanReviewStatus
   reasonCode?: HumanReviewReason | null
   reasonText?: string | null
+}
+
+/** GET /admin/discovery/channels/:channelId/reviews 응답: 판정 이력 최신순(최대 100건) */
+export interface HumanReviewHistoryResponse {
+  channelId: string
+  items: HumanReview[]
 }
 
 /** 판정 저장 응답 */

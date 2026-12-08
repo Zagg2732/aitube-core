@@ -5,7 +5,9 @@ import { cookies } from 'next/headers'
 import { redirect } from 'next/navigation'
 import { ADMIN_LOGIN_PATH, ADMIN_SESSION_COOKIE } from '@/features/admin-auth/api/admin-auth'
 import {
+  fetchReviewHistory,
   type ReviewFormState,
+  type ReviewHistoryState,
   readReviewForm,
   saveChannelReview,
 } from '@/features/discovery/api/discovery-review'
@@ -31,6 +33,20 @@ export async function reviewChannelAction(
       ? { ok: false, message: result.message, retiredKey: form.review.requestKey }
       : { ok: false, message: result.message }
   }
+  // 1차·2차 판정 화면 모두 최신 판정·건수를 다시 그린다
   revalidatePath('/admin/discovery')
+  revalidatePath('/admin/review')
   return { ok: true, message: '저장했습니다.', retiredKey: form.review.requestKey }
+}
+
+/** 판정 이력 조회(카드에서 펼칠 때): 세션 토큰은 서버에서만 Bearer로 보내고 이력 행만 돌려준다 */
+export async function loadReviewHistoryAction(channelId: string): Promise<ReviewHistoryState> {
+  const token = (await cookies()).get(ADMIN_SESSION_COOKIE)?.value
+  if (!token) redirect(ADMIN_LOGIN_PATH)
+  const result = await fetchReviewHistory(channelId, { token })
+  if (!result.ok) {
+    if (result.unauthorized) redirect(ADMIN_LOGIN_PATH)
+    return { ok: false, message: result.message }
+  }
+  return { ok: true, items: result.data.items }
 }

@@ -43,8 +43,8 @@ const safeEqual = (a: string, b: string) => timingSafeEqual(digest(a), digest(b)
  */
 @Injectable()
 export class AdminAuthService implements AdminSessionVerifier {
-  /** 토큰 해시 → 만료 시각(ms). Map 삽입 순서 = 발급 순서 */
-  readonly #sessions = new Map<string, number>()
+  /** 토큰 해시 → 만료 시각(ms)·로그인한 관리자 아이디. Map 삽입 순서 = 발급 순서 */
+  readonly #sessions = new Map<string, { expiresAt: number; adminId: string }>()
   /** 최근 자격증명 실패 시각(ms) */
   #failures: number[] = []
 
@@ -80,7 +80,7 @@ export class AdminAuthService implements AdminSessionVerifier {
     }
     const token = randomBytes(32).toString('base64url')
     const expiresAt = now + this.config.sessionTtlSeconds * 1000
-    this.#sessions.set(sessionKey(token), expiresAt)
+    this.#sessions.set(sessionKey(token), { expiresAt, adminId: credentials.username })
     return { token, expiresAt: new Date(expiresAt).toISOString() }
   }
 
@@ -90,30 +90,35 @@ export class AdminAuthService implements AdminSessionVerifier {
   }
 
   verifySession(token: string): boolean {
-    return this.#expiresAt(token) !== null
+    return this.#session(token) !== null
+  }
+
+  /** 유효한 세션이면 로그인 때 확인한 관리자 아이디(서버 설정 값), 아니면 null */
+  getSessionAdmin(token: string): string | null {
+    return this.#session(token)?.adminId ?? null
   }
 
   /** 가드를 통과한 요청의 세션 만료 시각 */
   getSession(token: string | null): AdminSessionResult {
-    const expiresAt = token === null ? null : this.#expiresAt(token)
-    if (expiresAt === null) throw new UnauthorizedException()
-    return { expiresAt: new Date(expiresAt).toISOString() }
+    const session = token === null ? null : this.#session(token)
+    if (session === null) throw new UnauthorizedException()
+    return { expiresAt: new Date(session.expiresAt).toISOString() }
   }
 
-  /** 유효하면 만료 시각, 없거나 만료됐으면 null(만료된 세션은 지운다) */
-  #expiresAt(token: string): number | null {
+  /** 유효하면 세션, 없거나 만료됐으면 null(만료된 세션은 지운다) */
+  #session(token: string): { expiresAt: number; adminId: string } | null {
     const key = sessionKey(token)
-    const expiresAt = this.#sessions.get(key)
-    if (expiresAt === undefined) return null
-    if (expiresAt <= Date.now()) {
+    const session = this.#sessions.get(key)
+    if (session === undefined) return null
+    if (session.expiresAt <= Date.now()) {
       this.#sessions.delete(key)
       return null
     }
-    return expiresAt
+    return session
   }
 
   #pruneExpired(now: number): void {
-    for (const [key, expiresAt] of this.#sessions) {
+    for (const [key, { expiresAt }] of this.#sessions) {
       if (expiresAt <= now) this.#sessions.delete(key)
     }
   }

@@ -1,5 +1,7 @@
-import type { DiscoveryPreviewChannel } from '@aitube/contracts'
+import type { DiscoveryPreviewChannel, HumanReview } from '@aitube/contracts'
 import Link from 'next/link'
+import { REVIEW_REASON_LABELS, REVIEW_STATUS_LABELS } from '../api/discovery-review'
+import { ChannelReviewForm, type ReviewAction } from './ChannelReviewForm'
 import { RecentVideos } from './RecentVideos'
 import { rawLogChannelHref } from './raw-log-view'
 
@@ -22,11 +24,36 @@ function Badge({ children }: { children: string }) {
   )
 }
 
+/** 최신 관리자 판정(없으면 미검토). 자동 1차 필터 판정과 별개다 */
+function HumanReviewSummary({ review }: { review: HumanReview | null }) {
+  if (review === null) return <p className="text-sm">관리자 판정: 미검토</p>
+  const reasons = [
+    review.reasonCode ? REVIEW_REASON_LABELS[review.reasonCode] : null,
+    review.reasonText,
+  ].filter((value) => value !== null)
+  return (
+    <p className="text-sm">
+      관리자 판정: <strong>{REVIEW_STATUS_LABELS[review.status]}</strong> · {reasons.join(' / ')}
+      <span className="text-xs text-zinc-500">
+        {' '}
+        ({review.reviewedBy}, {dateTime(review.reviewedAt)})
+      </span>
+    </p>
+  )
+}
+
 /**
  * 채널 1개의 판정 카드 + 최근 영상 줄.
  * 채널 description은 제3자 연락처가 섞일 수 있어 표시하지 않는다(영상 설명은 RecentVideos에서 접어서 표시).
  */
-export function ChannelCard({ channel }: { channel: DiscoveryPreviewChannel }) {
+export function ChannelCard({
+  channel,
+  reviewAction,
+}: {
+  channel: DiscoveryPreviewChannel
+  /** 있으면 관리자 판정 입력 폼을 보여준다 */
+  reviewAction?: ReviewAction
+}) {
   const { signals } = channel
   return (
     <li className="flex flex-col gap-4 rounded-lg border border-zinc-200 p-4 dark:border-zinc-800">
@@ -71,6 +98,10 @@ export function ChannelCard({ channel }: { channel: DiscoveryPreviewChannel }) {
             )}
           </div>
         </div>
+      </div>
+      <div className="flex flex-col gap-2 border-t border-zinc-200 pt-3 dark:border-zinc-800">
+        <HumanReviewSummary review={channel.humanReview} />
+        {reviewAction && <ChannelReviewForm channelId={channel.channelId} action={reviewAction} />}
       </div>
       <Link
         href={rawLogChannelHref(channel.channelId)}

@@ -15,6 +15,13 @@
       "when": 1796715152769,
       "tag": "0001_nosy_the_call",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1796727275028,
+      "tag": "0002_elite_black_widow",
+      "breakpoints": true
     }
   ]
 }

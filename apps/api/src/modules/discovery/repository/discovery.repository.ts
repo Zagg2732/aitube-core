@@ -1,13 +1,16 @@
-// 발굴 가공 데이터(discovery.channel_candidates·channel_videos)와 수집 실행 기록(discovery.runs) Postgres 리포지토리.
+// 발굴 가공 데이터(discovery.channel_candidates·channel_videos), 수집 실행 기록(discovery.runs),
+// 관리자 판정 이력(discovery.human_labels, INSERT만) Postgres 리포지토리.
 import type { Decision, RecentVideo } from '@aitube/contracts'
 import { Inject, Injectable } from '@nestjs/common'
-import { and, count, eq, getTableName, isNotNull, lte, ne, sql } from 'drizzle-orm'
+import { and, count, desc, eq, getTableName, isNotNull, lte, ne, sql } from 'drizzle-orm'
 import { type Database, DB } from '../../../common/database/database.module.js'
 import { dbWrite, pgErrorCode } from '../../../common/database/db-write.js'
 import type { ChannelInput } from '../domain/channel-filter.js'
+import type { NormalizedHumanReview } from '../domain/human-review.js'
 import {
   channelCandidates,
   channelVideos,
+  humanLabels,
   type RunFailureCode,
   type RunFailureStage,
   runs,
@@ -15,6 +18,7 @@ import {
 import {
   type ChannelRow,
   type EvaluatedChannel,
+  type HumanLabelRow,
   toChannelInput,
   toChannelValues,
   toVideoValues,
@@ -24,11 +28,16 @@ import {
 const RECENT_VIDEO_LIMIT = 10
 
 // 행·판정 타입은 매퍼에 두고, 기존 import 경로를 위해 여기서 다시 내보낸다
-export type { ChannelRow, EvaluatedChannel, VideoRow } from './discovery-row.mapper.js'
+export type {
+  ChannelRow,
+  EvaluatedChannel,
+  HumanLabelRow,
+  VideoRow,
+} from './discovery-row.mapper.js'
 
 export interface DiscoveryPreviewData {
   /** 전체 채널. REJECT 채널의 recentVideos는 조회하지 않아 항상 빈 배열 */
-  channels: (ChannelRow & { recentVideos: VideoRow[] })[]
+  channels: (ChannelRow & { recentVideos: VideoRow[]; humanReview: HumanLabelRow | null })[]
   summary: { total: number; pass: number; review: number; reject: number }
 }
 
@@ -60,6 +69,21 @@ export interface RunFailure {
 }
 
 type Transaction = Parameters<Parameters<Database['transaction']>[0]>[0]
+
+/** 저장할 관리자 판정 1건(정규화된 판정 + 채널·요청 키·서버가 정한 관리자) */
+export interface HumanLabelInput extends NormalizedHumanReview {
+  channelId: string
+  requestKey: string
+  reviewedBy: string
+}
+
+/**
+ * 판정 추가 결과. inserted = 이번에 새로 쓴 행, existing = 같은 requestKey로 이미 있던 행(내용 비교는 서비스가 한다),
+ * candidate_missing = 후보 채널이 없음(FK 위반).
+ */
+export type HumanLabelSaveResult =
+  | { kind: 'inserted' | 'existing'; row: HumanLabelRow }
+  | { kind: 'candidate_missing' }
 
 /** 상태 갱신 대상 실행 행이 없거나 이미 끝났음. SQLSTATE no_data_found(P0002)로 DbWriteError 코드에 실린다. */
 const runNotStarted = () =>
@@ -303,6 +327,13 @@ export class DiscoveryRepository {
           byChannel.set(video.channelId, [...(byChannel.get(video.channelId) ?? []), video])
         }
 
+        // 채널별 최신 관리자 판정을 한 번에 읽는다(N+1 없음). 정렬은 human_labels_channel_latest_idx와 같다
+        const latestReviews = await tx
+          .selectDistinctOn([humanLabels.channelId])
+          .from(humanLabels)
+          .orderBy(humanLabels.channelId, desc(humanLabels.createdAt), desc(humanLabels.id))
+        const reviewByChannel = new Map(latestReviews.map((row) => [row.channelId, row]))
+
         const counts = await tx
           .select({ decision: channelCandidates.decision, count: count() })
           .from(channelCandidates)
@@ -317,12 +348,40 @@ export class DiscoveryRepository {
           channels: channels.map((channel) => ({
             ...channel,
             recentVideos: byChannel.get(channel.channelId) ?? [],
+            humanReview: reviewByChannel.get(channel.channelId) ?? null,
           })),
           summary,
         }
       },
       { isolationLevel: 'repeatable read', accessMode: 'read only' },
     )
+  }
+
+  /**
+   * 관리자 판정 1건을 이력에 추가한다(기존 행은 고치지 않음). requestKey가 이미 있으면 새 행 없이 그 행을 돌려준다.
+   * 동시 요청은 UNIQUE(request_key)가 정리한다: 늦은 쪽은 ON CONFLICT DO NOTHING 뒤 커밋된 행을 읽는다.
+   */
+  async addHumanLabel(input: HumanLabelInput): Promise<HumanLabelSaveResult> {
+    return dbWrite(getTableName(humanLabels), '추가', async () => {
+      let inserted: HumanLabelRow | undefined
+      try {
+        ;[inserted] = await this.#db
+          .insert(humanLabels)
+          .values(input)
+          .onConflictDoNothing({ target: humanLabels.requestKey })
+          .returning()
+      } catch (error) {
+        if (pgErrorCode(error) === '23503') return { kind: 'candidate_missing' }
+        throw error
+      }
+      if (inserted) return { kind: 'inserted', row: inserted }
+      const [existing] = await this.#db
+        .select()
+        .from(humanLabels)
+        .where(eq(humanLabels.requestKey, input.requestKey))
+      if (!existing) throw new Error('충돌한 requestKey 행을 읽지 못함')
+      return { kind: 'existing', row: existing }
+    })
   }
 
   /** 재평가용: 저장된 입력값을 필터 입력(ChannelInput) 모양으로 되돌려 현재 판정·버전과 함께 돌려준다. */

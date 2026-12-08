@@ -1,6 +1,6 @@
 // DiscoveryRepository DB 통합 테스트. npm run verify:db가 임시 Postgres에 마이그레이션을 적용한 뒤 실행한다.
 // 합성 채널만 쓴다. 매 테스트 전에 discovery 테이블을 비운다(vitest.db.config.ts에서 파일 순차 실행).
-import { eq } from 'drizzle-orm'
+import { asc, eq } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
 import { MongoClient } from 'mongodb'
 import pg from 'pg'
@@ -23,6 +23,7 @@ import {
 import {
   channelCandidates,
   channelVideos,
+  humanLabels,
   runs,
 } from '../../src/modules/discovery/schema/discovery.schema.js'
 import { type ChannelOptions, syntheticChannel } from '../fixtures/youtube/channels.js'
@@ -560,5 +561,128 @@ describe('수집 실행 기록(discovery.runs)', () => {
         evaluatedCount: null,
       }),
     ).rejects.toMatchObject({ code: 'P0002' })
+  })
+})
+
+describe('관리자 판정 이력(discovery.human_labels)', () => {
+  const channelId = 'UC_fake_human_review'
+  let keySeq = 0
+  const key = () => `00000000-0000-4000-8000-${String(++keySeq).padStart(12, '0')}`
+  const label = (overrides: Partial<Parameters<typeof repository.addHumanLabel>[0]> = {}) => ({
+    channelId,
+    requestKey: key(),
+    status: 'approved' as const,
+    reasonCode: 'TOPIC_FIT' as const,
+    reasonText: null,
+    reviewedBy: 'synthetic-admin',
+    ...overrides,
+  })
+  const labelRows = () => db.select().from(humanLabels).orderBy(asc(humanLabels.id))
+  const latestOf = async (id: string) =>
+    (await repository.loadPreview()).channels.find((channel) => channel.channelId === id)
+      ?.humanReview
+
+  beforeEach(async () => {
+    await repository.upsertChannels([evaluated({ id: channelId })], T1)
+  })
+
+  it('새 판정은 기존 행을 고치지 않고 이력에 추가되며, 프리뷰는 채널별 최신 판정 하나만 준다(없으면 null)', async () => {
+    await repository.upsertChannels([evaluated({ id: 'UC_fake_unreviewed' })], T1)
+    const first = await repository.addHumanLabel(label())
+    const second = await repository.addHumanLabel(
+      label({ status: 'on_hold', reasonCode: null, reasonText: '합성 메모' }),
+    )
+    expect(first.kind).toBe('inserted')
+    expect(second.kind).toBe('inserted')
+
+    const rows = await labelRows()
+    expect(rows.map((row) => [row.status, row.reasonCode, row.reasonText])).toEqual([
+      ['approved', 'TOPIC_FIT', null],
+      ['on_hold', null, '합성 메모'],
+    ])
+    expect(await latestOf(channelId)).toMatchObject({ status: 'on_hold', reasonText: '합성 메모' })
+    expect(await latestOf('UC_fake_unreviewed')).toBeNull()
+  })
+
+  it('같은 저장 시각이면 나중에 들어간 행(id)이 최신이다', async () => {
+    const at = new Date('2026-12-06T00:00:00.000Z')
+    for (const status of ['rejected', 'approved', 'on_hold'] as const) {
+      await db.insert(humanLabels).values({
+        ...label({ status, reasonCode: null, reasonText: status }),
+        createdAt: at,
+      })
+    }
+    expect((await latestOf(channelId))?.status).toBe('on_hold')
+  })
+
+  it('같은 requestKey 재전송과 동시 저장은 행을 1개만 만들고, 나머지는 같은 기존 행을 받는다', async () => {
+    const input = label()
+    const results = await Promise.all(
+      Array.from({ length: 8 }, () => repository.addHumanLabel(input)),
+    )
+    expect(results.filter((result) => result.kind === 'inserted')).toHaveLength(1)
+    const ids = new Set(results.map((result) => ('row' in result ? result.row.id : null)))
+    expect(ids.size).toBe(1)
+
+    const retry = await repository.addHumanLabel(input)
+    expect(retry.kind).toBe('existing')
+    expect(await labelRows()).toHaveLength(1)
+  })
+
+  it('같은 키의 다른 입력은 새 행 없이 기존 행을 돌려준다(충돌 판정은 서비스)', async () => {
+    const input = label()
+    await repository.addHumanLabel(input)
+    const reused = await repository.addHumanLabel({
+      ...input,
+      status: 'rejected',
+      reasonCode: 'TOPIC_MISMATCH',
+    })
+    expect(reused).toMatchObject({ kind: 'existing', row: { status: 'approved' } })
+    expect(await labelRows()).toHaveLength(1)
+  })
+
+  it('알 수 없는 후보는 candidate_missing이고 행을 남기지 않는다', async () => {
+    expect(await repository.addHumanLabel(label({ channelId: 'UC_fake_missing' }))).toEqual({
+      kind: 'candidate_missing',
+    })
+    expect(await labelRows()).toHaveLength(0)
+  })
+
+  it('DB 제약이 빈 사유·공백 사유·상태와 맞지 않는 사유·알 수 없는 값·requestKey 중복을 거절한다', async () => {
+    const insert = (values: Partial<typeof humanLabels.$inferInsert>) =>
+      db.insert(humanLabels).values({ ...label(), ...values })
+    const invalid = [
+      { reasonCode: null, reasonText: null },
+      { reasonCode: null, reasonText: '   ' },
+      { status: 'approved', reasonCode: 'TOPIC_MISMATCH' },
+      { status: 'on_hold', reasonCode: 'TOPIC_FIT' },
+      { status: 'pass' },
+      { reasonCode: 'OTHER' },
+    ] as Partial<typeof humanLabels.$inferInsert>[]
+    for (const values of invalid) {
+      await expect(insert(values)).rejects.toMatchObject({ cause: { code: '23514' } })
+    }
+    const requestKey = key()
+    await insert({ requestKey })
+    await expect(insert({ requestKey })).rejects.toMatchObject({ cause: { code: '23505' } })
+    expect(await labelRows()).toHaveLength(1)
+  })
+
+  it('후보 재수집·재평가는 관리자 판정을 바꾸지 않는다', async () => {
+    await repository.addHumanLabel(label({ status: 'rejected', reasonCode: 'TOPIC_MISMATCH' }))
+    await repository.upsertChannels([evaluated({ id: channelId, subscriberCount: '99' }, T2)], T2)
+    expect((await selectChannel(channelId))?.decision).toBe('reject')
+    const stored = await repository.listForReevaluation()
+    await repository.updateEvaluations(
+      stored.map(({ input, lastFetchedAt }) => ({
+        channel: { ...evaluateChannel(input), ruleVersion: RULE_VERSION, evaluatedAt: T3 },
+        lastFetchedAt,
+      })),
+    )
+    expect(await labelRows()).toHaveLength(1)
+    expect(await latestOf(channelId)).toMatchObject({
+      status: 'rejected',
+      reasonCode: 'TOPIC_MISMATCH',
+    })
   })
 })

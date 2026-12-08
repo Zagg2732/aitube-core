@@ -1,5 +1,11 @@
 // Postgres `discovery` 스키마 테이블 정의(Drizzle). 마이그레이션 SQL은 drizzle-kit generate로 apps/api/drizzle/에 만든다.
-import type { ChannelSignals, Decision, Reason } from '@aitube/contracts'
+import type {
+  ChannelSignals,
+  Decision,
+  HumanReviewReason,
+  HumanReviewStatus,
+  Reason,
+} from '@aitube/contracts'
 import { sql } from 'drizzle-orm'
 import {
   bigint,
@@ -11,8 +17,14 @@ import {
   pgSchema,
   text,
   timestamp,
+  uniqueIndex,
   uuid,
 } from 'drizzle-orm/pg-core'
+import {
+  HUMAN_REVIEW_REASON_CODES,
+  HUMAN_REVIEW_REASONS,
+  HUMAN_REVIEW_STATUSES,
+} from '../domain/human-review.js'
 
 export const discoverySchema = pgSchema('discovery')
 
@@ -153,6 +165,55 @@ export const runs = discoverySchema.table(
           and ${table.failureStage} is not null and ${table.failureCode} is not null
           and ${table.insertedCount} is null and ${table.updatedCount} is null
           and ${table.skippedCount} is null and ${table.estimatedQuotaUnits} is null)`,
+    ),
+  ],
+)
+
+/** 상태별 허용 사유 SQL 조건: (status = 'approved' and reason_code in ('TOPIC_FIT')) or ... */
+const reasonMatchesStatus = sql.raw(
+  Object.entries(HUMAN_REVIEW_REASONS)
+    .map(
+      ([status, codes]) =>
+        `(status = '${status}' and reason_code in (${codes.map((c) => `'${c}'`).join(', ')}))`,
+    )
+    .join(' or '),
+)
+
+/**
+ * 관리자 판정 이력(append-only: 리포지토리는 INSERT만 한다). 후보 재수집·재평가는 이 테이블을 건드리지 않는다.
+ * 최신 판정 = (created_at desc, id desc) 첫 행. id는 삽입 순서대로 증가해 같은 시각도 결정적으로 정렬된다.
+ */
+export const humanLabels = discoverySchema.table(
+  'human_labels',
+  {
+    id: bigint('id', { mode: 'number' }).primaryKey().generatedAlwaysAsIdentity(),
+    channelId: text('channel_id')
+      .notNull()
+      .references(() => channelCandidates.channelId),
+    status: text('status').$type<HumanReviewStatus>().notNull(),
+    reasonCode: text('reason_code').$type<HumanReviewReason>(),
+    reasonText: text('reason_text'),
+    reviewedBy: text('reviewed_by').notNull(),
+    requestKey: uuid('request_key').notNull(),
+    createdAt: timestamptz('created_at').notNull().defaultNow(),
+  },
+  (table) => [
+    uniqueIndex('human_labels_request_key_idx').on(table.requestKey),
+    index('human_labels_channel_latest_idx').on(
+      table.channelId,
+      table.createdAt.desc(),
+      table.id.desc(),
+    ),
+    check('human_labels_status_check', sql`${table.status} in (${inList(HUMAN_REVIEW_STATUSES)})`),
+    check(
+      'human_labels_reason_code_check',
+      sql`${table.reasonCode} is null or ${table.reasonCode} in (${inList(HUMAN_REVIEW_REASON_CODES)})`,
+    ),
+    check(
+      'human_labels_reason_check',
+      sql`(${table.reasonCode} is not null or ${table.reasonText} is not null)
+        and (${table.reasonText} is null or btrim(${table.reasonText}) <> '')
+        and (${table.reasonCode} is null or ${reasonMatchesStatus})`,
     ),
   ],
 )

@@ -1,7 +1,7 @@
 // discovery DB 행 ↔ 필터 입력·판정 결과·최근 영상 변환(순수 함수). 쿼리·트랜잭션은 discovery.repository.ts에 둔다.
 import type { ChannelEvaluation, RecentVideo } from '@aitube/contracts'
 import type { ChannelInput } from '../domain/channel-filter.js'
-import type { channelCandidates, channelVideos } from '../schema/discovery.schema.js'
+import type { channelCandidates, channelVideos, humanLabels } from '../schema/discovery.schema.js'
 
 /** 저장할 판정 1건: 필터 결과 + 규칙 버전·판정 시각 */
 export interface EvaluatedChannel extends ChannelEvaluation {
@@ -11,6 +11,7 @@ export interface EvaluatedChannel extends ChannelEvaluation {
 
 export type ChannelRow = typeof channelCandidates.$inferSelect
 export type VideoRow = typeof channelVideos.$inferSelect
+export type HumanLabelRow = typeof humanLabels.$inferSelect
 
 const toDate = (value: string | null) => (value ? new Date(value) : null)
 

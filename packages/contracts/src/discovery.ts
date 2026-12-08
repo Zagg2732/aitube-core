@@ -76,6 +76,40 @@ export interface DiscoveryPreviewChannel extends ChannelEvaluation {
   /** channels.list로 채널 정보를 마지막으로 받은 시각 */
   lastFetchedAt: string
   recentVideos: RecentVideo[]
+  /** 최신 관리자 판정. 기록이 없으면 null(미검토). 자동 1차 필터 결과(decision)와 별개다 */
+  humanReview: HumanReview | null
+}
+
+/** 관리자 판정: 승인·보류·거절. 승인은 판정 기록일 뿐 카탈로그 등록이 아니다 */
+export type HumanReviewStatus = 'approved' | 'on_hold' | 'rejected'
+
+/** 사전 정의 사유(상태별): 승인 주제 적합, 보류 추가 확인 필요, 거절 주제 불일치 */
+export type HumanReviewReason = 'TOPIC_FIT' | 'NEEDS_MORE_CHECK' | 'TOPIC_MISMATCH'
+
+/** 관리자 판정 1건(이력의 한 행). 시각은 ISO 문자열 */
+export interface HumanReview {
+  status: HumanReviewStatus
+  reasonCode: HumanReviewReason | null
+  /** 관리자가 직접 작성한 사유(앞뒤 공백 제거) */
+  reasonText: string | null
+  /** 저장한 관리자(서버 인증 정보에서 얻은 값) */
+  reviewedBy: string
+  reviewedAt: string
+}
+
+/** POST /admin/discovery/channels/:channelId/review 본문. 사유 코드·직접 작성 사유 중 하나 이상 필요 */
+export interface HumanReviewRequest {
+  /** 요청마다 새 UUID. 같은 키·같은 입력의 재전송은 기존 기록을 돌려준다 */
+  requestKey: string
+  status: HumanReviewStatus
+  reasonCode?: HumanReviewReason | null
+  reasonText?: string | null
+}
+
+/** 판정 저장 응답 */
+export interface HumanReviewResult extends HumanReview {
+  channelId: string
+  requestKey: string
 }
 
 /** 저장된 발굴 후보 전체(DB). 실행 단위 통계는 담지 않는다. */

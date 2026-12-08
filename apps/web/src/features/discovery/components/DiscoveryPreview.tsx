@@ -2,15 +2,22 @@ import type { Decision } from '@aitube/contracts'
 import Link from 'next/link'
 import type { DiscoveryPreviewResult } from '../api/discovery-preview'
 import { ChannelCard } from './ChannelCard'
+import type { ReviewAction } from './ChannelReviewForm'
 import { channelsForDecision, DECISION_TABS, decisionHref, decisionTabLabel } from './decision-tabs'
 
 interface DiscoveryPreviewProps {
   result: DiscoveryPreviewResult
   decision: Decision
+  /** 관리자 판정 저장 서버 액션(app에서 주입) */
+  reviewAction?: ReviewAction
 }
 
 /** 1차 필터 프리뷰: 통과/보류/거절 링크 탭(?decision=, 건수 표시) + 해당 판정의 채널 목록 */
-export function DiscoveryPreview({ result, decision: current }: DiscoveryPreviewProps) {
+export function DiscoveryPreview({
+  result,
+  decision: current,
+  reviewAction,
+}: DiscoveryPreviewProps) {
   if (!result.ok) {
     return (
       <section className="rounded-lg border border-red-300 bg-red-50 p-5 text-red-950 dark:border-red-800 dark:bg-red-950 dark:text-red-50">
@@ -43,7 +50,7 @@ export function DiscoveryPreview({ result, decision: current }: DiscoveryPreview
       ) : (
         <ul className="flex flex-col gap-3">
           {visible.map((channel) => (
-            <ChannelCard key={channel.channelId} channel={channel} />
+            <ChannelCard key={channel.channelId} channel={channel} reviewAction={reviewAction} />
           ))}
         </ul>
       )}

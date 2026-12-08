@@ -1,11 +1,15 @@
 import type {
   Decision,
   DiscoveryPreviewResponse,
+  HumanReview,
+  HumanReviewResult,
   RawLogDetail,
   RawLogListResponse,
   RawLogSummary,
 } from '@aitube/contracts'
 import {
+  BadRequestException,
+  ConflictException,
   Inject,
   Injectable,
   Logger,
@@ -23,7 +27,16 @@ import {
   YouTubeQuotaExceededError,
 } from './client/youtube-discovery.client.js'
 import { evaluateChannel, RULE_VERSION } from './domain/channel-filter.js'
-import { DiscoveryRepository, type RunFailure } from './repository/discovery.repository.js'
+import {
+  type HumanReviewInput,
+  isSameHumanReview,
+  normalizeHumanReview,
+} from './domain/human-review.js'
+import {
+  DiscoveryRepository,
+  type HumanLabelRow,
+  type RunFailure,
+} from './repository/discovery.repository.js'
 import {
   RAW_LOG_TTL_SECONDS,
   type RawLogMetadata,
@@ -69,6 +82,14 @@ export interface ReevaluateResult {
   before: DecisionCounts
   after: DecisionCounts
 }
+
+const toHumanReview = (row: HumanLabelRow): HumanReview => ({
+  status: row.status,
+  reasonCode: row.reasonCode,
+  reasonText: row.reasonText,
+  reviewedBy: row.reviewedBy,
+  reviewedAt: row.createdAt.toISOString(),
+})
 
 const tally = (decisions: readonly Decision[]): DecisionCounts => {
   const counts = { pass: 0, review: 0, reject: 0 }
@@ -179,8 +200,43 @@ export class DiscoveryService {
                 publishedAt: iso(video.publishedAt),
                 thumbnailUrl: video.thumbnailUrl,
               })),
+        humanReview: channel.humanReview ? toHumanReview(channel.humanReview) : null,
       })),
     }
+  }
+
+  /**
+   * 관리자 판정을 이력에 추가한다. reviewedBy는 인증 가드가 확인한 서버 값만 받는다(요청 본문·헤더 아님).
+   * 잘못된 사유 조합 400, 후보 없음 404. 같은 requestKey는 채널·정규화 판정이 같으면 기존 기록을 돌려주고 다르면 409.
+   */
+  async saveChannelReview(
+    channelId: string,
+    requestKey: string,
+    input: HumanReviewInput,
+    reviewedBy: string,
+  ): Promise<HumanReviewResult> {
+    const normalized = normalizeHumanReview(input)
+    if (!normalized.ok) throw new BadRequestException(normalized.message)
+
+    const saved = await this.repository.addHumanLabel({
+      ...normalized.value,
+      channelId,
+      requestKey,
+      reviewedBy,
+    })
+    if (saved.kind === 'candidate_missing') {
+      throw new NotFoundException('발굴 후보 채널을 찾을 수 없습니다.')
+    }
+    const { row } = saved
+    if (
+      saved.kind === 'existing' &&
+      !(row.channelId === channelId && isSameHumanReview(row, normalized.value))
+    ) {
+      throw new ConflictException(
+        '이미 다른 판정에 사용한 requestKey입니다. 새 키로 다시 저장하세요.',
+      )
+    }
+    return { ...toHumanReview(row), channelId: row.channelId, requestKey: row.requestKey }
   }
 
   /**

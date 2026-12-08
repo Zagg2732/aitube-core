@@ -1,3 +1,6 @@
+import { cookies } from 'next/headers'
+import { redirect } from 'next/navigation'
+import { ADMIN_LOGIN_PATH, ADMIN_SESSION_COOKIE } from '@/features/admin-auth/api/admin-auth'
 import { fetchDiscoveryPreview } from '@/features/discovery/api/discovery-preview'
 import { DiscoveryPreview } from '@/features/discovery/components/DiscoveryPreview'
 import { parseDecision } from '@/features/discovery/components/decision-tabs'
@@ -7,7 +10,10 @@ export const dynamic = 'force-dynamic'
 
 export default async function DiscoveryPage({ searchParams }: PageProps<'/admin/discovery'>) {
   const decision = parseDecision((await searchParams).decision)
-  const result = await fetchDiscoveryPreview()
+  const token = (await cookies()).get(ADMIN_SESSION_COOKIE)?.value
+  const result = await fetchDiscoveryPreview({ token })
+  // 세션이 없거나 만료·폐기되면 API가 401: 데이터 없이 로그인으로 보낸다
+  if (!result.ok && result.unauthorized) redirect(ADMIN_LOGIN_PATH)
 
   return (
     <div className="flex max-w-3xl flex-col gap-6">

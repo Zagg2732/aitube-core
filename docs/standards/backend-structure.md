@@ -31,7 +31,7 @@ apps/api/
 │   │   ├── config/             # 환경 설정: process.env를 읽는 유일한 위치, 타입 지정 설정 provider
 │   │   ├── database/           # Postgres Pool·Drizzle 토큰, 마이그레이션 실행, DB 쓰기 오류
 │   │   ├── mongo/              # MongoClient 토큰(부팅 시 미연결), Mongo 오류 정제
-│   │   ├── http/               # 범용 필터·가드·인터셉터·미들웨어(필요 시)
+│   │   ├── http/               # 기능 지식이 없는 범용 필터·가드·인터셉터·미들웨어(필요 시)
 │   │   └── util/               # 도메인 무관 순수 유틸(필요 시)
 │   └── modules/
 │       └── <기능>/             # kebab-case. 폴더명 = Nest 모듈 = Postgres 스키마
@@ -42,15 +42,18 @@ apps/api/
 │           ├── domain/         # 순수 규칙(프레임워크·I/O 비의존)
 │           ├── repository/     # 저장소 접근(Postgres·Mongo)과 행 ↔ 도메인 매퍼(*.mapper.ts)
 │           ├── schema/         # Drizzle 테이블 정의(*.schema.ts, drizzle.config.ts가 읽음)
-│           └── client/         # 외부 API 클라이언트와 그 응답 원시 타입·파싱
+│           ├── client/         # 외부 API 클라이언트와 그 응답 원시 타입·파싱
+│           ├── guard/          # 이 기능 전용 Guard: *.guard.ts (예: admin-auth/guard/admin-auth.guard.ts)
+│           └── pipe/           # 이 기능 전용 Pipe: *.pipe.ts (예: admin-auth/pipe/admin-auth.pipe.ts)
 ├── test/{unit,http,db,fixtures,support}/
 └── drizzle/                    # 커밋된 마이그레이션 SQL·메타(생성물, 손으로 고치지 않음)
 ```
 
 - `src` 루트에는 `main.ts`, `cli.ts`, `app.module.ts`만 둔다. 루트 폴더는 `common/`과 `modules/`뿐이다.
 - 전역 기술 계층 폴더(`controllers/`, `services/`, `repositories/`, `entities/`, `utils/`, `helpers/`, `shared/` 등)는 만들지 않는다.
-- 기능 폴더 하위에는 `dto/`·`domain/`·`repository/`·`schema/`·`client/`만 쓴다. 필요할 때만 만들고 한 단계까지만 둔다(`modules/<기능>/<역할>/x.ts`). 빈 폴더는 두지 않는다.
+- 기능 폴더 하위에는 `dto/`·`domain/`·`repository/`·`schema/`·`client/`·`guard/`·`pipe/`만 쓴다(모두 단수형). 필요할 때만 만들고 한 단계까지만 둔다(`modules/<기능>/<역할>/x.ts`). 빈 폴더는 두지 않는다.
 - 기능 루트에는 `<기능>.{module,controller,service}.ts`만 둔다. 모듈 파일은 필수이고 Controller·Service는 필요할 때만 둔다. 수집처럼 큰 흐름도 별도 루트 서비스 파일이 아니라 `<기능>.service.ts` 안에 둔다.
+- **Guard·Pipe 소유**: 특정 기능의 규칙(인증·권한·그 기능 입력 변환)을 아는 Guard·Pipe는 그 기능의 `guard/<이름>.guard.ts`·`pipe/<이름>.pipe.ts`에 둔다. `common/http/`에는 기능 이름·기능 서비스를 모르는 범용 HTTP 컴포넌트만 둔다. 요청 DTO 검증은 AppModule에 등록한 전역 `APP_PIPE`(`ValidationPipe`)가 맡고, 기능 Pipe로 옮기거나 중복 등록하지 않는다.
 - 앱 내부 배럴(`index.ts`)과 범용 `CommonModule`·`SharedModule`을 두지 않는다. 공용 인프라는 역할별 모듈(`DatabaseModule`, `MongoModule`, `ApiConfigModule`)로 나눈다.
 
 ## 3. 계층별 책임
@@ -63,6 +66,8 @@ apps/api/
 | Client     | 외부 API 호출, 응답 원시 타입, 원본 저장 계약(fail-closed)         | 업무 판정, DB 직접 접근                                                                                      |
 | Domain     | 순수 함수 규칙                                                     | `@nestjs/*`·`node:*`·드라이버·`fetch`·`process.env`, `repository/`·`schema/`·`client/` import                |
 | DTO        | 요청·응답 형태(class-validator 데코레이터 클래스, 인터페이스·타입) | 순수 파서·변환 함수·유틸 export                                                                              |
+| Guard      | 핸들러 전 접근 판정(세션·권한), 실패 시 표준 예외(401·403)         | 데이터 조회, 업무 흐름, 클라이언트가 보낸 역할·신원 헤더 신뢰                                                |
+| Pipe       | 그 기능 전용 입력 변환·검증(전역 ValidationPipe로 부족할 때만)     | DB·외부 API 접근, 전역 DTO 검증 대체                                                                         |
 
 - 생성·수정·응답 형태를 한 타입으로 섞지 않는다. 생성 요청(`Create…Dto`), 수정 요청(`Update…Dto`), 응답(`…Response`, 앱 간 공유면 `@aitube/contracts`)을 따로 두고, DB 행 타입을 요청·응답 타입으로 그대로 쓰지 않는다.
 - 외부 입력(HTTP 본문·쿼리·경로, 환경 변수, 외부 API JSON, Mongo 문서)에 `any`를 쓰지 않는다. DTO 검증을 거치거나 `unknown`에서 좁혀 쓴다.
@@ -75,7 +80,11 @@ apps/api/
 
 ## 4. import 경계 (자동 강제)
 
-- **B-1 기능 캡슐화**: 다른 기능은 `<기능>.module.ts`와 `<기능>.service.ts`만 import한다. `dto/`·`domain/`·`repository/`·`schema/`·`client/`와 Controller는 내부다. `src` 루트(`app.module.ts`·`cli.ts`)도 같은 규칙을 따른다.
+- **B-1 기능 캡슐화**: 다른 기능은 `<기능>.module.ts`와 `<기능>.service.ts`만 import한다. `dto/`·`domain/`·`repository/`·`schema/`·`client/`·`guard/`·`pipe/`와 Controller는 내부다. `src` 루트(`app.module.ts`·`cli.ts`)도 같은 규칙을 따른다.
+  - **Guard·Pipe 예외(유일)**: 다른 기능에 실제로 적용할 Guard·Pipe는, 쓰는 기능의 `<기능>.controller.ts`가 소유 기능의 올바른 단수 경로(`modules/<소유>/guard/*.guard.ts`, `modules/<소유>/pipe/*.pipe.ts`)에서 그 **클래스만** 직접 import하고, Controller(클래스·메서드)에 `@UseGuards()`·`@UsePipes()` 또는 Nest 매개변수 Pipe 지원 지점(`@Param(…, XxxPipe)` 등)으로 명시한다. 예: `DiscoveryController`의 `import { AdminAuthGuard } from '../admin-auth/guard/admin-auth.guard.js'` + `@UseGuards(AdminAuthGuard)`.
+  - 같은 파일에 있더라도 공유 유틸·DI 토큰·내부 타입은 예외가 아니다(다른 기능이 가져오지 않는다). Controller 밖의 파일(Service·Repository·Domain 등)과 `src` 루트 진입점(`app.module.ts`·`cli.ts`)은 다른 기능의 Guard·Pipe도 import하지 않는다. 이 예외는 B-2 금지 쌍과 B-3 순환 금지를 풀지 않는다.
+  - Guard가 의존하는 provider는 소유 모듈이 제공한다. 관리자 세션 검증기는 `@Global` AdminAuthModule이 `ADMIN_SESSION_VERIFIER`로 제공하고, 그 모듈이 없는 컨텍스트(CLI 등)에서 Guard는 모두 거부한다.
+  - 아키텍처 테스트는 경로만 검사한다(다른 기능 Controller → 올바른 단수 경로 Guard·Pipe 파일). 가져온 이름이 Guard·Pipe 클래스이고 데코레이터로 명시됐는지는 검수(체크리스트 B7)에서 확인한다.
 - **B-2 Discovery ↔ Catalog 직접 의존 금지**: 두 기능은 서로 어떤 파일도 import하지 않는다(Outbox·상위 오케스트레이션으로 연결).
 - **B-3 순환 의존과 `forwardRef` 금지**.
 - **B-4 `domain/` 순수성**: 같은 기능의 `domain/`·`dto/`, `common/util/`, `@aitube/contracts`만 import한다.
@@ -85,8 +94,8 @@ apps/api/
 ## 5. 설정 (`src/common/config/`)
 
 - `api-config.ts`: 환경 읽기 함수와 설정 타입을 둔다. 함수는 `env` 인자(기본 `process.env`)로 순수 테스트가 가능하다.
-- `api-config.module.ts`: `ApiConfigModule.forFeature('http' | 'database' | 'mongo' | 'youtube')`로 **필요한 설정 provider만** 등록한다. 토큰은 `HTTP_CONFIG`·`DATABASE_CONFIG`·`MONGO_CONFIG`·`YOUTUBE_CONFIG`이다.
-- 소비 위치: `DatabaseModule`(database), `MongoModule`(mongo), `DiscoveryModule`(youtube), `AppModule`(http, `main.ts`가 `app.get(HTTP_CONFIG)`로 읽음).
+- `api-config.module.ts`: `ApiConfigModule.forFeature('http' | 'database' | 'mongo' | 'youtube' | 'adminAuth')`로 **필요한 설정 provider만** 등록한다. 토큰은 `HTTP_CONFIG`·`DATABASE_CONFIG`·`MONGO_CONFIG`·`YOUTUBE_CONFIG`·`ADMIN_AUTH_CONFIG`이다.
+- 소비 위치: `DatabaseModule`(database), `MongoModule`(mongo), `DiscoveryModule`(youtube), `AdminAuthModule`(adminAuth), `AppModule`(http, `main.ts`가 `app.get(HTTP_CONFIG)`로 읽음).
 - 환경 전체를 한 번에 검증하지 않는다. 각 설정은 그 설정을 쓰는 컨텍스트에서만 읽는다. `db:migrate` 컨텍스트는 HTTP·Mongo·YouTube 설정을 만들지 않고, HTTP 서버·재평가는 YouTube 키를 요구하지 않는다.
 - 값 규칙:
 
@@ -114,7 +123,8 @@ apps/api/
 
 ## 8. 명명
 
-- 파일은 `kebab-case` + 역할 접미사다. `.module`, `.controller`, `.service`, `.dto`(dto/), `.repository`, `.mapper`(repository/), `.schema`(schema/), `.client`·`.types`(client/), `.guard`, `.filter`, `.interceptor`, `.middleware`(common/http/)를 쓴다.
+- 파일은 `kebab-case` + 역할 접미사다. `.module`, `.controller`, `.service`, `.dto`(dto/), `.repository`, `.mapper`(repository/), `.schema`(schema/), `.client`·`.types`(client/), `.guard`(기능 guard/ 또는 범용 common/http/), `.pipe`(기능 pipe/ 또는 범용 common/http/), `.filter`, `.interceptor`, `.middleware`(common/http/)를 쓴다.
+- 기능 폴더 안에서 `*.guard.ts`는 `guard/`에만, `*.pipe.ts`는 `pipe/`에만 둔다. `guard/`·`pipe/`에는 각 접미사 파일만 둔다. 복수형 폴더(`guards/`·`pipes/`)와 기능 루트·다른 역할 폴더의 Guard·Pipe는 금지다.
 - ESM 상대 import에는 `.js` 확장자를 붙인다. DI 생성자 인자에는 `@Inject(토큰 또는 클래스)`를 명시한다(테스트 변환기에서도 동작하게).
 
 ## 9. 테스트

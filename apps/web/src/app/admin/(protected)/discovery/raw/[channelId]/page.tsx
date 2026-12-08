@@ -1,4 +1,7 @@
+import { cookies } from 'next/headers'
 import Link from 'next/link'
+import { redirect } from 'next/navigation'
+import { ADMIN_LOGIN_PATH, ADMIN_SESSION_COOKIE } from '@/features/admin-auth/api/admin-auth'
 import { fetchRawLogDetail, fetchRawLogList } from '@/features/discovery/api/raw-log'
 import { RawLogView } from '@/features/discovery/components/RawLogView'
 
@@ -8,11 +11,16 @@ export default async function RawLogPage({
   params,
   searchParams,
 }: PageProps<'/admin/discovery/raw/[channelId]'>) {
-  const [{ channelId }, { id }] = await Promise.all([params, searchParams])
+  const [{ channelId }, { id }, cookieStore] = await Promise.all([params, searchParams, cookies()])
+  const token = cookieStore.get(ADMIN_SESSION_COOKIE)?.value
   const [list, detail] = await Promise.all([
-    fetchRawLogList(channelId),
-    id === undefined ? null : fetchRawLogDetail(id),
+    fetchRawLogList(channelId, { token }),
+    id === undefined ? null : fetchRawLogDetail(id, { token }),
   ])
+  // 세션이 없거나 만료·폐기되면 API가 401: 데이터 없이 로그인으로 보낸다
+  if ((!list.ok && list.unauthorized) || (detail && !detail.ok && detail.unauthorized)) {
+    redirect(ADMIN_LOGIN_PATH)
+  }
 
   return (
     <div className="flex max-w-3xl flex-col gap-6">

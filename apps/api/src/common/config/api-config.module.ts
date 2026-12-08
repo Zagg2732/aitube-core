@@ -1,8 +1,10 @@
 import { type DynamicModule, type FactoryProvider, Module } from '@nestjs/common'
 import {
+  type AdminAuthConfig,
   type DatabaseConfig,
   type HttpConfig,
   type MongoConfig,
+  readAdminAuthConfig,
   readDatabaseConfig,
   readHttpConfig,
   readMongoConfig,
@@ -15,12 +17,17 @@ export const HTTP_CONFIG = Symbol('HTTP_CONFIG')
 export const DATABASE_CONFIG = Symbol('DATABASE_CONFIG')
 export const MONGO_CONFIG = Symbol('MONGO_CONFIG')
 export const YOUTUBE_CONFIG = Symbol('YOUTUBE_CONFIG')
+export const ADMIN_AUTH_CONFIG = Symbol('ADMIN_AUTH_CONFIG')
 
 const PROVIDERS = {
   http: { provide: HTTP_CONFIG, useFactory: (): HttpConfig => readHttpConfig() },
   database: { provide: DATABASE_CONFIG, useFactory: (): DatabaseConfig => readDatabaseConfig() },
   mongo: { provide: MONGO_CONFIG, useFactory: (): MongoConfig => readMongoConfig() },
   youtube: { provide: YOUTUBE_CONFIG, useFactory: (): YouTubeConfig => readYouTubeConfig() },
+  adminAuth: {
+    provide: ADMIN_AUTH_CONFIG,
+    useFactory: (): AdminAuthConfig => readAdminAuthConfig(),
+  },
 } satisfies Record<string, FactoryProvider>
 
 export type ApiConfigFeature = keyof typeof PROVIDERS

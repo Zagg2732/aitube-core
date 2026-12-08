@@ -31,6 +31,23 @@ export interface YouTubeConfig {
   readonly apiKey: string | null
 }
 
+/** 관리자 세션 기본 수명(8시간)과 허용 범위(1분~7일) */
+export const DEFAULT_ADMIN_SESSION_TTL_SECONDS = 8 * 60 * 60
+const ADMIN_SESSION_TTL_RANGE = [60, 7 * 24 * 60 * 60] as const
+/** 관리자 비밀번호 최소 길이 */
+export const ADMIN_PASSWORD_MIN_LENGTH = 12
+
+export interface AdminCredentials {
+  readonly username: string
+  readonly password: string
+}
+
+export interface AdminAuthConfig {
+  /** 둘 다 설정되지 않으면 null: 로그인할 수 없고 관리자 경로는 모두 401(fail closed) */
+  readonly credentials: AdminCredentials | null
+  readonly sessionTtlSeconds: number
+}
+
 /** 설정 값 오류. 메시지에 환경 변수 원문을 싣지 않는다 */
 export class ApiConfigError extends Error {}
 
@@ -56,4 +73,32 @@ export function readMongoConfig(env: Env = process.env): MongoConfig {
 /** YOUTUBE_API_KEY */
 export function readYouTubeConfig(env: Env = process.env): YouTubeConfig {
   return { apiKey: env.YOUTUBE_API_KEY?.trim() || null }
+}
+
+/**
+ * ADMIN_USERNAME·ADMIN_PASSWORD(단일 관리자)와 ADMIN_SESSION_TTL_SECONDS.
+ * 둘 다 비어 있으면 로그인을 끈다(credentials null). 하나만 있거나 비밀번호가 짧거나 수명이 범위 밖이면 설정 오류다.
+ * 비밀번호는 앞뒤 공백도 값으로 보고 자르지 않는다. 오류 메시지에 값을 싣지 않는다.
+ */
+export function readAdminAuthConfig(env: Env = process.env): AdminAuthConfig {
+  const username = env.ADMIN_USERNAME?.trim() || null
+  const password = env.ADMIN_PASSWORD || null
+  if ((username === null) !== (password === null)) {
+    throw new ApiConfigError('ADMIN_USERNAME과 ADMIN_PASSWORD는 함께 설정해야 합니다.')
+  }
+  if (password !== null && [...password].length < ADMIN_PASSWORD_MIN_LENGTH) {
+    throw new ApiConfigError(`ADMIN_PASSWORD는 ${ADMIN_PASSWORD_MIN_LENGTH}자 이상이어야 합니다.`)
+  }
+
+  const rawTtl = env.ADMIN_SESSION_TTL_SECONDS || String(DEFAULT_ADMIN_SESSION_TTL_SECONDS)
+  const ttl = /^\d+$/.test(rawTtl) ? Number(rawTtl) : Number.NaN
+  const [min, max] = ADMIN_SESSION_TTL_RANGE
+  if (!Number.isInteger(ttl) || ttl < min || ttl > max) {
+    throw new ApiConfigError(`ADMIN_SESSION_TTL_SECONDS는 ${min}~${max} 사이의 정수여야 합니다.`)
+  }
+
+  return {
+    credentials: username !== null && password !== null ? { username, password } : null,
+    sessionTtlSeconds: ttl,
+  }
 }

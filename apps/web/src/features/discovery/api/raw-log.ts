@@ -1,27 +1,43 @@
 import type { RawLogDetail, RawLogListResponse } from '@aitube/contracts'
 
-export type RawLogResult<T> = { ok: true; data: T } | { ok: false; message: string }
+export type RawLogResult<T> =
+  | { ok: true; data: T }
+  /** unauthorized: 세션이 없거나 API가 401(호출 측이 로그인으로 보낸다) */
+  | { ok: false; message: string; unauthorized?: true }
 
 interface RawLogOptions {
+  /** 관리자 세션 토큰(app이 쿠키에서 읽어 넘긴다). 없으면 요청하지 않는다 */
+  token?: string
   baseUrl?: string
   fetchImpl?: typeof fetch
 }
 
 const listPath = '/admin/discovery/raw'
 const invalidDetail = '원본 응답 식별자는 24자리 16진수여야 합니다.'
+const unauthorized = {
+  ok: false,
+  message: '관리자 로그인이 필요합니다.',
+  unauthorized: true,
+} as const
 
 async function fetchRawLog<T>(
   path: string,
   badRequest: string,
   options: RawLogOptions,
 ): Promise<RawLogResult<T>> {
+  if (!options.token) return unauthorized
   const baseUrl = options.baseUrl ?? (process.env.API_BASE_URL?.trim() || 'http://127.0.0.1:3001')
   const fetchImpl = options.fetchImpl ?? fetch
 
   try {
-    const response = await fetchImpl(new URL(path, baseUrl), { cache: 'no-store' })
+    const response = await fetchImpl(new URL(path, baseUrl), {
+      headers: { authorization: `Bearer ${options.token}` },
+      cache: 'no-store',
+    })
     if (response.ok) return { ok: true, data: (await response.json()) as T }
     switch (response.status) {
+      case 401:
+        return unauthorized
       case 400:
         return { ok: false, message: badRequest }
       case 404:

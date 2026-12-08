@@ -1,4 +1,5 @@
 // 실제 AppModule 배선에서 리포지토리만 가짜로 바꿔(overrideProvider) GET /admin/discovery/preview의 응답 모양을 확인한다.
+// 관리자 API라 합성 관리자 자격증명으로 실제 로그인해 받은 세션 토큰을 보낸다(인증 자체는 admin-auth.http.test.ts).
 // 실제 PG는 test/db.
 import type { DiscoveryPreviewResponse } from '@aitube/contracts'
 import { type INestApplication, Logger } from '@nestjs/common'
@@ -78,8 +79,15 @@ const mongoUri = 'mongodb://synthetic-user:synthetic-password@127.0.0.1:1'
 let app: INestApplication
 let previewUrl: URL
 let rawUrl: URL
+let sessionToken: string
+
+/** 로그인으로 받은 관리자 세션을 붙여 요청한다 */
+const adminFetch = (url: string | URL) =>
+  fetch(url, { headers: { authorization: `Bearer ${sessionToken}` } })
 
 beforeAll(async () => {
+  vi.stubEnv('ADMIN_USERNAME', 'synthetic-admin')
+  vi.stubEnv('ADMIN_PASSWORD', 'synthetic-password-0001')
   const moduleRef = await Test.createTestingModule({ imports: [AppModule] })
     .overrideProvider(DiscoveryRepository)
     .useValue(fakeRepository)
@@ -92,6 +100,13 @@ beforeAll(async () => {
   await app.listen(0, '127.0.0.1')
   previewUrl = new URL('/admin/discovery/preview', await app.getUrl())
   rawUrl = new URL('/admin/discovery/raw', previewUrl)
+  vi.unstubAllEnvs()
+  const login = await fetch(new URL('/admin/auth/login', previewUrl), {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ username: 'synthetic-admin', password: 'synthetic-password-0001' }),
+  })
+  sessionToken = ((await login.json()) as { token: string }).token
 })
 
 beforeEach(() => {
@@ -125,7 +140,7 @@ describe('원본 응답 조회', () => {
     for (const id of [entityId, videoId]) {
       const url = new URL(rawUrl)
       url.searchParams.set('entityId', id)
-      const response = await fetch(url)
+      const response = await adminFetch(url)
       expect(response.status).toBe(200)
       expect(await response.json()).toEqual({ entityId: id, items: [expected] })
       expect(collection.find).toHaveBeenLastCalledWith(
@@ -146,16 +161,16 @@ describe('원본 응답 조회', () => {
       `?entityId=${entityId}&extra=1`,
       `?entityId=${entityId}%0A`,
     ]) {
-      expect((await fetch(`${rawUrl}${query}`)).status).toBe(400)
+      expect((await adminFetch(`${rawUrl}${query}`)).status).toBe(400)
     }
     expect(mongoClient.connect).not.toHaveBeenCalled()
     expect(collection.find).not.toHaveBeenCalled()
   })
 
   it('상세 식별자 형식을 검증하고 존재하는 원본의 본문과 매개변수를 반환한다', async () => {
-    expect((await fetch(`${rawUrl}/abcdefghijklmnopqrstuvwx`)).status).toBe(400)
+    expect((await adminFetch(`${rawUrl}/abcdefghijklmnopqrstuvwx`)).status).toBe(400)
     expect(mongoClient.connect).not.toHaveBeenCalled()
-    const response = await fetch(`${rawUrl}/${objectId.toHexString().toUpperCase()}`)
+    const response = await adminFetch(`${rawUrl}/${objectId.toHexString().toUpperCase()}`)
     expect(response.status).toBe(200)
     expect(await response.json()).toMatchObject({
       id: objectId.toHexString(),
@@ -164,7 +179,7 @@ describe('원본 응답 조회', () => {
     })
     expect(collection.findOne).toHaveBeenCalledWith({ _id: objectId })
     collection.findOne.mockResolvedValueOnce(null)
-    expect((await fetch(`${rawUrl}/${objectId}`)).status).toBe(404)
+    expect((await adminFetch(`${rawUrl}/${objectId}`)).status).toBe(404)
   })
 
   it.each([
@@ -179,7 +194,7 @@ describe('원본 응답 조회', () => {
       })
       const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined)
       try {
-        const response = await fetch(url())
+        const response = await adminFetch(url())
         expect(response.status).toBe(503)
         expect(await response.json()).toEqual({
           statusCode: 503,
@@ -193,7 +208,7 @@ describe('원본 응답 조회', () => {
         if (phase === '연결') expect(collection.find).not.toHaveBeenCalled()
         else expect(operation).toHaveBeenCalledTimes(1)
         expect((await fetch(new URL('/health', rawUrl))).status).toBe(200)
-        expect((await fetch(previewUrl)).status).toBe(200)
+        expect((await adminFetch(previewUrl)).status).toBe(200)
         expect(mongoClient.connect).toHaveBeenCalledTimes(1)
       } finally {
         warn.mockRestore()
@@ -208,7 +223,7 @@ afterAll(async () => {
 
 describe('GET /admin/discovery/preview', () => {
   it('저장된 채널을 계약 모양(ISO 시각·채널별 판정 시각·최근 수집 시각)으로 200 반환한다', async () => {
-    const response = await fetch(previewUrl)
+    const response = await adminFetch(previewUrl)
     expect(response.status).toBe(200)
 
     const body = (await response.json()) as DiscoveryPreviewResponse
@@ -247,7 +262,7 @@ describe('GET /admin/discovery/preview', () => {
   })
 
   it('REJECT 채널은 저장된 영상이 있어도 recentVideos가 빈 배열이다', async () => {
-    const body = (await (await fetch(previewUrl)).json()) as DiscoveryPreviewResponse
+    const body = (await (await adminFetch(previewUrl)).json()) as DiscoveryPreviewResponse
 
     expect(body.channels.map((channel) => [channel.channelId, channel.recentVideos])).toEqual([
       ['UCpass', expect.any(Array)],
@@ -261,7 +276,7 @@ describe('GET /admin/discovery/preview', () => {
       channels: [],
     })
 
-    expect(await (await fetch(previewUrl)).json()).toEqual({
+    expect(await (await adminFetch(previewUrl)).json()).toEqual({
       summary: { total: 0, pass: 0, review: 0, reject: 0 },
       channels: [],
     })
@@ -272,7 +287,7 @@ describe('GET /admin/discovery/preview', () => {
       throw new Error('connect ECONNREFUSED 127.0.0.1:5432 password=secret')
     }
 
-    const response = await fetch(previewUrl)
+    const response = await adminFetch(previewUrl)
     const text = await response.text()
 
     expect(response.status).toBe(500)

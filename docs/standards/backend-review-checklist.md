@@ -20,14 +20,15 @@
 
 ## B. 구조 (필수)
 
-| #   | 반려 항목                                                                                                     | 증거                                                     |
-| --- | ------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------- |
-| B1  | 전역 기술 계층 폴더(`src/controllers`·`services`·`repositories`·`utils`·`shared` 등)나 허용 밖 기능 하위 폴더 | 명령 B1(`common`·`modules`만), 아키텍처 테스트 구조 규칙 |
-| B2  | 앱 내부 `index.ts` 배럴, 범용 `CommonModule`·`SharedModule`                                                   | 명령 B2, 아키텍처 테스트                                 |
-| B3  | 기능 간 내부 import(B-1), Discovery↔Catalog(B-2), 순환·`forwardRef`(B-3)                                      | 아키텍처 테스트 B-1~B-3, 명령 B3                         |
-| B4  | `domain/` 순수성(B-4), `common/`의 기능 의존·기능명 하드코딩(B-5)                                             | 아키텍처 테스트 B-4·B-5                                  |
-| B5  | `src` 루트 파일이 `main.ts`·`cli.ts`·`app.module.ts` 외에 있음. AppModule에 라우트·업무 provider가 있음       | 명령 B5                                                  |
-| B6  | `dto/`에 `*.dto.ts` 외 파일, DTO 파일의 함수·값 export(파서·유틸)                                             | 아키텍처 테스트, 명령 B6                                 |
+| #   | 반려 항목                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | 증거                                                                                         |
+| --- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| B1  | 전역 기술 계층 폴더(`src/controllers`·`services`·`repositories`·`utils`·`shared` 등)나 허용 밖 기능 하위 폴더                                                                                                                                                                                                                                                                                                                                                                      | 명령 B1(`common`·`modules`만), 아키텍처 테스트 구조 규칙                                     |
+| B2  | 앱 내부 `index.ts` 배럴, 범용 `CommonModule`·`SharedModule`                                                                                                                                                                                                                                                                                                                                                                                                                        | 명령 B2, 아키텍처 테스트                                                                     |
+| B3  | 기능 간 내부 import(B-1), Discovery↔Catalog(B-2), 순환·`forwardRef`(B-3)                                                                                                                                                                                                                                                                                                                                                                                                           | 아키텍처 테스트 B-1~B-3, 명령 B3                                                             |
+| B4  | `domain/` 순수성(B-4), `common/`의 기능 의존·기능명 하드코딩(B-5)                                                                                                                                                                                                                                                                                                                                                                                                                  | 아키텍처 테스트 B-4·B-5                                                                      |
+| B5  | `src` 루트 파일이 `main.ts`·`cli.ts`·`app.module.ts` 외에 있음. AppModule에 라우트·업무 provider가 있음                                                                                                                                                                                                                                                                                                                                                                            | 명령 B5                                                                                      |
+| B6  | `dto/`에 `*.dto.ts` 외 파일, DTO 파일의 함수·값 export(파서·유틸)                                                                                                                                                                                                                                                                                                                                                                                                                  | 아키텍처 테스트, 명령 B6                                                                     |
+| B7  | 기능 전용 Guard·Pipe가 소유 기능의 `guard/*.guard.ts`·`pipe/*.pipe.ts` 밖(기능 루트·다른 역할 폴더·복수형 폴더, 기능 지식을 가진 채 `common/http`)에 있음. 다른 기능에서의 import가 예외 범위를 넘음: Controller가 아닌 파일·`src` 루트 진입점의 import, 잘못된 경로, Guard·Pipe 클래스가 아닌 이름(공유 유틸·DI 토큰·내부 타입) import, 가져온 클래스를 `@UseGuards()`·`@UsePipes()`·매개변수 Pipe로 명시하지 않음. 전역 `ValidationPipe`를 AppModule 밖으로 옮기거나 중복 등록함 | 명령 B7(앞 세 줄은 출력 없음이 Pass, 마지막 줄은 검토용 출력), 아키텍처 테스트 구조 규칙·B-1 |
 
 ## C. 계층 책임 (필수)
 
@@ -77,6 +78,15 @@ grep -rn "forwardRef" apps/api/src
 # B5 src 루트 파일, AppModule 라우트
 ls apps/api/src/*.ts
 grep -nE "controllers:|@(Get|Post|Put|Patch|Delete)\(" apps/api/src/app.module.ts
+# B7 Guard·Pipe 위치(기능 guard/·pipe/·범용 common/http/ 밖이면 출력. common/http의 기능 지식은 B-5가 잡는다)
+find apps/api/src -name '*.guard.ts' -o -name '*.pipe.ts' | grep -vE '^apps/api/src/(modules/[a-z0-9-]+/guard/[a-z0-9.-]+\.guard|modules/[a-z0-9-]+/pipe/[a-z0-9.-]+\.pipe|common/http/[a-z0-9.-]+\.(guard|pipe))\.ts$'
+# B7 다른 기능 guard/·pipe/ import가 Controller 밖에 있거나(출력 = Fail), Controller에서도 올바른 접미사 파일이 아님(출력 = Fail)
+grep -rnE "from '(\.\./)+[a-z0-9-]+/(guard|pipe)/" apps/api/src | grep -vE '^apps/api/src/modules/[a-z0-9-]+/[a-z0-9-]+\.controller\.ts:'
+grep -nE "from '\.\./[a-z0-9-]+/(guard|pipe)/" apps/api/src/modules/*/*.controller.ts | grep -vE "/guard/[a-z0-9.-]+\.guard\.js'|/pipe/[a-z0-9.-]+\.pipe\.js'"
+# B7 전역 ValidationPipe 위치(출력 = Fail)
+grep -rln "ValidationPipe" apps/api/src | grep -v '^apps/api/src/app.module.ts$'
+# B7 검토용(출력 있음): 다른 기능 Guard·Pipe import 줄. 가져온 이름이 Guard·Pipe 클래스뿐이고 @UseGuards·@UsePipes·매개변수 Pipe로 쓰이는지 확인
+grep -nE "from '\.\./[a-z0-9-]+/(guard|pipe)/" apps/api/src/modules/*/*.controller.ts
 # B6 DTO 파일의 함수·값 export
 grep -rnE "export (default )?(async )?function|export (const|let|var)" apps/api/src/modules | grep "/dto/"
 # C1 Controller의 저장소·드라이버·스키마·클라이언트 import

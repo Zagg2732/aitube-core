@@ -11,7 +11,14 @@ const SRC_DIR = path.resolve(import.meta.dirname, '../../src')
 const ROOT_FILES = ['app.module.ts', 'cli.ts', 'main.ts']
 const ROOT_DIRS = ['common', 'modules']
 // 07d: infra/는 역할별(repository·schema·client)로 해체, 단수형 이름
-const MODULE_SUBDIRS = ['dto', 'domain', 'repository', 'schema', 'client']
+// 08: 기능 전용 Guard·Pipe는 그 기능의 guard/·pipe/에 둔다(범용만 common/http)
+const MODULE_SUBDIRS = ['dto', 'domain', 'repository', 'schema', 'client', 'guard', 'pipe']
+/** 역할 접미사가 고정된 하위 폴더: 이 폴더에는 이 접미사 파일만, 이 접미사 파일은 modules 안에서 이 폴더에만 */
+const SUFFIX_SUBDIRS: Readonly<Record<string, string>> = {
+  dto: '.dto.ts',
+  guard: '.guard.ts',
+  pipe: '.pipe.ts',
+}
 /** domain/이 import하면 안 되는 I/O 역할 폴더(B-4) */
 const IO_SUBDIRS = ['repository', 'schema', 'client']
 const COMMON_SUBDIRS = ['config', 'database', 'http', 'mongo', 'util']
@@ -146,6 +153,13 @@ function moduleOf(filePath: string | null): string | null {
 
 // ── 규칙(순수 함수): 위반 목록을 반환한다 ──────────────────
 
+/** B-1 예외 대상: modules/<t>/guard/<kebab>.guard.ts 또는 modules/<t>/pipe/<kebab>.pipe.ts(단수 폴더·접미사 일치, 한 단계) */
+function isCrossFeatureGuardOrPipe(target: string, targetModule: string): boolean {
+  return new RegExp(
+    `^modules/${targetModule}/(?:guard/[a-z0-9-]+(?:\\.[a-z0-9-]+)*\\.guard|pipe/[a-z0-9-]+(?:\\.[a-z0-9-]+)*\\.pipe)\\.ts$`,
+  ).test(target)
+}
+
 /** 기능 루트에 둘 수 있는 파일: <d>.{module,controller,service}.ts만 */
 function isModuleRootFile(domain: string, fileName: string): boolean {
   return MODULE_ROOT_ROLES.some((role) => fileName === `${domain}.${role}.ts`)
@@ -196,8 +210,15 @@ function checkLayout(files: readonly SourceFile[]): string[] {
     if (parts.length === 4 && !MODULE_SUBDIRS.includes(parts[2])) {
       violations.push(`${filePath}: 허용 하위 폴더(${MODULE_SUBDIRS.join('·')}) 밖`)
     }
-    if (parts.length === 4 && parts[2] === 'dto' && !fileName.endsWith('.dto.ts')) {
-      violations.push(`${filePath}: dto/ 파일은 *.dto.ts만 허용`)
+    const suffix = parts.length === 4 ? SUFFIX_SUBDIRS[parts[2]] : undefined
+    if (suffix !== undefined && !fileName.endsWith(suffix)) {
+      violations.push(`${filePath}: ${parts[2]}/ 파일은 *${suffix}만 허용`)
+    }
+    for (const [subdir, roleSuffix] of Object.entries(SUFFIX_SUBDIRS)) {
+      if (subdir === 'dto' || !fileName.endsWith(roleSuffix)) continue
+      if (parts.length !== 4 || parts[2] !== subdir) {
+        violations.push(`${filePath}: *${roleSuffix}는 modules/<기능>/${subdir}/에만 둠`)
+      }
     }
   }
 
@@ -260,18 +281,25 @@ function checkRelativeImportExtension(files: readonly SourceFile[]): string[] {
 
 /**
  * B-1: 타 모듈은 공개 표면 <d>.module.ts·<d>.service.ts만 import한다.
- * dto·domain·repository·schema·client 하위와 controller는 내부다(src 루트 app.*·cli.ts 포함).
+ * dto·domain·repository·schema·client·guard·pipe 하위와 controller는 내부다(src 루트 app.*·cli.ts 포함).
+ * 유일한 예외(경로만 검사): 다른 기능의 Controller 파일이 올바른 단수 경로의 Guard·Pipe 파일
+ * (modules/<t>/guard/*.guard.ts, modules/<t>/pipe/*.pipe.ts)을 import하는 것. 그 파일에서 클래스만 가져와
+ * @UseGuards·@UsePipes로 붙인다는 역할 제한은 구조 표준·검수 체크리스트(B7)가 맡는다.
  */
 function checkModuleEncapsulation(files: readonly SourceFile[]): string[] {
   const violations: string[] = []
   for (const edge of collectEdges(files)) {
     const targetModule = moduleOf(edge.target)
-    if (!targetModule || moduleOf(edge.from) === targetModule) continue
+    const fromModule = moduleOf(edge.from)
+    if (!targetModule || fromModule === targetModule) continue
     const publicSurface = [
       `modules/${targetModule}/${targetModule}.module.ts`,
       `modules/${targetModule}/${targetModule}.service.ts`,
     ]
-    if (!publicSurface.includes(edge.target as string)) {
+    if (publicSurface.includes(edge.target as string)) continue
+    const fromController =
+      fromModule !== null && edge.from === `modules/${fromModule}/${fromModule}.controller.ts`
+    if (!(fromController && isCrossFeatureGuardOrPipe(edge.target as string, targetModule))) {
       violations.push(`${edge.from} → ${edge.target}: 타 모듈 내부 직접 import`)
     }
   }
@@ -432,6 +460,13 @@ const tree = loadSourceTree(SRC_DIR)
 // ── 실제 apps/api/src 검사 ───────────────────────────────
 
 describe('apps/api 구조 규칙 — 실제 src 검사', () => {
+  // 일반 Guard·Pipe 위치의 허용·거절은 아래 합성 사례(checkLayout)가 판단한다. 실제 트리는 이번 이동만 고정한다.
+  it('관리자 가드는 admin-auth 소유 단수 경로(guard/admin-auth.guard.ts)에 있고 이전 common/http 위치에는 없다', () => {
+    const paths = tree.files.map((file) => file.path)
+    expect(paths).toContain('modules/admin-auth/guard/admin-auth.guard.ts')
+    expect(paths).not.toContain('common/http/admin-auth.guard.ts')
+  })
+
   it('src 루트에는 main.ts·cli.ts·조립 전용 app.module.ts만 있다', () => {
     const rootFiles = tree.files.filter((file) => !file.path.includes('/')).map((file) => file.path)
     expect(rootFiles.sort()).toEqual(ROOT_FILES)
@@ -448,7 +483,7 @@ describe('apps/api 구조 규칙 — 실제 src 검사', () => {
     ])
   })
 
-  it('모든 기능이 모듈 파일을 갖고 허용 루트 파일·하위 폴더(dto·domain·repository·schema·client)·깊이·dto 접미사·배럴 금지를 지킨다', () => {
+  it('모든 기능이 모듈 파일을 갖고 허용 루트 파일·하위 폴더(dto·domain·repository·schema·client·guard·pipe)·깊이·dto 접미사·배럴 금지를 지킨다', () => {
     expect(checkLayout(tree.files)).toEqual([])
   })
 
@@ -544,6 +579,10 @@ describe('apps/api 구조 규칙 — 합성 위반 사례 자체 검증', () => 
       file('modules/discovery/schema/discovery.schema.ts'),
       file('modules/discovery/client/youtube-discovery.client.ts'),
       file('common/http/no-store-headers.middleware.ts'),
+      file('common/http/request-id.guard.ts'),
+      ...standardModule('admin-auth'),
+      file('modules/admin-auth/guard/admin-auth.guard.ts'),
+      file('modules/admin-auth/pipe/admin-auth.pipe.ts'),
     ]
     expect(checkLayout(files)).toEqual([])
   })
@@ -571,11 +610,11 @@ describe('apps/api 구조 규칙 — 합성 위반 사례 자체 검증', () => 
     ]
     expect(checkLayout(files)).toEqual([
       'app.controller.ts: src 루트 허용 파일 아님',
-      'modules/review/application/use-case.ts: 허용 하위 폴더(dto·domain·repository·schema·client) 밖',
+      'modules/review/application/use-case.ts: 허용 하위 폴더(dto·domain·repository·schema·client·guard·pipe) 밖',
       'modules/review/domain/rules/deep.ts: 깊이 3단계 초과',
       'modules/review/domain/labelRules.ts: kebab-case 파일명이 아님',
-      'modules/review/infra/review.repository.ts: 허용 하위 폴더(dto·domain·repository·schema·client) 밖',
-      'modules/review/repositories/review.repository.ts: 허용 하위 폴더(dto·domain·repository·schema·client) 밖',
+      'modules/review/infra/review.repository.ts: 허용 하위 폴더(dto·domain·repository·schema·client·guard·pipe) 밖',
+      'modules/review/repositories/review.repository.ts: 허용 하위 폴더(dto·domain·repository·schema·client·guard·pipe) 밖',
       'modules/review/review-ingest.service.ts: 기능 루트 파일은 review.{module,controller,service}.ts만 허용',
       'modules/review/review.helper.ts: 기능 루트 파일은 review.{module,controller,service}.ts만 허용',
       'modules/review/dto/review.request.ts: dto/ 파일은 *.dto.ts만 허용',
@@ -585,6 +624,131 @@ describe('apps/api 구조 규칙 — 합성 위반 사례 자체 검증', () => 
       'common/misc.ts: common/<config|database|http|mongo|util>/x.ts 형식 아님',
       'modules/catalog/catalog.module.ts: 모듈 파일 누락',
     ])
+  })
+
+  it('기능 전용 Guard·Pipe의 잘못된 경로(기능 루트·다른 역할 폴더·복수형 폴더·하위 깊이)와 접미사 누락을 잡아낸다', () => {
+    const files = [
+      ...rootFiles,
+      ...standardModule('admin-auth'),
+      file('modules/admin-auth/admin-auth.guard.ts'),
+      file('modules/admin-auth/service/admin-auth.guard.ts'),
+      file('modules/admin-auth/repository/session.pipe.ts'),
+      file('modules/admin-auth/guards/admin-auth.guard.ts'),
+      file('modules/admin-auth/pipes/admin-auth.pipe.ts'),
+      file('modules/admin-auth/guard/admin-auth.ts'),
+      file('modules/admin-auth/guard/session.pipe.ts'),
+      file('modules/admin-auth/pipe/admin-auth.guard.ts'),
+      file('modules/admin-auth/guard/nested/admin-auth.guard.ts'),
+    ]
+    expect(checkLayout(files)).toEqual([
+      'modules/admin-auth/admin-auth.guard.ts: 기능 루트 파일은 admin-auth.{module,controller,service}.ts만 허용',
+      'modules/admin-auth/admin-auth.guard.ts: *.guard.ts는 modules/<기능>/guard/에만 둠',
+      'modules/admin-auth/service/admin-auth.guard.ts: 허용 하위 폴더(dto·domain·repository·schema·client·guard·pipe) 밖',
+      'modules/admin-auth/service/admin-auth.guard.ts: *.guard.ts는 modules/<기능>/guard/에만 둠',
+      'modules/admin-auth/repository/session.pipe.ts: *.pipe.ts는 modules/<기능>/pipe/에만 둠',
+      'modules/admin-auth/guards/admin-auth.guard.ts: 허용 하위 폴더(dto·domain·repository·schema·client·guard·pipe) 밖',
+      'modules/admin-auth/guards/admin-auth.guard.ts: *.guard.ts는 modules/<기능>/guard/에만 둠',
+      'modules/admin-auth/pipes/admin-auth.pipe.ts: 허용 하위 폴더(dto·domain·repository·schema·client·guard·pipe) 밖',
+      'modules/admin-auth/pipes/admin-auth.pipe.ts: *.pipe.ts는 modules/<기능>/pipe/에만 둠',
+      'modules/admin-auth/guard/admin-auth.ts: guard/ 파일은 *.guard.ts만 허용',
+      'modules/admin-auth/guard/session.pipe.ts: guard/ 파일은 *.guard.ts만 허용',
+      'modules/admin-auth/guard/session.pipe.ts: *.pipe.ts는 modules/<기능>/pipe/에만 둠',
+      'modules/admin-auth/pipe/admin-auth.guard.ts: pipe/ 파일은 *.pipe.ts만 허용',
+      'modules/admin-auth/pipe/admin-auth.guard.ts: *.guard.ts는 modules/<기능>/guard/에만 둠',
+      'modules/admin-auth/guard/nested/admin-auth.guard.ts: 깊이 3단계 초과',
+      'modules/admin-auth/guard/nested/admin-auth.guard.ts: *.guard.ts는 modules/<기능>/guard/에만 둠',
+    ])
+  })
+
+  it('B-1 예외는 다른 기능 Controller가 올바른 단수 경로의 Guard·Pipe 파일을 import할 때뿐이고, 그 밖의 내부 경로·잘못된 Guard·Pipe·다른 파일·루트 진입점은 잡아낸다', () => {
+    const files = [
+      file(
+        'modules/discovery/discovery.controller.ts',
+        [
+          // 허용: 올바른 단수 경로의 Guard·Pipe, 공개 표면
+          "import { AdminAuthGuard } from '../admin-auth/guard/admin-auth.guard.js'",
+          "import { AdminAuthPipe } from '../admin-auth/pipe/admin-auth.pipe.js'",
+          "import { AdminAuthModule } from '../admin-auth/admin-auth.module.js'",
+          // 거절: 다른 내부 경로, 복수형 폴더, 접미사 불일치·누락, 하위 깊이
+          "import type { AdminLoginDto } from '../admin-auth/dto/admin-login.dto.js'",
+          "import { AdminAuthController } from '../admin-auth/admin-auth.controller.js'",
+          "import { AdminAuthGuard as G2 } from '../admin-auth/guards/admin-auth.guard.js'",
+          "import { SessionPipe } from '../admin-auth/guard/session.pipe.js'",
+          "import { helper } from '../admin-auth/guard/helper.js'",
+          "import { Deep } from '../admin-auth/guard/nested/deep.guard.js'",
+        ].join('\n'),
+      ),
+      // 거절: Controller가 아닌 기능 파일
+      file(
+        'modules/discovery/discovery.service.ts',
+        "import { ADMIN_SESSION_VERIFIER } from '../admin-auth/guard/admin-auth.guard.js'",
+      ),
+      file(
+        'modules/discovery/repository/discovery.repository.ts',
+        "import { AdminAuthGuard } from '../../admin-auth/guard/admin-auth.guard.js'",
+      ),
+      // 거절: src 루트 진입점(기존 정책 유지)
+      file(
+        'app.module.ts',
+        "import { AdminAuthGuard } from './modules/admin-auth/guard/admin-auth.guard.js'",
+      ),
+      file(
+        'cli.ts',
+        "import { AdminAuthPipe } from './modules/admin-auth/pipe/admin-auth.pipe.js'",
+      ),
+      // 허용: 같은 기능 내부
+      file(
+        'modules/admin-auth/admin-auth.module.ts',
+        "import { ADMIN_SESSION_VERIFIER } from './guard/admin-auth.guard.js'",
+      ),
+    ]
+    const internal = (from: string, target: string) =>
+      `${from} → ${target}: 타 모듈 내부 직접 import`
+    const controller = 'modules/discovery/discovery.controller.ts'
+    expect(checkModuleEncapsulation(files)).toEqual([
+      internal(controller, 'modules/admin-auth/dto/admin-login.dto.ts'),
+      internal(controller, 'modules/admin-auth/admin-auth.controller.ts'),
+      internal(controller, 'modules/admin-auth/guards/admin-auth.guard.ts'),
+      internal(controller, 'modules/admin-auth/guard/session.pipe.ts'),
+      internal(controller, 'modules/admin-auth/guard/helper.ts'),
+      internal(controller, 'modules/admin-auth/guard/nested/deep.guard.ts'),
+      internal(
+        'modules/discovery/discovery.service.ts',
+        'modules/admin-auth/guard/admin-auth.guard.ts',
+      ),
+      internal(
+        'modules/discovery/repository/discovery.repository.ts',
+        'modules/admin-auth/guard/admin-auth.guard.ts',
+      ),
+      internal('app.module.ts', 'modules/admin-auth/guard/admin-auth.guard.ts'),
+      internal('cli.ts', 'modules/admin-auth/pipe/admin-auth.pipe.ts'),
+    ])
+  })
+
+  it('Guard·Pipe 예외도 B-2 금지 쌍과 B-3 순환은 통과시키지 않는다', () => {
+    const pair = [
+      file(
+        'modules/catalog/catalog.controller.ts',
+        "import { DiscoveryGuard } from '../discovery/guard/discovery.guard.js'",
+      ),
+    ]
+    expect(checkModuleEncapsulation(pair)).toEqual([])
+    expect(checkForbiddenPairs(pair)).toEqual([
+      'modules/catalog/catalog.controller.ts → modules/discovery/guard/discovery.guard.ts: catalog↔discovery 직접 의존 금지',
+    ])
+
+    const cycle = [
+      file(
+        'modules/review/review.controller.ts',
+        "import { AdminAuthGuard } from '../admin-auth/guard/admin-auth.guard.js'",
+      ),
+      file(
+        'modules/admin-auth/guard/admin-auth.guard.ts',
+        "import { ReviewService } from '../../review/review.service.js'",
+      ),
+    ]
+    expect(checkModuleEncapsulation(cycle)).toEqual([])
+    expect(checkCycles(cycle)).toEqual(['모듈 순환 의존: admin-auth → review → admin-auth'])
   })
 
   it('process.env를 common/config/ 밖에서 읽으면(점·대괄호·구조 분해) 잡아내고 주석은 무시한다', () => {

@@ -5,6 +5,7 @@ import {
   ApiConfigError,
   DEFAULT_DATABASE_URL,
   DEFAULT_MONGODB_URI,
+  readAdminAuthConfig,
   readDatabaseConfig,
   readHttpConfig,
   readMongoConfig,
@@ -95,4 +96,53 @@ describe('설정 모듈(ApiConfigModule.forFeature)', () => {
       await http.close()
     }
   })
+})
+
+describe('관리자 인증 설정(ADMIN_USERNAME·ADMIN_PASSWORD·ADMIN_SESSION_TTL_SECONDS)', () => {
+  const password = 'synthetic-password-0001'
+
+  it('둘 다 비어 있으면 로그인을 끄고(credentials null), 수명 기본값은 8시간이다', () => {
+    expect(readAdminAuthConfig({})).toEqual({ credentials: null, sessionTtlSeconds: 28_800 })
+    expect(readAdminAuthConfig({ ADMIN_USERNAME: ' ', ADMIN_PASSWORD: '' })).toEqual({
+      credentials: null,
+      sessionTtlSeconds: 28_800,
+    })
+  })
+
+  it('아이디는 앞뒤 공백을 자르고 비밀번호는 그대로 쓰며, 수명 60초~7일을 허용한다', () => {
+    expect(
+      readAdminAuthConfig({
+        ADMIN_USERNAME: ' synthetic-admin ',
+        ADMIN_PASSWORD: ` ${password} `,
+        ADMIN_SESSION_TTL_SECONDS: '60',
+      }),
+    ).toEqual({
+      credentials: { username: 'synthetic-admin', password: ` ${password} ` },
+      sessionTtlSeconds: 60,
+    })
+    expect(readAdminAuthConfig({ ADMIN_SESSION_TTL_SECONDS: '604800' }).sessionTtlSeconds).toBe(
+      604_800,
+    )
+  })
+
+  it.each([
+    [
+      { ADMIN_USERNAME: 'synthetic-admin' },
+      'ADMIN_USERNAME과 ADMIN_PASSWORD는 함께 설정해야 합니다.',
+    ],
+    [{ ADMIN_PASSWORD: password }, 'ADMIN_USERNAME과 ADMIN_PASSWORD는 함께 설정해야 합니다.'],
+    [
+      { ADMIN_USERNAME: 'synthetic-admin', ADMIN_PASSWORD: 'short-pw-01' },
+      'ADMIN_PASSWORD는 12자 이상이어야 합니다.',
+    ],
+    ...['59', '604801', '1e3', ' 60', 'abc'].map((ttl) => [
+      { ADMIN_SESSION_TTL_SECONDS: ttl },
+      'ADMIN_SESSION_TTL_SECONDS는 60~604800 사이의 정수여야 합니다.',
+    ]),
+  ] as [Record<string, string>, string][])(
+    '잘못된 조합·짧은 비밀번호·범위 밖 수명(%j)은 값 없이 설정 오류로 실패한다',
+    (env, message) => {
+      expect(() => readAdminAuthConfig(env)).toThrow(new ApiConfigError(message))
+    },
+  )
 })

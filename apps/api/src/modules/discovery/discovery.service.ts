@@ -108,7 +108,7 @@ export class DiscoveryService {
     @Inject(YOUTUBE_CONFIG) private readonly youtube: YouTubeConfig,
   ) {}
 
-  async listRawLogs(entityId: string): Promise<RawLogListResponse> {
+  async getRawLogList(entityId: string): Promise<RawLogListResponse> {
     const rows = await this.#readRawLog(() => this.rawLog.listByEntityId(entityId))
     return { entityId, items: rows.map(rawLogSummary) }
   }
@@ -130,7 +130,7 @@ export class DiscoveryService {
   }
 
   /** 저장된 발굴 후보를 응답 계약 모양으로 바꾼다(시각은 ISO 문자열, 내부 관리 컬럼은 싣지 않음). */
-  async preview(): Promise<DiscoveryPreviewResponse> {
+  async getPreview(): Promise<DiscoveryPreviewResponse> {
     const { channels, summary } = await this.repository.loadPreview()
     return {
       summary,

@@ -117,7 +117,7 @@ describe('발굴 원본 응답 조회 서비스', () => {
   it('저장소 조회 오류 유형이 아닌 오류는 503으로 바꾸지 않는다', async () => {
     const error = new TypeError('합성 프로그래밍 오류')
     rawLog.listByEntityId.mockRejectedValue(error)
-    await expect(service.listRawLogs('synthetic01')).rejects.toBe(error)
+    await expect(service.getRawLogList('synthetic01')).rejects.toBe(error)
   })
 })
 

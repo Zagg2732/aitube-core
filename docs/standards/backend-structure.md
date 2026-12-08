@@ -67,6 +67,12 @@ apps/api/
 - 생성·수정·응답 형태를 한 타입으로 섞지 않는다. 생성 요청(`Create…Dto`), 수정 요청(`Update…Dto`), 응답(`…Response`, 앱 간 공유면 `@aitube/contracts`)을 따로 두고, DB 행 타입을 요청·응답 타입으로 그대로 쓰지 않는다.
 - 외부 입력(HTTP 본문·쿼리·경로, 환경 변수, 외부 API JSON, Mongo 문서)에 `any`를 쓰지 않는다. DTO 검증을 거치거나 `unknown`에서 좁혀 쓴다.
 
+## 3.1 Controller가 호출하는 Service 메서드 이름
+
+- 이름은 공개 HTTP 동작과 대상이 드러나게 작성한다. 상태를 바꾸지 않는 단건·요약 조회는 `get<Target>`, 목록 조회는 `get<Target>List`를 사용한다. 예를 들어 `getPreview()`, `getRawLogList(entityId)`, `getRawLog(id)`다.
+- 상태 변경은 `create`, `update`, `delete` 또는 `approveChannel`처럼 실제 동작을 나타내는 도메인 동사를 쓴다. `preview()`처럼 명사만으로 동작이 모호한 공개 Service 메서드는 사용하지 않는다.
+- 이 규칙은 Controller가 호출하는 공개 Service 경계에만 적용한다. Repository의 `find`·`load` 용례, CLI 진입점, 비공개 Service 메서드에는 확대 적용하지 않는다.
+
 ## 4. import 경계 (자동 강제)
 
 - **B-1 기능 캡슐화**: 다른 기능은 `<기능>.module.ts`와 `<기능>.service.ts`만 import한다. `dto/`·`domain/`·`repository/`·`schema/`·`client/`와 Controller는 내부다. `src` 루트(`app.module.ts`·`cli.ts`)도 같은 규칙을 따른다.

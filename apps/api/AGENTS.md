@@ -7,7 +7,7 @@
 1. 코드는 `src/modules/<기능>/`에 둔다. 루트에는 `<기능>.module.ts`(필수)와 필요할 때만 `<기능>.controller.ts`·`<기능>.service.ts`를 두고, 하위 폴더는 `dto/`·`domain/`·`repository/`·`schema/`·`client/`만 쓴다.
 2. `src` 루트는 `main.ts`·`cli.ts`·`app.module.ts`뿐이다. AppModule은 조립만 한다. 전역 기술 계층 폴더, 앱 내부 `index.ts`, `CommonModule`·`SharedModule`을 만들지 않는다.
 3. 다른 기능은 `<기능>.module.ts`·`<기능>.service.ts`만 import한다. 순환·`forwardRef`를 쓰지 않고 Discovery↔Catalog는 서로 import하지 않는다.
-4. Controller는 바인딩과 Service 호출만, Service는 업무 흐름만(HTTP req/res 없음), Repository는 저장소 접근만 맡는다(외부 API 파싱·범용 유틸 없음).
+4. Controller는 바인딩과 Service 호출만, Service는 업무 흐름만(HTTP req/res 없음), Repository는 저장소 접근만 맡는다(외부 API 파싱·범용 유틸 없음). 공개 Service 명명은 [구조 정본 §3.1](../../docs/standards/backend-structure.md#31-controller가-호출하는-service-메서드-이름)을 따른다.
 5. `dto/*.dto.ts`에는 DTO 클래스와 형태만 둔다. 생성·수정·응답 타입을 섞지 않고 외부 입력에 `any`를 쓰지 않는다.
 6. `process.env`는 `src/common/config/`에서만 읽는다. 다른 곳은 `ApiConfigModule.forFeature(…)` 토큰을 `@Inject`로 받는다.
 7. DB·Mongo는 부팅 때 연결하지 않는다. 수집은 키 → PG → Mongo → API 순서로 실패를 먼저 확인하고, 원본 저장에 실패하면 가공 데이터를 쓰지 않는다.

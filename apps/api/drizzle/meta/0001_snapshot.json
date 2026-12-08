@@ -1,0 +1,378 @@
+{
+  "id": "790c5e99-5bea-4c1c-ae35-2a056df2b090",
+  "prevId": "21487fc3-ac47-4733-a039-cb999c5ca30e",
+  "version": "7",
+  "dialect": "postgresql",
+  "tables": {
+    "discovery.channel_candidates": {
+      "name": "channel_candidates",
+      "schema": "discovery",
+      "columns": {
+        "channel_id": {
+          "name": "channel_id",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "title": {
+          "name": "title",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "custom_url": {
+          "name": "custom_url",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "thumbnail_url": {
+          "name": "thumbnail_url",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "description": {
+          "name": "description",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "published_at": {
+          "name": "published_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "country": {
+          "name": "country",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "default_language": {
+          "name": "default_language",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "subscriber_count": {
+          "name": "subscriber_count",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "hidden_subscriber_count": {
+          "name": "hidden_subscriber_count",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "video_count": {
+          "name": "video_count",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "view_count": {
+          "name": "view_count",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "uploads_playlist_id": {
+          "name": "uploads_playlist_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "decision": {
+          "name": "decision",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "reasons": {
+          "name": "reasons",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "signals": {
+          "name": "signals",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "rule_version": {
+          "name": "rule_version",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "evaluated_at": {
+          "name": "evaluated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "first_seen_at": {
+          "name": "first_seen_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "last_fetched_at": {
+          "name": "last_fetched_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "channel_candidates_decision_check": {
+          "name": "channel_candidates_decision_check",
+          "value": "\"discovery\".\"channel_candidates\".\"decision\" in ('pass', 'review', 'reject')"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "discovery.channel_videos": {
+      "name": "channel_videos",
+      "schema": "discovery",
+      "columns": {
+        "video_id": {
+          "name": "video_id",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "channel_id": {
+          "name": "channel_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "title": {
+          "name": "title",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "description": {
+          "name": "description",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "published_at": {
+          "name": "published_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "thumbnail_url": {
+          "name": "thumbnail_url",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "last_fetched_at": {
+          "name": "last_fetched_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "channel_videos_channel_published_idx": {
+          "name": "channel_videos_channel_published_idx",
+          "columns": [
+            {
+              "expression": "channel_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "published_at",
+              "isExpression": false,
+              "asc": false,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "channel_videos_channel_id_channel_candidates_channel_id_fk": {
+          "name": "channel_videos_channel_id_channel_candidates_channel_id_fk",
+          "tableFrom": "channel_videos",
+          "tableTo": "channel_candidates",
+          "schemaTo": "discovery",
+          "columnsFrom": ["channel_id"],
+          "columnsTo": ["channel_id"],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
+    "discovery.runs": {
+      "name": "runs",
+      "schema": "discovery",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "query": {
+          "name": "query",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "status": {
+          "name": "status",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'started'"
+        },
+        "started_at": {
+          "name": "started_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "finished_at": {
+          "name": "finished_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "search_count": {
+          "name": "search_count",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "unique_channel_count": {
+          "name": "unique_channel_count",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "evaluated_count": {
+          "name": "evaluated_count",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "inserted_count": {
+          "name": "inserted_count",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "updated_count": {
+          "name": "updated_count",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "skipped_count": {
+          "name": "skipped_count",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "estimated_quota_units": {
+          "name": "estimated_quota_units",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "failure_stage": {
+          "name": "failure_stage",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "failure_code": {
+          "name": "failure_code",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "runs_status_check": {
+          "name": "runs_status_check",
+          "value": "\"discovery\".\"runs\".\"status\" in ('started', 'succeeded', 'failed')"
+        },
+        "runs_failure_stage_check": {
+          "name": "runs_failure_stage_check",
+          "value": "\"discovery\".\"runs\".\"failure_stage\" is null or \"discovery\".\"runs\".\"failure_stage\" in ('search', 'channels', 'evaluate', 'save')"
+        },
+        "runs_failure_code_check": {
+          "name": "runs_failure_code_check",
+          "value": "\"discovery\".\"runs\".\"failure_code\" is null or \"discovery\".\"runs\".\"failure_code\" in ('raw_log_save_failed', 'quota_exceeded', 'youtube_api_error', 'db_write_failed', 'unexpected')"
+        },
+        "runs_counts_check": {
+          "name": "runs_counts_check",
+          "value": "\"discovery\".\"runs\".\"search_count\" >= 0 and \"discovery\".\"runs\".\"unique_channel_count\" >= 0 and \"discovery\".\"runs\".\"evaluated_count\" >= 0\n        and \"discovery\".\"runs\".\"inserted_count\" >= 0 and \"discovery\".\"runs\".\"updated_count\" >= 0 and \"discovery\".\"runs\".\"skipped_count\" >= 0\n        and \"discovery\".\"runs\".\"estimated_quota_units\" >= 0"
+        },
+        "runs_state_check": {
+          "name": "runs_state_check",
+          "value": "(\"discovery\".\"runs\".\"status\" = 'started' and \"discovery\".\"runs\".\"finished_at\" is null\n          and \"discovery\".\"runs\".\"failure_stage\" is null and \"discovery\".\"runs\".\"failure_code\" is null)\n        or (\"discovery\".\"runs\".\"status\" = 'succeeded' and \"discovery\".\"runs\".\"finished_at\" is not null\n          and \"discovery\".\"runs\".\"failure_stage\" is null and \"discovery\".\"runs\".\"failure_code\" is null\n          and \"discovery\".\"runs\".\"search_count\" is not null and \"discovery\".\"runs\".\"unique_channel_count\" is not null\n          and \"discovery\".\"runs\".\"evaluated_count\" is not null and \"discovery\".\"runs\".\"inserted_count\" is not null\n          and \"discovery\".\"runs\".\"updated_count\" is not null and \"discovery\".\"runs\".\"skipped_count\" is not null\n          and \"discovery\".\"runs\".\"estimated_quota_units\" is not null)\n        or (\"discovery\".\"runs\".\"status\" = 'failed' and \"discovery\".\"runs\".\"finished_at\" is not null\n          and \"discovery\".\"runs\".\"failure_stage\" is not null and \"discovery\".\"runs\".\"failure_code\" is not null\n          and \"discovery\".\"runs\".\"inserted_count\" is null and \"discovery\".\"runs\".\"updated_count\" is null\n          and \"discovery\".\"runs\".\"skipped_count\" is null and \"discovery\".\"runs\".\"estimated_quota_units\" is null)"
+        }
+      },
+      "isRLSEnabled": false
+    }
+  },
+  "enums": {},
+  "schemas": {
+    "discovery": "discovery"
+  },
+  "sequences": {},
+  "roles": {},
+  "policies": {},
+  "views": {},
+  "_meta": {
+    "columns": {},
+    "schemas": {},
+    "tables": {}
+  }
+}

@@ -23,6 +23,7 @@ import {
 import {
   channelCandidates,
   channelVideos,
+  runs,
 } from '../../src/modules/discovery/schema/discovery.schema.js'
 import { type ChannelOptions, syntheticChannel } from '../fixtures/youtube/channels.js'
 import { openRawLog } from '../support/raw-log.js'
@@ -63,7 +64,7 @@ const selectChannel = async (channelId: string) =>
   (await db.select().from(channelCandidates).where(eq(channelCandidates.channelId, channelId)))[0]
 
 beforeEach(async () => {
-  await pool.query('TRUNCATE discovery.channel_candidates CASCADE')
+  await pool.query('TRUNCATE discovery.channel_candidates, discovery.runs CASCADE')
 })
 
 afterAll(async () => {
@@ -343,5 +344,221 @@ describe('사전 점검(checkReady)', () => {
     } finally {
       await emptyPool.end()
     }
+  })
+})
+
+describe('수집 실행 기록(discovery.runs)', () => {
+  const QUERY = '"합성 검색어" -제외'
+  const summary = (evaluatedCount: number) => ({
+    searchCount: evaluatedCount + 1,
+    uniqueChannelCount: evaluatedCount + 1,
+    evaluatedCount,
+    estimatedQuotaUnits: 101,
+  })
+  const selectRun = async (id: string) => (await db.select().from(runs).where(eq(runs.id, id)))[0]
+  const candidateCount = async () =>
+    (await pool.query('SELECT count(*)::int AS n FROM discovery.channel_candidates')).rows[0].n
+
+  it('시작 행은 started이고 종료 시각·건수·실패 정보는 모두 null(확인 전)이다', async () => {
+    const runId = await repository.startRun(QUERY)
+
+    expect(await selectRun(runId)).toMatchObject({
+      query: QUERY,
+      status: 'started',
+      finishedAt: null,
+      searchCount: null,
+      uniqueChannelCount: null,
+      evaluatedCount: null,
+      insertedCount: null,
+      updatedCount: null,
+      skippedCount: null,
+      estimatedQuotaUnits: null,
+      failureStage: null,
+      failureCode: null,
+    })
+  })
+
+  it('후보 저장 결과를 쓰기 결과로 신규·갱신·건너뜀으로 나눠 성공 행에 기록하고, 기존 갱신 정책을 지킨다', async () => {
+    await repository.upsertChannels([evaluated({ id: 'UColder', subscriberCount: '10' })], T1)
+    await repository.upsertChannels([evaluated({ id: 'UCnewer' }, T3)], T3)
+    const older = await selectChannel('UColder')
+    const runId = await repository.startRun(QUERY)
+
+    const counts = await repository.saveFetchResult(
+      runId,
+      [
+        evaluated({ id: 'UCnew' }, T2),
+        evaluated({ id: 'UColder' }, T2),
+        evaluated({ id: 'UCnewer', subscriberCount: '10' }, T2),
+      ],
+      T2,
+      summary(3),
+    )
+
+    expect(counts).toEqual({ inserted: 1, updated: 1, skipped: 1 })
+    const run = await selectRun(runId)
+    expect(run).toMatchObject({
+      status: 'succeeded',
+      searchCount: 4,
+      uniqueChannelCount: 4,
+      evaluatedCount: 3,
+      insertedCount: 1,
+      updatedCount: 1,
+      skippedCount: 1,
+      estimatedQuotaUnits: 101,
+      failureStage: null,
+      failureCode: null,
+    })
+    expect(run.finishedAt?.getTime()).toBeGreaterThanOrEqual(run.startedAt.getTime())
+    // 실행 행에 채널 ID가 남지 않는다
+    expect(JSON.stringify(run)).not.toMatch(/UCnew|UColder|UCnewer/)
+    // 갱신: 값·last_fetched_at 덮어씀, first_seen_at 유지 / 건너뜀: 더 최근 행 그대로
+    expect(await selectChannel('UColder')).toMatchObject({
+      decision: 'pass',
+      lastFetchedAt: T2,
+      firstSeenAt: older.firstSeenAt,
+    })
+    expect(await selectChannel('UCnewer')).toMatchObject({
+      decision: 'pass',
+      lastFetchedAt: T3,
+    })
+    expect(await selectChannel('UCnew')).toMatchObject({ lastFetchedAt: T2 })
+  })
+
+  it('빈 검색도 성공 행을 남기고 건수는 null이 아닌 확인한 0이다', async () => {
+    const runId = await repository.startRun(QUERY)
+
+    const counts = await repository.saveFetchResult(runId, [], null, {
+      searchCount: 0,
+      uniqueChannelCount: 0,
+      evaluatedCount: 0,
+      estimatedQuotaUnits: 100,
+    })
+
+    expect(counts).toEqual({ inserted: 0, updated: 0, skipped: 0 })
+    expect(await selectRun(runId)).toMatchObject({
+      status: 'succeeded',
+      searchCount: 0,
+      uniqueChannelCount: 0,
+      evaluatedCount: 0,
+      insertedCount: 0,
+      updatedCount: 0,
+      skippedCount: 0,
+      estimatedQuotaUnits: 100,
+    })
+  })
+
+  it('동시 실행이 같은 채널을 저장해도 신규 합계는 실제 삽입 행 수와 같다', async () => {
+    // 정렬 순서상 첫 채널이 신규여야, 뒤 트랜잭션이 그 채널의 삽입에서 앞 트랜잭션을 기다린다
+    await repository.upsertChannels([evaluated({ id: 'UCshared9' })], T1)
+    const channels = ['UCshared3', 'UCshared1', 'UCshared9', 'UCshared2'].map((id) =>
+      evaluated({ id }, T2),
+    )
+    const [runA, runB] = [await repository.startRun(QUERY), await repository.startRun(QUERY)]
+
+    // 두 트랜잭션이 겹치도록, 성공 기록(runs UPDATE)을 잠금으로 막아 두고 둘 다 대기할 때까지 기다린다
+    const blocker = await pool.connect()
+    let settled: Promise<PromiseSettledResult<unknown>[]> | undefined
+    try {
+      await blocker.query('BEGIN')
+      await blocker.query('LOCK TABLE discovery.runs IN SHARE MODE')
+      const saveA = repository.saveFetchResult(runA, channels, T2, summary(4))
+      const saveB = repository.saveFetchResult(runB, channels, T2, summary(4))
+      settled = Promise.allSettled([saveA, saveB])
+      for (let attempt = 0; ; attempt += 1) {
+        const { rows } = await pool.query(
+          'SELECT count(*)::int AS n FROM pg_locks WHERE NOT granted AND pid <> pg_backend_pid()',
+        )
+        if (rows[0].n >= 2) break
+        if (attempt > 200) throw new Error('두 저장 트랜잭션이 대기 상태가 되지 않았습니다')
+        await new Promise((resolve) => setTimeout(resolve, 10))
+      }
+    } finally {
+      await blocker.query('COMMIT')
+      blocker.release()
+    }
+    const results = await settled
+    expect(results.map((result) => result.status)).toEqual(['fulfilled', 'fulfilled'])
+    const [a, b] = await Promise.all([selectRun(runA), selectRun(runB)])
+
+    const newRows = (await candidateCount()) - 1
+    expect(newRows).toBe(3)
+    expect((a.insertedCount ?? 0) + (b.insertedCount ?? 0)).toBe(newRows)
+    // 기존 1개는 두 실행 모두 갱신, 상대가 넣은 신규는 갱신으로 센다
+    expect([a, b].map((run) => (run.updatedCount ?? 0) + (run.insertedCount ?? 0))).toEqual([4, 4])
+    expect([a.status, b.status]).toEqual(['succeeded', 'succeeded'])
+  })
+
+  it('성공 기록이 실패하면(실행 행이 started가 아님) 후보 저장도 함께 롤백된다', async () => {
+    await repository.upsertChannels([evaluated({ id: 'UCkept', subscriberCount: '10' })], T1)
+    const runId = await repository.startRun(QUERY)
+    await repository.failRun(runId, {
+      stage: 'search',
+      code: 'quota_exceeded',
+      searchCount: null,
+      uniqueChannelCount: null,
+      evaluatedCount: null,
+    })
+
+    const error = await repository
+      .saveFetchResult(
+        runId,
+        [evaluated({ id: 'UCrolledBack' }, T2), evaluated({ id: 'UCkept' }, T2)],
+        T2,
+        summary(2),
+      )
+      .catch((caught: Error) => caught)
+
+    expect(error).toBeInstanceOf(DbWriteError)
+    expect(error).toMatchObject({ table: 'runs', operation: '성공 기록', code: 'P0002' })
+    expect(await candidateCount()).toBe(1)
+    expect(await selectChannel('UCkept')).toMatchObject({ decision: 'reject', lastFetchedAt: T1 })
+    expect(await selectRun(runId)).toMatchObject({ status: 'failed', insertedCount: null })
+  })
+
+  it('후보 쓰기가 실패하면 성공 상태도 롤백되고, 실패 기록은 트랜잭션 밖에서 확인한 건수만 남긴다', async () => {
+    const runId = await repository.startRun(QUERY)
+    const invalid = { ...evaluated({ id: 'UCinvalid' }, T2), decision: 'bogus' as 'pass' }
+
+    const error = await repository
+      .saveFetchResult(runId, [evaluated({ id: 'UCa' }, T2), invalid], T2, summary(2))
+      .catch((caught: Error) => caught)
+
+    expect(error).toMatchObject({ table: 'runs', code: '23514' })
+    expect(await candidateCount()).toBe(0)
+    expect(await selectRun(runId)).toMatchObject({ status: 'started', finishedAt: null })
+
+    await repository.failRun(runId, {
+      stage: 'save',
+      code: 'db_write_failed',
+      searchCount: 3,
+      uniqueChannelCount: 2,
+      evaluatedCount: 2,
+    })
+    const run = await selectRun(runId)
+    expect(run).toMatchObject({
+      status: 'failed',
+      failureStage: 'save',
+      failureCode: 'db_write_failed',
+      searchCount: 3,
+      uniqueChannelCount: 2,
+      evaluatedCount: 2,
+      insertedCount: null,
+      updatedCount: null,
+      skippedCount: null,
+      estimatedQuotaUnits: null,
+    })
+    expect(run.finishedAt).not.toBeNull()
+
+    // 이미 끝난 실행은 다시 종료 처리하지 않는다
+    await expect(
+      repository.failRun(runId, {
+        stage: 'search',
+        code: 'unexpected',
+        searchCount: null,
+        uniqueChannelCount: null,
+        evaluatedCount: null,
+      }),
+    ).rejects.toMatchObject({ code: 'P0002' })
   })
 })

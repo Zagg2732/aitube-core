@@ -1,11 +1,17 @@
-// 발굴 가공 데이터(discovery.channel_candidates·channel_videos) Postgres 리포지토리.
+// 발굴 가공 데이터(discovery.channel_candidates·channel_videos)와 수집 실행 기록(discovery.runs) Postgres 리포지토리.
 import type { Decision, RecentVideo } from '@aitube/contracts'
 import { Inject, Injectable } from '@nestjs/common'
 import { and, count, eq, getTableName, isNotNull, lte, ne, sql } from 'drizzle-orm'
 import { type Database, DB } from '../../../common/database/database.module.js'
 import { dbWrite, pgErrorCode } from '../../../common/database/db-write.js'
 import type { ChannelInput } from '../domain/channel-filter.js'
-import { channelCandidates, channelVideos } from '../schema/discovery.schema.js'
+import {
+  channelCandidates,
+  channelVideos,
+  type RunFailureCode,
+  type RunFailureStage,
+  runs,
+} from '../schema/discovery.schema.js'
 import {
   type ChannelRow,
   type EvaluatedChannel,
@@ -25,6 +31,39 @@ export interface DiscoveryPreviewData {
   channels: (ChannelRow & { recentVideos: VideoRow[] })[]
   summary: { total: number; pass: number; review: number; reject: number }
 }
+
+/** 후보 저장 결과(DB 쓰기 결과 기준). written = inserted + updated */
+export interface CandidateWriteCounts {
+  /** 이 트랜잭션이 실제로 삽입한 행 */
+  inserted: number
+  /** 저장된 수집 시각이 같거나 이전이라 갱신한 기존 행 */
+  updated: number
+  /** 저장된 행이 더 최근 수집본이라 갱신하지 않은 행 */
+  skipped: number
+}
+
+/** 성공 시점에 확인된 실행 집계(후보 저장 건수는 리포지토리가 쓰기 결과로 채운다) */
+export interface RunSuccessSummary {
+  searchCount: number
+  uniqueChannelCount: number
+  evaluatedCount: number
+  estimatedQuotaUnits: number
+}
+
+/** 실패 기록: 안전한 단계·코드와 실패 전까지 확인한 건수(모르면 null) */
+export interface RunFailure {
+  stage: RunFailureStage
+  code: RunFailureCode
+  searchCount: number | null
+  uniqueChannelCount: number | null
+  evaluatedCount: number | null
+}
+
+type Transaction = Parameters<Parameters<Database['transaction']>[0]>[0]
+
+/** 상태 갱신 대상 실행 행이 없거나 이미 끝났음. SQLSTATE no_data_found(P0002)로 DbWriteError 코드에 실린다. */
+const runNotStarted = () =>
+  Object.assign(new Error('started 상태의 실행 행이 없음'), { code: 'P0002' })
 
 /** 재평가 대상 1건: 필터 입력 + 현재 판정 + 읽은 시점의 버전(last_fetched_at) */
 export interface StoredChannelInput {
@@ -56,31 +95,121 @@ export class DiscoveryRepository {
   }
 
   /**
-   * channels.list 결과의 판정을 한 트랜잭션으로 upsert한다(키 channel_id).
-   * 입력값·판정은 덮어쓰고 last_fetched_at = fetchedAt(그 응답의 Mongo 원본 fetchedAt), first_seen_at은 유지한다.
-   * 이미 더 최근 응답으로 저장된 행(last_fetched_at > fetchedAt)은 덮지 않는다. 반환값은 실제로 쓴 행 수.
+   * channels.list 결과의 판정을 한 트랜잭션으로 upsert한다(키 channel_id). 반환값은 실제로 쓴 행 수(신규 + 갱신).
+   * 정책은 saveFetchResult와 같다(#writeCandidates).
    */
   upsertChannels(channels: readonly EvaluatedChannel[], fetchedAt: Date): Promise<number> {
     return dbWrite(getTableName(channelCandidates), 'upsert', async () => {
-      let written = 0
-      await this.#db.transaction(async (tx) => {
-        for (const channel of channels) {
-          const { channelId, ...values } = toChannelValues(channel)
-          const changes = { ...values, lastFetchedAt: fetchedAt, updatedAt: sql`now()` }
-          const rows = await tx
-            .insert(channelCandidates)
-            .values({ channelId, ...changes })
-            .onConflictDoUpdate({
-              target: channelCandidates.channelId,
-              set: changes,
-              setWhere: lte(channelCandidates.lastFetchedAt, fetchedAt),
-            })
-            .returning({ channelId: channelCandidates.channelId })
-          written += rows.length
-        }
-      })
-      return written
+      const counts = await this.#db.transaction((tx) =>
+        this.#writeCandidates(tx, channels, fetchedAt),
+      )
+      return counts.inserted + counts.updated
     })
+  }
+
+  /** 수동 discovery:fetch 실행 시작 행을 커밋하고 실행 ID를 돌려준다. 첫 YouTube 요청 전에 호출한다. */
+  startRun(query: string): Promise<string> {
+    return dbWrite(getTableName(runs), '시작 기록', async () => {
+      const [row] = await this.#db.insert(runs).values({ query }).returning({ id: runs.id })
+      return row.id
+    })
+  }
+
+  /**
+   * 후보 저장과 실행 성공(종료 시각·최종 집계)을 한 트랜잭션으로 기록한다. 둘 중 하나라도 실패하면 둘 다 롤백된다.
+   * 빈 검색(channels 0건)도 성공 행을 남긴다. 실행 행이 started가 아니면 P0002로 실패한다.
+   */
+  saveFetchResult(
+    runId: string,
+    channels: readonly EvaluatedChannel[],
+    fetchedAt: Date | null,
+    summary: RunSuccessSummary,
+  ): Promise<CandidateWriteCounts> {
+    return dbWrite(getTableName(runs), '성공 기록', () =>
+      this.#db.transaction(async (tx) => {
+        const counts =
+          fetchedAt === null
+            ? { inserted: 0, updated: 0, skipped: 0 }
+            : await this.#writeCandidates(tx, channels, fetchedAt)
+        const rows = await tx
+          .update(runs)
+          .set({
+            status: 'succeeded',
+            finishedAt: sql`now()`,
+            ...summary,
+            insertedCount: counts.inserted,
+            updatedCount: counts.updated,
+            skippedCount: counts.skipped,
+          })
+          .where(and(eq(runs.id, runId), eq(runs.status, 'started')))
+          .returning({ id: runs.id })
+        if (rows.length !== 1) throw runNotStarted()
+        return counts
+      }),
+    )
+  }
+
+  /** 트랜잭션 밖에서 실패 종료를 기록한다. 후보·성공 집계는 이미 롤백된 뒤라 저장 건수는 null로 둔다. */
+  failRun(runId: string, failure: RunFailure): Promise<void> {
+    return dbWrite(getTableName(runs), '실패 기록', async () => {
+      const { stage, code, ...counts } = failure
+      const rows = await this.#db
+        .update(runs)
+        .set({
+          status: 'failed',
+          finishedAt: sql`now()`,
+          failureStage: stage,
+          failureCode: code,
+          ...counts,
+        })
+        .where(and(eq(runs.id, runId), eq(runs.status, 'started')))
+        .returning({ id: runs.id })
+      if (rows.length !== 1) throw runNotStarted()
+    })
+  }
+
+  /**
+   * 후보를 channel_id 순으로 쓰고 DB 쓰기 결과로 신규·갱신·건너뜀을 센다(사전 SELECT·시스템 컬럼에 의존하지 않음).
+   * 1) INSERT … ON CONFLICT DO NOTHING이 행을 돌려주면 이 트랜잭션이 삽입한 신규다. 동시 실행이 같은 채널을 넣는 중이면
+   *    고유 제약 확인이 그 트랜잭션의 종료를 기다리므로, 같은 채널을 두 실행이 모두 신규로 셀 수 없다.
+   * 2) 충돌이면 last_fetched_at <= fetchedAt인 행만 UPDATE한다(입력값·판정·last_fetched_at 덮어씀, first_seen_at 유지).
+   *    갱신되면 기존 갱신, 아니면 더 최근 수집본이 있어 건너뜀이다(후보 행은 지우지 않는다).
+   * channel_id 순서로 쓰는 것은 동시 실행끼리 행 잠금을 같은 순서로 잡아 교착을 피하기 위해서다.
+   */
+  async #writeCandidates(
+    tx: Transaction,
+    channels: readonly EvaluatedChannel[],
+    fetchedAt: Date,
+  ): Promise<CandidateWriteCounts> {
+    const counts = { inserted: 0, updated: 0, skipped: 0 }
+    const rows = channels
+      .map(toChannelValues)
+      .sort((a, b) => (a.channelId < b.channelId ? -1 : a.channelId > b.channelId ? 1 : 0))
+    for (const { channelId, ...values } of rows) {
+      const changes = { ...values, lastFetchedAt: fetchedAt, updatedAt: sql`now()` }
+      const inserted = await tx
+        .insert(channelCandidates)
+        .values({ channelId, ...changes })
+        .onConflictDoNothing({ target: channelCandidates.channelId })
+        .returning({ channelId: channelCandidates.channelId })
+      if (inserted.length > 0) {
+        counts.inserted += 1
+        continue
+      }
+      const updated = await tx
+        .update(channelCandidates)
+        .set(changes)
+        .where(
+          and(
+            eq(channelCandidates.channelId, channelId),
+            lte(channelCandidates.lastFetchedAt, fetchedAt),
+          ),
+        )
+        .returning({ channelId: channelCandidates.channelId })
+      if (updated.length > 0) counts.updated += 1
+      else counts.skipped += 1
+    }
+    return counts
   }
 
   /**

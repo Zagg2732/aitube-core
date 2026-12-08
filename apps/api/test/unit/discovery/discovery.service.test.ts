@@ -22,6 +22,7 @@ import { YouTubeRawLogRepository } from '../../../src/modules/discovery/reposito
 import { syntheticChannel } from '../../fixtures/youtube/channels.js'
 
 const API_KEY = 'synthetic-ingest-key-0001'
+const RUN_ID = '00000000-0000-4000-8000-000000000001'
 const T1 = new Date('2026-12-06T00:00:00.000Z')
 const T2 = new Date('2026-12-06T00:01:00.000Z')
 
@@ -33,7 +34,9 @@ const playlistItem = (videoId: string) => ({
 
 const repository = {
   checkReady: vi.fn(),
-  upsertChannels: vi.fn(),
+  startRun: vi.fn(),
+  saveFetchResult: vi.fn(),
+  failRun: vi.fn(),
   upsertVideos: vi.fn(),
   listUploadTargets: vi.fn(),
   listForReevaluation: vi.fn(),
@@ -51,6 +54,8 @@ beforeEach(async () => {
   createClient.mockImplementation(() => client)
   repository.checkReady.mockResolvedValue(undefined)
   rawLog.ensureIndexes.mockResolvedValue(undefined)
+  repository.startRun.mockResolvedValue(RUN_ID)
+  repository.failRun.mockResolvedValue(undefined)
   vi.stubEnv('YOUTUBE_API_KEY', API_KEY)
   await compileService()
 })
@@ -129,6 +134,7 @@ describe('DiscoveryService 사전 점검(API 호출 전)', () => {
 
       await expect(service[command]()).rejects.toThrow(MISSING_API_KEY_MESSAGE)
       expect(repository.checkReady).not.toHaveBeenCalled()
+      expect(repository.startRun).not.toHaveBeenCalled()
       expect(rawLog.ensureIndexes).not.toHaveBeenCalled()
       noApiCalls()
     })
@@ -140,6 +146,7 @@ describe('DiscoveryService 사전 점검(API 호출 전)', () => {
 
       await expect(service[command]()).rejects.toThrow('Postgres 사전 점검 실패')
       expect(rawLog.ensureIndexes).not.toHaveBeenCalled()
+      expect(repository.startRun).not.toHaveBeenCalled()
       noApiCalls()
     })
 
@@ -148,35 +155,52 @@ describe('DiscoveryService 사전 점검(API 호출 전)', () => {
 
       await expect(service[command]()).rejects.toThrow('MongoDB 연결 실패')
       expect(repository.listUploadTargets).not.toHaveBeenCalled()
+      expect(repository.startRun).not.toHaveBeenCalled()
       noApiCalls()
     })
   }
 
-  it('사전 점검을 통과하면 실행 시점의 키와 원본 로그 저장소로 클라이언트를 만든다', async () => {
+  it('사전 점검을 통과하면 실행 시점의 키와 원본 로그 저장소로 클라이언트를 만들고, 첫 API 호출 전에 실행 시작을 기록한다', async () => {
     client.searchChannels.mockResolvedValue(list([]))
+    repository.saveFetchResult.mockResolvedValue({ inserted: 0, updated: 0, skipped: 0 })
 
     await service.fetchChannels()
 
     expect(createClient).toHaveBeenCalledWith(API_KEY, rawLog)
-    expect(repository.checkReady.mock.invocationCallOrder[0]).toBeLessThan(
-      rawLog.ensureIndexes.mock.invocationCallOrder[0],
-    )
-    expect(rawLog.ensureIndexes.mock.invocationCallOrder[0]).toBeLessThan(
-      client.searchChannels.mock.invocationCallOrder[0],
-    )
+    const order = [
+      repository.checkReady,
+      rawLog.ensureIndexes,
+      repository.startRun,
+      createClient,
+      client.searchChannels,
+    ].map((mock) => mock.mock.invocationCallOrder[0])
+    expect(order).toEqual([...order].sort((a, b) => a - b))
+    expect(repository.startRun).toHaveBeenCalledOnce()
+  })
+
+  it('fetchChannels: 실행 시작 기록이 실패하면 YouTube API를 호출하지 않고 그 오류를 던진다', async () => {
+    const error = new DbWriteError('runs', '시작 기록', 'ECONNREFUSED')
+    repository.startRun.mockRejectedValue(error)
+
+    await expect(service.fetchChannels()).rejects.toBe(error)
+    noApiCalls()
+    expect(repository.saveFetchResult).not.toHaveBeenCalled()
+    expect(repository.failRun).not.toHaveBeenCalled()
   })
 })
 
 describe('DiscoveryService.fetchChannels', () => {
-  it('채널 판정을 channels.list 원본의 fetchedAt으로 저장하고 요약을 돌려준다', async () => {
+  it('후보 저장과 성공 집계를 channels.list 원본의 fetchedAt으로 한 번에 기록하고, written은 신규+갱신이다', async () => {
     client.searchChannels.mockResolvedValue(
       list([
         { id: { channelId: 'UCsynthA' } },
         { id: { channelId: 'UCsynthA' } },
         { id: { channelId: 'UCsynthB' } },
+        { id: { channelId: 'UCsynthGone' } },
         { id: {} },
       ]),
     )
+    // 상세 응답에 UCsynthGone이 없다: 저장 건수에 들어가지 않는다
     client.getChannels.mockResolvedValue(
       list(
         [
@@ -186,58 +210,111 @@ describe('DiscoveryService.fetchChannels', () => {
         T2,
       ),
     )
-    repository.upsertChannels.mockResolvedValue(1)
+    repository.saveFetchResult.mockResolvedValue({ inserted: 1, updated: 0, skipped: 1 })
 
     const result = await service.fetchChannels()
 
-    expect(client.getChannels).toHaveBeenCalledWith(['UCsynthA', 'UCsynthB'])
-    const [channels, fetchedAt] = repository.upsertChannels.mock.calls[0]
-    expect(fetchedAt).toBe(T2)
+    expect(client.getChannels).toHaveBeenCalledWith(['UCsynthA', 'UCsynthB', 'UCsynthGone'])
+    const [runId, channels, fetchedAt, summary] = repository.saveFetchResult.mock.calls[0]
+    expect([runId, fetchedAt]).toEqual([RUN_ID, T2])
     expect(channels.map((channel: { evaluatedAt: Date }) => channel.evaluatedAt)).toEqual([T2, T2])
+    expect(summary).toEqual({
+      searchCount: 5,
+      uniqueChannelCount: 3,
+      evaluatedCount: 2,
+      estimatedQuotaUnits: 101,
+    })
     expect(result).toEqual({
-      searchCount: 4,
-      uniqueChannelCount: 2,
+      searchCount: 5,
+      uniqueChannelCount: 3,
       evaluatedCount: 2,
       counts: { pass: 1, review: 0, reject: 1 },
       written: 1,
       estimatedQuotaUnits: 101,
     })
+    expect(repository.failRun).not.toHaveBeenCalled()
   })
 
-  it('검색 결과에 채널 ID가 없으면 channels.list·DB 저장 없이 쿼터 100으로 끝난다', async () => {
+  it('검색 결과에 채널 ID가 없어도 channels.list 없이 확인한 0과 쿼터 100으로 성공을 기록한다', async () => {
     client.searchChannels.mockResolvedValue(list([{ id: {} }]))
+    repository.saveFetchResult.mockResolvedValue({ inserted: 0, updated: 0, skipped: 0 })
 
     const result = await service.fetchChannels()
 
     expect(client.getChannels).not.toHaveBeenCalled()
-    expect(repository.upsertChannels).not.toHaveBeenCalled()
+    expect(repository.saveFetchResult).toHaveBeenCalledWith(RUN_ID, [], null, {
+      searchCount: 1,
+      uniqueChannelCount: 0,
+      evaluatedCount: 0,
+      estimatedQuotaUnits: 100,
+    })
     expect(result).toMatchObject({ uniqueChannelCount: 0, written: 0, estimatedQuotaUnits: 100 })
   })
 
-  it('원본 저장 실패·quotaExceeded·DB 실패는 그대로 던진다', async () => {
-    client.searchChannels.mockRejectedValueOnce(new RawLogSaveError('MongoDB 저장 실패'))
-    await expect(service.fetchChannels()).rejects.toBeInstanceOf(RawLogSaveError)
-    expect(client.getChannels).not.toHaveBeenCalled()
-    expect(repository.upsertChannels).not.toHaveBeenCalled()
+  const unknown = { searchCount: null, uniqueChannelCount: null, evaluatedCount: null }
+  const afterSearch = { searchCount: 1, uniqueChannelCount: 1, evaluatedCount: null }
 
-    client.searchChannels.mockRejectedValueOnce(new YouTubeQuotaExceededError('쿼터 초과'))
-    await expect(service.fetchChannels()).rejects.toBeInstanceOf(YouTubeQuotaExceededError)
+  it.each([
+    {
+      name: '검색 원본 저장 실패',
+      arrange: () =>
+        client.searchChannels.mockRejectedValue(new RawLogSaveError('MongoDB 저장 실패')),
+      errorType: RawLogSaveError,
+      failure: { stage: 'search', code: 'raw_log_save_failed', ...unknown },
+    },
+    {
+      name: '검색 quotaExceeded',
+      arrange: () =>
+        client.searchChannels.mockRejectedValue(new YouTubeQuotaExceededError('쿼터 초과')),
+      errorType: YouTubeQuotaExceededError,
+      failure: { stage: 'search', code: 'quota_exceeded', ...unknown },
+    },
+    {
+      name: '검색 일반 API 오류',
+      arrange: () =>
+        client.searchChannels.mockRejectedValue(new Error('YouTube search.list 실패(500)')),
+      errorType: Error,
+      failure: { stage: 'search', code: 'youtube_api_error', ...unknown },
+    },
+    {
+      name: '채널 상세 원본 저장 실패',
+      arrange: () => {
+        client.searchChannels.mockResolvedValue(list([{ id: { channelId: 'UCsynthA' } }]))
+        client.getChannels.mockRejectedValue(new RawLogSaveError('MongoDB 저장 실패'))
+      },
+      errorType: RawLogSaveError,
+      failure: { stage: 'channels', code: 'raw_log_save_failed', ...afterSearch },
+    },
+    {
+      name: '후보·성공 기록 트랜잭션 실패',
+      arrange: () => {
+        client.searchChannels.mockResolvedValue(list([{ id: { channelId: 'UCsynthA' } }]))
+        client.getChannels.mockResolvedValue(list([syntheticChannel({ id: 'UCsynthA' })]))
+        repository.saveFetchResult.mockRejectedValue(new DbWriteError('runs', '성공 기록', '23505'))
+      },
+      errorType: DbWriteError,
+      failure: { stage: 'save', code: 'db_write_failed', ...afterSearch, evaluatedCount: 1 },
+    },
+  ])(
+    '$name: 원래 오류를 던지고 실패 단계·코드와 확인한 건수만 기록한다(모르는 값은 null)',
+    async ({ arrange, errorType, failure }) => {
+      arrange()
 
-    client.searchChannels.mockResolvedValue(list([{ id: { channelId: 'UCsynthA' } }]))
-    client.getChannels.mockResolvedValue(list([syntheticChannel({ id: 'UCsynthA' })]))
-    repository.upsertChannels.mockRejectedValue(
-      new DbWriteError('channel_candidates', 'upsert', '23505'),
-    )
-    await expect(service.fetchChannels()).rejects.toBeInstanceOf(DbWriteError)
-  })
+      await expect(service.fetchChannels()).rejects.toBeInstanceOf(errorType)
 
-  it('검색은 성공했지만 채널 상세(channels) 원본 저장이 실패하면 Postgres에 쓰지 않고 그대로 던진다', async () => {
-    client.searchChannels.mockResolvedValue(list([{ id: { channelId: 'UCsynthA' } }]))
-    client.getChannels.mockRejectedValue(new RawLogSaveError('MongoDB 저장 실패'))
+      expect(repository.failRun).toHaveBeenCalledExactlyOnceWith(RUN_ID, failure)
+      if (failure.stage !== 'save') expect(repository.saveFetchResult).not.toHaveBeenCalled()
+      if (failure.stage === 'search') expect(client.getChannels).not.toHaveBeenCalled()
+    },
+  )
 
-    await expect(service.fetchChannels()).rejects.toBeInstanceOf(RawLogSaveError)
-    expect(client.getChannels).toHaveBeenCalledOnce()
-    expect(repository.upsertChannels).not.toHaveBeenCalled()
+  it('실패 기록 저장도 실패하면 원래 오류를 그대로 던진다(실행 행은 종료 미확인으로 남음)', async () => {
+    const original = new YouTubeQuotaExceededError('쿼터 초과')
+    client.searchChannels.mockRejectedValue(original)
+    repository.failRun.mockRejectedValue(new DbWriteError('runs', '실패 기록', 'ECONNREFUSED'))
+
+    await expect(service.fetchChannels()).rejects.toBe(original)
+    expect(repository.failRun).toHaveBeenCalledOnce()
   })
 })
 

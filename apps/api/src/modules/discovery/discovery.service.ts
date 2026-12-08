@@ -14,6 +14,7 @@ import {
 } from '@nestjs/common'
 import type { YouTubeConfig } from '../../common/config/api-config.js'
 import { YOUTUBE_CONFIG } from '../../common/config/api-config.module.js'
+import { DbWriteError } from '../../common/database/db-write.js'
 import {
   RawLogSaveError,
   toRecentVideo,
@@ -22,7 +23,7 @@ import {
   YouTubeQuotaExceededError,
 } from './client/youtube-discovery.client.js'
 import { evaluateChannel, RULE_VERSION } from './domain/channel-filter.js'
-import { DiscoveryRepository } from './repository/discovery.repository.js'
+import { DiscoveryRepository, type RunFailure } from './repository/discovery.repository.js'
 import {
   RAW_LOG_TTL_SECONDS,
   type RawLogMetadata,
@@ -73,6 +74,19 @@ const tally = (decisions: readonly Decision[]): DecisionCounts => {
   const counts = { pass: 0, review: 0, reject: 0 }
   for (const decision of decisions) counts[decision] += 1
   return counts
+}
+
+/**
+ * 실패 기록용 안전한 분류. 원본 메시지·예외는 실행 행에 싣지 않는다.
+ * 클라이언트는 쿼터 초과·원본 저장 실패 외의 API 오류(HTTP 오류·JSON 아님·네트워크)를 일반 오류로 던지므로,
+ * YouTube 호출 단계의 그 밖의 오류는 youtube_api_error로 본다.
+ */
+function failureCode(error: unknown, stage: RunFailure['stage']): RunFailure['code'] {
+  if (error instanceof RawLogSaveError) return 'raw_log_save_failed'
+  if (error instanceof YouTubeQuotaExceededError) return 'quota_exceeded'
+  if (error instanceof DbWriteError) return 'db_write_failed'
+  if (stage === 'search' || stage === 'channels') return 'youtube_api_error'
+  return 'unexpected'
 }
 
 const iso = (value: Date | null) => value?.toISOString() ?? null
@@ -169,33 +183,78 @@ export class DiscoveryService {
     }
   }
 
-  /** search.list 1페이지 → 채널 ID 중복 제거 → channels.list 1배치 → 1차 필터 → channel_candidates upsert */
+  /**
+   * search.list 1페이지 → 채널 ID 중복 제거 → channels.list 1배치 → 1차 필터 → channel_candidates upsert.
+   * 사전 점검을 통과하면 첫 YouTube 요청 전에 discovery.runs 시작 행을 커밋한다(실패하면 API 호출 없음).
+   * YouTube 호출·Mongo 원본 저장은 PG 트랜잭션 밖이고, 후보 저장과 성공 기록은 한 트랜잭션이다.
+   * 실패하면 확인한 건수와 안전한 단계·코드를 별도로 기록하고 원래 오류를 그대로 던진다.
+   */
   async fetchChannels(): Promise<FetchChannelsResult> {
-    const client = await this.#prepareClient()
-    const search = (await client.searchChannels(QUERY)).data
-    const ids = [
-      ...new Set(search.items.map((item) => item.id?.channelId).filter((id) => id !== undefined)),
-    ]
-    // ID가 없으면 channels.list를 호출하지 않는다 (쿼터: search.list 100 + channels.list 1)
-    const fetched = ids.length > 0 ? await client.getChannels(ids) : null
+    const apiKey = await this.#preflight()
+    const runId = await this.repository.startRun(QUERY)
+    const client = this.createClient(apiKey, this.rawLog)
+    const failure: RunFailure = {
+      stage: 'search',
+      code: 'unexpected',
+      searchCount: null,
+      uniqueChannelCount: null,
+      evaluatedCount: null,
+    }
+    try {
+      const search = (await client.searchChannels(QUERY)).data
+      const ids = [
+        ...new Set(search.items.map((item) => item.id?.channelId).filter((id) => id !== undefined)),
+      ]
+      failure.searchCount = search.items.length
+      failure.uniqueChannelCount = ids.length
 
-    // last_fetched_at·evaluated_at = 원본 저장이 끝난 channels.list 문서의 fetchedAt(같은 값)
-    const evaluated = fetched
-      ? fetched.data.items.map((channel) => ({
-          ...evaluateChannel(channel),
-          ruleVersion: RULE_VERSION,
-          evaluatedAt: fetched.fetchedAt,
-        }))
-      : []
-    const written = fetched ? await this.repository.upsertChannels(evaluated, fetched.fetchedAt) : 0
+      // ID가 없으면 channels.list를 호출하지 않는다 (쿼터: search.list 100 + channels.list 1)
+      failure.stage = 'channels'
+      const fetched = ids.length > 0 ? await client.getChannels(ids) : null
 
-    return {
-      searchCount: search.items.length,
-      uniqueChannelCount: ids.length,
-      evaluatedCount: evaluated.length,
-      counts: tally(evaluated.map((channel) => channel.decision)),
-      written,
-      estimatedQuotaUnits: ids.length > 0 ? 101 : 100,
+      // last_fetched_at·evaluated_at = 원본 저장이 끝난 channels.list 문서의 fetchedAt(같은 값)
+      failure.stage = 'evaluate'
+      const evaluated = fetched
+        ? fetched.data.items.map((channel) => ({
+            ...evaluateChannel(channel),
+            ruleVersion: RULE_VERSION,
+            evaluatedAt: fetched.fetchedAt,
+          }))
+        : []
+      failure.evaluatedCount = evaluated.length
+
+      failure.stage = 'save'
+      const summary = {
+        searchCount: search.items.length,
+        uniqueChannelCount: ids.length,
+        evaluatedCount: evaluated.length,
+        estimatedQuotaUnits: ids.length > 0 ? 101 : 100,
+      }
+      const { inserted, updated } = await this.repository.saveFetchResult(
+        runId,
+        evaluated,
+        fetched?.fetchedAt ?? null,
+        summary,
+      )
+
+      return {
+        ...summary,
+        counts: tally(evaluated.map((channel) => channel.decision)),
+        written: inserted + updated,
+      }
+    } catch (error) {
+      await this.#recordFailure(runId, { ...failure, code: failureCode(error, failure.stage) })
+      throw error
+    }
+  }
+
+  /** 실패 종료 기록. 이 기록이 실패해도 원래 오류를 가리지 않는다(실행 행은 started = 종료 미확인으로 남음). */
+  async #recordFailure(runId: string, failure: RunFailure): Promise<void> {
+    try {
+      await this.repository.failRun(runId, failure)
+    } catch (error) {
+      const reason = error instanceof DbWriteError ? error.message : '알 수 없는 오류'
+      this.#logger.warn(`수집 실행 실패 기록 저장 실패(실행 ${runId}): ${reason}`)
     }
   }
 
@@ -271,10 +330,15 @@ export class DiscoveryService {
 
   /** 키 확인 → Postgres 사전 점검 → Mongo 연결·인덱스 확인을 마친 뒤에만 클라이언트를 만든다. */
   async #prepareClient() {
+    return this.createClient(await this.#preflight(), this.rawLog)
+  }
+
+  /** 키 확인 → Postgres 사전 점검 → Mongo 연결·인덱스 확인. 통과하면 API 키를 돌려준다. */
+  async #preflight(): Promise<string> {
     const { apiKey } = this.youtube
     if (!apiKey) throw new Error(MISSING_API_KEY_MESSAGE)
     await this.repository.checkReady()
     await this.rawLog.ensureIndexes()
-    return this.createClient(apiKey, this.rawLog)
+    return apiKey
   }
 }

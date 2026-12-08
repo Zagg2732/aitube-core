@@ -49,13 +49,14 @@ const candidate = (channelId: string): typeof channelCandidates.$inferInsert => 
 })
 
 describe('discovery 스키마', () => {
-  it('discovery 스키마에 두 테이블과 최근 영상 인덱스가 있다', async () => {
+  it('discovery 스키마에 세 테이블(후보·영상·실행 기록)과 최근 영상 인덱스가 있다', async () => {
     const tables = await pool.query(
       "SELECT table_name FROM information_schema.tables WHERE table_schema = 'discovery' ORDER BY table_name",
     )
     expect(tables.rows.map((row) => row.table_name)).toEqual([
       'channel_candidates',
       'channel_videos',
+      'runs',
     ])
     const indexes = await pool.query(
       "SELECT indexdef FROM pg_indexes WHERE schemaname = 'discovery' AND indexname = 'channel_videos_channel_published_idx'",

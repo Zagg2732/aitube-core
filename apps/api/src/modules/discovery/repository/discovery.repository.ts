@@ -271,7 +271,9 @@ export class DiscoveryRepository {
     })
   }
 
-  /** 최근 업로드를 수집할 채널: REJECT가 아니고 업로드 재생목록이 있는 채널 */
+  /**
+   * 최근 업로드를 수집할 채널: 1차 REJECT가 아니고 업로드 재생목록이 있으며, 최신 관리자 판정이 승인·거절이 아닌 채널
+   */
   async listUploadTargets(): Promise<{ channelId: string; playlistId: string }[]> {
     const rows = await this.#db
       .select({
@@ -283,6 +285,13 @@ export class DiscoveryRepository {
         and(
           ne(channelCandidates.decision, 'reject'),
           isNotNull(channelCandidates.uploadsPlaylistId),
+          // 관리자 판정이 승인·거절이면 판정이 끝나 최근 영상이 더 필요 없다.
+          sql`coalesce((
+            select ${humanLabels.status} from ${humanLabels}
+            where ${humanLabels.channelId} = ${channelCandidates.channelId}
+            order by ${humanLabels.createdAt} desc, ${humanLabels.id} desc
+            limit 1
+          ), 'none') not in ('approved', 'rejected')`,
         ),
       )
       .orderBy(channelCandidates.channelId)

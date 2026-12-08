@@ -356,6 +356,21 @@ describe('DiscoveryService.fetchUploads', () => {
     })
   })
 
+  it('리포지토리가 대상에서 뺀 채널(2차 승인·거절 등)에는 playlistItems를 호출하지 않는다', async () => {
+    // UCsynthB가 판정 완료로 제외된 상황: 리포지토리가 A·C만 돌려준다
+    repository.listUploadTargets.mockResolvedValue([targets[0], targets[2]])
+    client.getRecentUploads.mockResolvedValue(list([playlistItem('v1')], T1))
+
+    const result = await service.fetchUploads()
+
+    expect(client.getRecentUploads.mock.calls.map(([playlistId]) => playlistId)).toEqual([
+      'UUsynthA',
+      'UUsynthC',
+    ])
+    expect(repository.upsertVideos.mock.calls.map(([id]) => id)).toEqual(['UCsynthA', 'UCsynthC'])
+    expect(result).toMatchObject({ targetCount: 2, calls: 2, succeeded: 2 })
+  })
+
   it('quotaExceeded면 그 채널에서 멈추고 중단 위치를 돌려준다', async () => {
     client.getRecentUploads
       .mockResolvedValueOnce(list([playlistItem('vA1')]))

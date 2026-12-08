@@ -691,6 +691,65 @@ describe('관리자 판정 이력(discovery.human_labels)', () => {
     expect(await repository.listHumanLabels('UC_fake_missing', 100)).toBeNull()
   })
 
+  it('업로드 수집 대상은 최신 관리자 판정이 승인·거절인 채널을 빼고, 미검토·보류만 남긴다(1차 reject·재생목록 없음 제외 유지)', async () => {
+    const ids = [
+      'UC_t_unreviewed',
+      'UC_t_hold',
+      'UC_t_approved',
+      'UC_t_rejected',
+      'UC_t_approved_then_hold',
+      'UC_t_hold_then_rejected',
+      'UC_t_same_time',
+      'UC_t_no_playlist',
+    ]
+    await repository.upsertChannels(
+      [
+        ...ids.map((id) => evaluated({ id, uploads: `UU${id.slice(2)}` })),
+        // 1차 reject는 관리자가 보류로 판정해도 대상이 아니다
+        evaluated({ id: 'UC_t_first_reject', subscriberCount: '10', uploads: 'UU_t_first_reject' }),
+      ],
+      T1,
+    )
+    await db
+      .update(channelCandidates)
+      .set({ uploadsPlaylistId: null })
+      .where(eq(channelCandidates.channelId, 'UC_t_no_playlist'))
+
+    const day = (n: number) => new Date(`2026-12-0${n}T00:00:00.000Z`)
+    const history: [string, 'approved' | 'on_hold' | 'rejected', Date][] = [
+      ['UC_t_hold', 'on_hold', day(1)],
+      ['UC_t_approved', 'approved', day(1)],
+      ['UC_t_rejected', 'rejected', day(1)],
+      // 판정이 바뀐 이력: 최신 기준(승인→보류는 다시 대상, 보류→거절은 제외)
+      ['UC_t_approved_then_hold', 'approved', day(1)],
+      ['UC_t_approved_then_hold', 'on_hold', day(2)],
+      ['UC_t_hold_then_rejected', 'on_hold', day(1)],
+      ['UC_t_hold_then_rejected', 'rejected', day(2)],
+      // 같은 시각이면 나중에 들어간 행(id)이 최신: 승인 다음 보류 → 대상
+      ['UC_t_same_time', 'approved', day(3)],
+      ['UC_t_same_time', 'on_hold', day(3)],
+      ['UC_t_no_playlist', 'on_hold', day(1)],
+      ['UC_t_first_reject', 'on_hold', day(1)],
+    ]
+    for (const [id, status, createdAt] of history) {
+      await db.insert(humanLabels).values({
+        ...label({ channelId: id, status, reasonCode: null, reasonText: `합성 ${status}` }),
+        createdAt,
+      })
+    }
+
+    expect((await repository.listUploadTargets()).map((target) => target.channelId)).toEqual([
+      channelId, // beforeEach 채널(미검토)
+      'UC_t_approved_then_hold',
+      'UC_t_hold',
+      'UC_t_same_time',
+      'UC_t_unreviewed',
+    ])
+    expect(
+      (await repository.listUploadTargets()).find((t) => t.channelId === 'UC_t_hold')?.playlistId,
+    ).toBe('UU_t_hold')
+  })
+
   it('프리뷰 쿼리 수는 채널·이력 수와 무관하다(이력 건수 집계가 채널별 N+1이 아님)', async () => {
     let queries = 0
     const counted = new DiscoveryRepository(

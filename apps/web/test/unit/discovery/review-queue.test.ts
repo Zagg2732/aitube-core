@@ -114,8 +114,8 @@ describe('2차 판정 대상·상태 탭(review-tabs)', () => {
     expect(reviewTargets(channels)).toHaveLength(6)
   })
 
-  it('탭 순서는 미검토·보류·승인·거절이고 ?status= 값이 없거나 잘못되면 미검토다', () => {
-    expect(REVIEW_TABS.map((tab) => tab.label)).toEqual(['미검토', '보류', '승인', '거절'])
+  it('탭 순서는 미검토·승인·보류·거절이고 ?status= 값이 없거나 잘못되면 미검토다', () => {
+    expect(REVIEW_TABS.map((tab) => tab.label)).toEqual(['미검토', '승인', '보류', '거절'])
     for (const value of ['unreviewed', 'on_hold', 'approved', 'rejected'] as const) {
       expect(parseReviewTab(value)).toBe(value)
     }

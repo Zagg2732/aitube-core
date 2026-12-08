@@ -114,7 +114,7 @@ export class DiscoveryRepository {
    */
   async checkReady(): Promise<void> {
     try {
-      await this.#db.execute(sql`select 1 from ${channelCandidates} limit 0`)
+      await this.#db.execute(sql`SELECT 1 FROM ${channelCandidates} LIMIT 0`)
     } catch (error) {
       throw new Error(
         `Postgres 사전 점검 실패(코드 ${pgErrorCode(error)}): DATABASE_URL 접속과 npm run db:migrate 적용 여부를 확인하세요.`,
@@ -163,7 +163,7 @@ export class DiscoveryRepository {
           .update(runs)
           .set({
             status: 'succeeded',
-            finishedAt: sql`now()`,
+            finishedAt: sql`NOW()`,
             ...summary,
             insertedCount: counts.inserted,
             updatedCount: counts.updated,
@@ -185,7 +185,7 @@ export class DiscoveryRepository {
         .update(runs)
         .set({
           status: 'failed',
-          finishedAt: sql`now()`,
+          finishedAt: sql`NOW()`,
           failureStage: stage,
           failureCode: code,
           ...counts,
@@ -214,7 +214,7 @@ export class DiscoveryRepository {
       .map(toChannelValues)
       .sort((a, b) => (a.channelId < b.channelId ? -1 : a.channelId > b.channelId ? 1 : 0))
     for (const { channelId, ...values } of rows) {
-      const changes = { ...values, lastFetchedAt: fetchedAt, updatedAt: sql`now()` }
+      const changes = { ...values, lastFetchedAt: fetchedAt, updatedAt: sql`NOW()` }
       const inserted = await tx
         .insert(channelCandidates)
         .values({ channelId, ...changes })
@@ -286,12 +286,12 @@ export class DiscoveryRepository {
           ne(channelCandidates.decision, 'reject'),
           isNotNull(channelCandidates.uploadsPlaylistId),
           // 관리자 판정이 승인·거절이면 판정이 끝나 최근 영상이 더 필요 없다.
-          sql`coalesce((
-            select ${humanLabels.status} from ${humanLabels}
-            where ${humanLabels.channelId} = ${channelCandidates.channelId}
-            order by ${humanLabels.createdAt} desc, ${humanLabels.id} desc
-            limit 1
-          ), 'none') not in ('approved', 'rejected')`,
+          sql`COALESCE((
+            SELECT ${humanLabels.status} FROM ${humanLabels}
+            WHERE ${humanLabels.channelId} = ${channelCandidates.channelId}
+            ORDER BY ${humanLabels.createdAt} DESC, ${humanLabels.id} DESC
+            LIMIT 1
+          ), 'none') NOT IN ('approved', 'rejected')`,
         ),
       )
       .orderBy(channelCandidates.channelId)
@@ -311,13 +311,13 @@ export class DiscoveryRepository {
         const channels = await tx
           .select()
           .from(channelCandidates)
-          .orderBy(sql`${channelCandidates.firstSeenAt} desc`, channelCandidates.channelId)
+          .orderBy(sql`${channelCandidates.firstSeenAt} DESC`, channelCandidates.channelId)
 
         const recent = tx
           .select()
           .from(channelVideos)
           .where(eq(channelVideos.channelId, channelCandidates.channelId))
-          .orderBy(sql`${channelVideos.publishedAt} desc nulls last`, channelVideos.videoId)
+          .orderBy(sql`${channelVideos.publishedAt} DESC NULLS LAST`, channelVideos.videoId)
           .limit(RECENT_VIDEO_LIMIT)
           .as('recent')
         const videos = await tx
@@ -331,9 +331,9 @@ export class DiscoveryRepository {
             lastFetchedAt: recent.lastFetchedAt,
           })
           .from(channelCandidates)
-          .innerJoinLateral(recent, sql`true`)
+          .innerJoinLateral(recent, sql`TRUE`)
           .where(ne(channelCandidates.decision, 'reject'))
-          .orderBy(sql`${recent.publishedAt} desc nulls last`, recent.videoId)
+          .orderBy(sql`${recent.publishedAt} DESC NULLS LAST`, recent.videoId)
 
         const byChannel = new Map<string, VideoRow[]>()
         for (const video of videos) {
@@ -461,7 +461,7 @@ export class DiscoveryRepository {
               signals: channel.signals,
               ruleVersion: channel.ruleVersion,
               evaluatedAt: channel.evaluatedAt,
-              updatedAt: sql`now()`,
+              updatedAt: sql`NOW()`,
             })
             .where(
               and(

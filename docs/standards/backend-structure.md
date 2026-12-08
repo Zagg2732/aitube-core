@@ -125,6 +125,9 @@ apps/api/
 
 - 파일은 `kebab-case` + 역할 접미사다. `.module`, `.controller`, `.service`, `.dto`(dto/), `.repository`, `.mapper`(repository/), `.schema`(schema/), `.client`·`.types`(client/), `.guard`(기능 guard/ 또는 범용 common/http/), `.pipe`(기능 pipe/ 또는 범용 common/http/), `.filter`, `.interceptor`, `.middleware`(common/http/)를 쓴다.
 - 기능 폴더 안에서 `*.guard.ts`는 `guard/`에만, `*.pipe.ts`는 `pipe/`에만 둔다. `guard/`·`pipe/`에는 각 접미사 파일만 둔다. 복수형 폴더(`guards/`·`pipes/`)와 기능 루트·다른 역할 폴더의 Guard·Pipe는 금지다.
+- **SQL 키워드 대문자**: Drizzle `` sql`…` `` 안에 직접 쓰는 SQL은 키워드·내장 함수를 대문자로 쓴다(`SELECT`, `FROM`, `WHERE`, `AND`, `OR`, `NOT`, `IN`, `IS`, `NULL`, `ORDER`, `GROUP`, `BY`, `DESC`, `ASC`, `NULLS`, `FIRST`, `LAST`, `LIMIT`, `TRUE`, `FALSE`, `COALESCE`, `COUNT`, `NOW`, `BTRIM`). 예: `` sql`${t.publishedAt} DESC NULLS LAST` ``. 테이블·컬럼은 `${table.column}` 보간으로만 참조하고, 문자열 리터럴 값(`'approved'` 등)은 그대로 둔다. 목록은 아키텍처 테스트의 `SQL_KEYWORDS`와 같게 유지한다.
+  - 예외(허용 목록 `SQL_KEYWORD_CASE_EXCEPTIONS`): `modules/discovery/schema/discovery.schema.ts`의 기존 CHECK 식. CHECK 식 문자열은 drizzle-kit 스냅샷과 같아야 해서 대문자로 바꾸면 마이그레이션이 생긴다. **다음 스키마 변경 때 함께 대문자화**하고 허용 목록에서 뺀다. 새 sql 조각은 스키마 파일에서도 대문자로 쓴다.
+- **`sql.raw`**: `modules/<기능>/schema/*.schema.ts`에서 **코드 상수로만** 쓴다(요청·DB·외부 값 금지, 인젝션 방지). 그 밖의 동적 값은 `` sql`…${값}…` `` 바인딩 파라미터로 넘긴다.
 - ESM 상대 import에는 `.js` 확장자를 붙인다. DI 생성자 인자에는 `@Inject(토큰 또는 클래스)`를 명시한다(테스트 변환기에서도 동작하게).
 
 ## 9. 테스트

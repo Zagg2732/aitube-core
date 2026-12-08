@@ -430,6 +430,128 @@ function checkCommonPurity(files: readonly SourceFile[]): string[] {
 
 // ── 실제 src 로딩 ────────────────────────────────────────
 
+/** 대문자로 써야 하는 SQL 키워드·내장 함수. 구조 표준 §8 목록과 같게 유지한다 */
+const SQL_KEYWORDS = [
+  'SELECT',
+  'FROM',
+  'WHERE',
+  'AND',
+  'OR',
+  'NOT',
+  'IN',
+  'IS',
+  'NULL',
+  'ORDER',
+  'GROUP',
+  'BY',
+  'DESC',
+  'ASC',
+  'NULLS',
+  'FIRST',
+  'LAST',
+  'LIMIT',
+  'TRUE',
+  'FALSE',
+  'COALESCE',
+  'COUNT',
+  'NOW',
+  'BTRIM',
+]
+const SQL_KEYWORD_PATTERN = new RegExp(`\\b(?:${SQL_KEYWORDS.join('|')})\\b`, 'gi')
+
+/**
+ * 대문자 규칙 예외(명시적 허용 목록). 기존 CHECK 식은 drizzle-kit 스냅샷과 같아야 해서
+ * 대문자로 바꾸면 마이그레이션이 생긴다. 다음 스키마 변경 때 함께 대문자화하고 목록에서 뺀다.
+ */
+const SQL_KEYWORD_CASE_EXCEPTIONS = ['modules/discovery/schema/discovery.schema.ts']
+
+/** sql.raw를 쓸 수 있는 파일: 기능 schema/*.schema.ts(코드 상수만) */
+const SQL_RAW_ALLOWED = /^modules\/[a-z0-9-]+\/schema\/[^/]+\.schema\.ts$/
+
+/** 위치 i의 `${`부터 짝이 맞는 `}` 다음 위치(보간 안의 문자열·중첩 템플릿 포함) */
+function skipInterpolation(code: string, start: number): number {
+  let depth = 0
+  let index = start + 1
+  while (index < code.length) {
+    const char = code[index]
+    if (char === "'" || char === '"') {
+      index += 1
+      while (index < code.length && code[index] !== char) index += code[index] === '\\' ? 2 : 1
+    } else if (char === '`') {
+      index += 1
+      while (index < code.length && code[index] !== '`') {
+        if (code[index] === '\\') index += 2
+        else if (code[index] === '$' && code[index + 1] === '{')
+          index = skipInterpolation(code, index)
+        else index += 1
+      }
+    } else if (char === '{') {
+      depth += 1
+    } else if (char === '}') {
+      depth -= 1
+      if (depth === 0) return index + 1
+    }
+    index += 1
+  }
+  return index
+}
+
+/**
+ * sql`…`(sql<T>`…` 포함) 템플릿의 SQL 부분. `${…}` 보간과 '…' 문자열 리터럴은 공백으로 바꿔 검사에서 뺀다.
+ */
+function extractSqlTemplates(source: string): string[] {
+  const code = stripComments(source)
+  const templates: string[] = []
+  for (const match of code.matchAll(/\bsql(?:<[^>`]*>)?`/g)) {
+    let index = (match.index ?? 0) + match[0].length
+    let text = ''
+    while (index < code.length && code[index] !== '`') {
+      if (code[index] === '\\') {
+        index += 2
+      } else if (code[index] === '$' && code[index + 1] === '{') {
+        index = skipInterpolation(code, index)
+        text += ' '
+      } else {
+        text += code[index]
+        index += 1
+      }
+    }
+    templates.push(text.replace(/'(?:[^']|'')*'/g, ' '))
+  }
+  return templates
+}
+
+/** sql 템플릿의 SQL 키워드는 대문자(단어 경계, 리터럴·보간 제외). 허용 목록 파일은 건너뛴다 */
+function checkSqlKeywordCase(
+  files: readonly SourceFile[],
+  exceptions: readonly string[] = SQL_KEYWORD_CASE_EXCEPTIONS,
+): string[] {
+  const violations: string[] = []
+  for (const file of files) {
+    if (exceptions.includes(file.path)) continue
+    for (const sqlText of extractSqlTemplates(file.source)) {
+      for (const [word] of sqlText.matchAll(SQL_KEYWORD_PATTERN)) {
+        if (word !== word.toUpperCase()) {
+          violations.push(`${file.path}: sql 템플릿 키워드 '${word}'는 대문자로 쓴다`)
+        }
+      }
+    }
+  }
+  return violations
+}
+
+/** '…'·"…" 문자열 리터럴 내용을 지운다(문자열 속 언급 오탐 방지) */
+const maskQuotedStrings = (code: string) =>
+  code.replace(/'(?:[^'\\\n]|\\.)*'|"(?:[^"\\\n]|\\.)*"/g, "''")
+
+/** sql.raw는 기능 schema/*.schema.ts에서만(코드 상수만) 쓴다. 그 밖의 동적 값은 sql`${값}` 바인딩으로 */
+function checkSqlRawLocation(files: readonly SourceFile[]): string[] {
+  return files
+    .filter((file) => !SQL_RAW_ALLOWED.test(file.path))
+    .filter((file) => /\bsql\.raw\s*\(/.test(maskQuotedStrings(stripComments(file.source))))
+    .map((file) => `${file.path}: sql.raw는 modules/<기능>/schema/*.schema.ts에서만 쓴다`)
+}
+
 function loadSourceTree(root: string): { files: SourceFile[]; emptyDirs: string[] } {
   const files: SourceFile[] = []
   const emptyDirs: string[] = []
@@ -529,6 +651,17 @@ describe('apps/api 구조 규칙 — 실제 src 검사', () => {
 
   it('B-5 common/은 modules를 import하지 않고 도메인 이름을 하드코딩하지 않는다', () => {
     expect(checkCommonPurity(tree.files)).toEqual([])
+  })
+
+  it('sql 템플릿의 SQL 키워드는 대문자다(허용 목록: 기존 CHECK 식 스키마 파일)', () => {
+    expect(checkSqlKeywordCase(tree.files)).toEqual([])
+    // 허용 목록은 실제로 있는 파일만 가리킨다(파일이 사라지면 목록도 정리)
+    const paths = tree.files.map((item) => item.path)
+    for (const path of SQL_KEYWORD_CASE_EXCEPTIONS) expect(paths).toContain(path)
+  })
+
+  it('sql.raw는 기능 schema/*.schema.ts에서만 쓴다', () => {
+    expect(checkSqlRawLocation(tree.files)).toEqual([])
   })
 })
 
@@ -993,6 +1126,79 @@ describe('apps/api 구조 규칙 — 합성 위반 사례 자체 검증', () => 
       "common/util/a.ts: 도메인 이름 'health' 하드코딩 금지",
       "common/util/b.ts: 도메인 이름 'auth' 하드코딩 금지",
       "common/util/c.ts: 도메인 이름 'auth' 하드코딩 금지",
+    ])
+  })
+})
+
+describe('SQL 작성 규칙 — 합성 사례 자체 검증', () => {
+  /** 합성 소스의 템플릿 보간은 #{…}로 적고 여기서 \#{…}로 바꾼다(문자열 속 \#{ 경고 회피) */
+  const src = (lines: string[]) => lines.join('\n').replaceAll('#{', `$${'{'}`)
+
+  it('sql 템플릿의 소문자·대소문자 섞인 키워드를 잡고, 문자열 리터럴·보간·식별자 일부·주석은 무시한다', () => {
+    const files = [
+      file(
+        'modules/x/repository/x.repository.ts',
+        src([
+          'const a = sql`select 1 from #{t} limit 0`',
+          'const b = sql<number>`Count(*)`',
+          'const c = sql`#{t.at} desc nulls last`',
+        ]),
+      ),
+      file(
+        'modules/x/repository/ok.repository.ts',
+        src([
+          // 대문자, 리터럴 속 소문자, 보간 속 소문자, 식별자 일부(reason_code의 in 등), 주석
+          "const a = sql`SELECT #{t.order} FROM #{t} WHERE #{t.s} IN ('and', 'or', 'not in') AND reason_code IS NULL`",
+          'const b = sql`#{inList(values.map((v) => `select #{v}`))} DESC`',
+          '// sql`select from where`',
+          "const c = 'select from' + `order by`",
+        ]),
+      ),
+    ]
+    expect(checkSqlKeywordCase(files)).toEqual([
+      "modules/x/repository/x.repository.ts: sql 템플릿 키워드 'select'는 대문자로 쓴다",
+      "modules/x/repository/x.repository.ts: sql 템플릿 키워드 'from'는 대문자로 쓴다",
+      "modules/x/repository/x.repository.ts: sql 템플릿 키워드 'limit'는 대문자로 쓴다",
+      "modules/x/repository/x.repository.ts: sql 템플릿 키워드 'Count'는 대문자로 쓴다",
+      "modules/x/repository/x.repository.ts: sql 템플릿 키워드 'desc'는 대문자로 쓴다",
+      "modules/x/repository/x.repository.ts: sql 템플릿 키워드 'nulls'는 대문자로 쓴다",
+      "modules/x/repository/x.repository.ts: sql 템플릿 키워드 'last'는 대문자로 쓴다",
+    ])
+  })
+
+  it('허용 목록은 지정한 파일만 건너뛴다', () => {
+    const lower = src(['const a = sql`#{t.s} is null`'])
+    const files = [
+      file('modules/x/schema/x.schema.ts', lower),
+      file('modules/y/schema/y.schema.ts', lower),
+    ]
+    expect(checkSqlKeywordCase(files, ['modules/x/schema/x.schema.ts'])).toEqual([
+      "modules/y/schema/y.schema.ts: sql 템플릿 키워드 'is'는 대문자로 쓴다",
+      "modules/y/schema/y.schema.ts: sql 템플릿 키워드 'null'는 대문자로 쓴다",
+    ])
+  })
+
+  it('sql.raw를 schema/*.schema.ts 밖(리포지토리·서비스·common·src 루트·다른 폴더의 schema 이름)에서 쓰면 잡고, 주석·문자열 속 언급은 무시한다', () => {
+    const raw = "const a = sql.raw('1')"
+    const files = [
+      file('modules/x/schema/x.schema.ts', raw),
+      file('modules/x/schema/other.schema.ts', 'sql.raw (`x`)'),
+      file('modules/x/repository/x.repository.ts', raw),
+      file('modules/x/x.service.ts', 'const q = sql.raw(input)'),
+      file('modules/x/domain/x.schema.ts', raw),
+      file('common/database/x.ts', raw),
+      file('app.module.ts', raw),
+      file(
+        'modules/x/repository/ok.repository.ts',
+        "// sql.raw('주석')\nconst s = 'sql.raw(문자열)'",
+      ),
+    ]
+    expect(checkSqlRawLocation(files)).toEqual([
+      'modules/x/repository/x.repository.ts: sql.raw는 modules/<기능>/schema/*.schema.ts에서만 쓴다',
+      'modules/x/x.service.ts: sql.raw는 modules/<기능>/schema/*.schema.ts에서만 쓴다',
+      'modules/x/domain/x.schema.ts: sql.raw는 modules/<기능>/schema/*.schema.ts에서만 쓴다',
+      'common/database/x.ts: sql.raw는 modules/<기능>/schema/*.schema.ts에서만 쓴다',
+      'app.module.ts: sql.raw는 modules/<기능>/schema/*.schema.ts에서만 쓴다',
     ])
   })
 })

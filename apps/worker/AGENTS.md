@@ -7,6 +7,7 @@ api와 다른 점은 정본 §12에 있다. 요약하면 다음과 같다.
 - `src` 루트에는 `main.ts`와 `app.module.ts`(`WorkerAppModule`)만 둔다. ROLE과 CLI는 없다.
 - 설정은 `src/common/config/`에서만 읽는다. 비밀은 저장소 밖 env 파일에 둔다(`WORKER_ENV_FILE`, 기본 `~/.config/aitube-worker/env`, 권한 0600 이하). 토큰과 Redis 비밀번호는 로그·오류에 싣지 않는다.
 - DB에 접근하지 않는다. 상태는 api를 거친다.
+- 가독성·선언 순서·코드 안 명명은 [`docs/standards/code-style.md`](../../docs/standards/code-style.md)를 따른다.
 - 테스트는 `test/unit`만 쓴다. env 파일은 임시 디렉터리에만 만들고, 실제 `~/.config/aitube-worker`는 만들거나 고치지 않는다.
 
 ## 명령 (저장소 루트)

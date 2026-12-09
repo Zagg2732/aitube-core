@@ -4,6 +4,7 @@
 
 - 요약: [`apps/api/AGENTS.md`](../../apps/api/AGENTS.md)
 - 검수 게이트: [`backend-review-checklist.md`](./backend-review-checklist.md)
+- 코드 스타일(가독성·선언 순서·코드 안 명명, 모든 앱 공용): [`code-style.md`](./code-style.md)
 - 자동 강제: `apps/api/test/unit/architecture.test.ts`
 
 다른 문서와 충돌하면 이 문서가 우선한다. 규칙을 바꿀 때는 이 문서, 요약, 체크리스트, 아키텍처 테스트를 같은 변경에서 함께 고친다.
@@ -77,7 +78,27 @@ apps/api/
 
 - 이름은 공개 HTTP 동작과 대상이 드러나게 작성한다. 상태를 바꾸지 않는 단건·요약 조회는 `get<Target>`, 목록 조회는 `get<Target>List`를 사용한다. 예를 들어 `getPreview()`, `getRawLogList(entityId)`, `getRawLog(id)`다.
 - 상태 변경은 `create`, `update`, `delete` 또는 `approveChannel`처럼 실제 동작을 나타내는 도메인 동사를 쓴다. `preview()`처럼 명사만으로 동작이 모호한 공개 Service 메서드는 사용하지 않는다.
+- 이 절은 [code-style.md](./code-style.md) 3.2 접두사 규칙의 예외다. Controller가 호출하는 Service 공개 메서드 전체(조회 `get<Target>`·`get<Target>List`(대상이 없으면 404)와 상태 변경 도메인 동사)에는 code-style 3.2 표 대신 이 절이 우선한다.
 - 이 규칙은 Controller가 호출하는 공개 Service 경계에만 적용한다. Repository의 `find`·`load` 용례, CLI 진입점, 비공개 Service 메서드에는 확대 적용하지 않는다.
+
+## 3.2 코드 규칙: 검증·불변식·실패 처리·주석
+
+운영에서 실제로 생기는 실패만 다루고, 이미 보장된 것은 다시 확인하지 않는다. 검수는 [체크리스트 E절](./backend-review-checklist.md#e-코드-간결성시험-필수)로 판정한다.
+
+- **G1 검증 위치**: 검증은 신뢰가 바뀌는 첫 소비 지점에서 조건당 한 번 한다. 경계는 외부 HTTP 입력, 환경 변수·비밀 파일, 외부 API·Mongo 응답, 워커가 받는 api 응답, 그리고 DB에서 읽은 값 중 DB 제약이 계약만큼 보장하지 않는 것이다.
+  - 형식·대응 관계·현재 상태는 서로 다른 조건이라 각자의 책임 위치에서 한 번씩 검사한다. DTO 형식 검증과 잠금 안의 lease 판정은 중복이 아니다. 워커가 claim 200 응답의 jobKey·세대를 요청과 대조하는 것도 형식과 다른 대응 관계 조건이다(대조 한 곳, 불일치 대표 시험 1개).
+  - 같은 조건을 다음 계층에서 다시 검사하지 않는다. 예: DTO 뒤 Service의 같은 zod 검사, 워커가 송신 전에 자기 요청 본문을 검증하는 것.
+- **G2 재검사 금지**: 우리 코드가 만든 값과, 앞선 검증·타입·DB 제약이 보장한 값은 다시 검사하지 않는다. 생성 직후 형식 자가 확인, 서버가 직접 조립한 응답의 `schema.parse`, 같은 조건을 OR로 잇는 것이 여기에 해당한다.
+  - 보장 범위가 계약보다 좁으면 G3에 따라 보장을 먼저 넓히고 그다음에 검사를 지운다(제약 먼저, 삭제 나중). 예: outbox 발행 전 재파싱은 DB 제약이 계약(길이 200, generation ≥ 1 등)과 같아진 뒤에 지운다. DB가 내용을 보장하지 않는 JSONB 필드는 그 쓰기 계약을 먼저 완결한다.
+  - TS 타입을 좁히기 위해서만 필요한 분기는 허용한다. 단 그 분기에 throw 전용 오류나 시험을 붙이지 않는다.
+- **G3 불변식은 DB 제약으로**: 모든 쓰기 경로(CLI·수동 SQL·마이그레이션)에 걸리는 영속 불변식은 PK·FK·UNIQUE·CHECK로 두고, 코드에서 같은 불변식을 재조회·재파싱하지 않는다. 동시성, lease, 영수증 replay, 설정 행 없음(마이그레이션 누락)처럼 실행 중에 바뀌거나 빠질 수 있는 상태는 잠금 트랜잭션 안에서 판정한다.
+- **G4 실제 실패만 처리**: 실패 처리는 운영에서 어떻게 생기는지 한 문장으로 말할 수 있을 때만 둔다. 허용하는 원인은 네트워크, 시간 초과, 401·429·5xx, 동시 실행, 재전송, 배포·마이그레이션 누락, 프로세스 재시작이다.
+  - 정상 API나 운영 이벤트로는 만들 수 없어 DB 직접 INSERT나 합성 객체로만 재현되는 상태는 불가능 경로다. 처리 코드도 시험도 두지 않는다. 협력 객체를 대신하는 가짜 저장소는 이 합성 객체에 해당하지 않고, DB 제약 자체를 시험하는 직접 INSERT는 예외다.
+  - 불가능 경로를 막는 throw가 오히려 외부 입력을 잡히지 않은 500으로 만들면 지운다. 예: 정규 JSON의 유한수 throw는 `1e400` 본문을 500으로 만들고, 지우면 digest 불일치 422나 스키마 400으로 끝난다.
+  - 판정이 끝난 뒤의 부수 정리(예: `response.body?.cancel()`)는 `.catch(() => {})` 한 줄로 두고 전용 시험을 두지 않는다.
+- **G5 주석**: 주석은 코드로 드러나지 않는 "왜"만 적는다. 예: 보안상 이유(`redirect: 'manual'`), 순서 제약(원본 먼저 저장). 상태 코드 표와 흐름 설명은 계약 파일이나 `docs/standards`의 정본 한 곳에만 쓰고, 다른 곳에서는 링크만 건다.
+- **판정 방법**: 새 검사·분기마다 입력 출처를 거슬러 올라간다. 같은 조건을 이미 검사하거나 보장한 곳(생성자, 파서, DB 제약)이 있으면 위반이고, 그 위치를 파일:줄로 적는다. 실패 처리는 운영에서 생기는 경로를 한 문장으로 적지 못하면 위반이다.
+- **기존 코드**: 이 절과 §9 T1~T4보다 먼저 들어온 코드·시험·검증 명령(예: §7 후속 잡 params 대조, §12 워커 요청 본문 검증, Ticket 번호 `verify:N`)은 별도 정리 Ticket에서 맞춘다. 새 diff는 이 규칙을 따른다.
 
 ## 4. import 경계 (자동 강제)
 
@@ -132,11 +153,13 @@ apps/api/
 - 작업 상태의 원천은 Postgres다. **업무 트랜잭션**(잡 생성·상태 변경)은 큐에 직접 넣지 않고 같은 트랜잭션에 Outbox 행만 쓴다(이중 쓰기 금지).
 - 큐 발행은 이미 커밋된 Outbox 행을 처리하는 **relay(디스패처)의 잠금 트랜잭션** 안에서만 허용한다: `SELECT … WHERE relayed_at IS NULL ORDER BY id LIMIT n FOR UPDATE SKIP LOCKED` → 행마다 발행 → 발행이 성공한 행만 `relayed_at = NOW()` → 커밋. 실패하면 배치를 롤백하고 다음 주기에 같은 jobId(`<job_key>-g<generation>`)로 다시 발행해 큐가 중복을 흡수한다(at-least-once). relay는 ROLE=jobs에서만 돈다(`modules/pipeline`의 `PipelineRelayService`·`client/job-queue.client.ts`).
 - **워커 lease(claim·heartbeat, fencing)**: 워커는 실행 전에 `POST /internal/jobs/:jobKey/claim`으로 lease를 받고 `…/heartbeat`로 연장한다(ROLE=api, `modules/pipeline`의 `WorkerAuthGuard`·`PipelineInternalController`·`PipelineLeaseService`). 판정은 잡 행을 `SELECT … FOR UPDATE`로 잠근 뒤 주입된 서버 시계(`LEASE_CLOCK`) 값 하나로 한다(DB `NOW()`·워커 시계 미사용, 유효 조건은 `만료 시각 > now`). claim 200만 `lease_epoch`·`attempt`를 올린다. 워커 토큰(`pipeline.workers`)과 lease 토큰은 SHA-256 해시만 저장하고 원문은 등록 CLI 출력·claim 응답에서 한 번만 준다. 거절 응답은 계약(`@aitube/job-contracts` lease)의 사유만 담고 세부 원인은 서버 로그에만 남긴다.
-- **완료(complete)·영수증**: 워커는 결과를 `POST /internal/jobs/:jobKey/complete`로 낸다(`PipelineCompletionService`·`JobCompletionRepository`). 서버는 잠그기 전에 `@aitube/job-contracts`의 `resultDigest`(키 정렬 정규 JSON의 SHA-256)로 digest를 다시 계산해 다르면 422로 끝내고, 잡 행 `FOR UPDATE` 뒤 lease 판정(`leaseMismatches`, heartbeat와 같은 조건)을 한다. 승인되면 한 트랜잭션에서 결과 리비전(불변, UPDATE 경로 없음) → 완료 영수증(`(job_key, generation)` 유일) → 잡 `COMPLETED`·lease 정리 → 후속 잡 INSERT(`ON CONFLICT DO NOTHING`, 새로 만들 때만 outbox)를 쓴다. 같은 lease·같은 digest 재전송은 기존 영수증을 200으로 다시 준다(멱등). 후속 summarize 잡의 요약 모델은 DB 설정(`pipeline.pipeline_settings` 단일 행, CLI `settings:summary-model`)에서 읽고, job_key는 `summarize-<videoId 11자>-<whisperModel>--<encodeURIComponent(summaryModel)>`다(`@aitube/job-contracts` `summarizeJobKey`, 콜론 없음, 세 값과 전역 1:1). 그래도 같은 키의 잡이 다른 params로 있으면 완료 전체를 롤백한다.
+- **완료(complete)·영수증**: 워커는 결과를 `POST /internal/jobs/:jobKey/complete`로 낸다(`PipelineCompletionService`·`JobCompletionRepository`). 서버는 잠그기 전에 `@aitube/job-contracts`의 `resultDigest`(키 정렬 정규 JSON의 SHA-256)로 digest를 다시 계산해 다르면 422로 끝내고, 잡 행 `FOR UPDATE` 뒤 lease 판정(`leaseMismatches`, heartbeat와 같은 조건)을 한다. 승인되면 한 트랜잭션에서 결과 리비전(불변, UPDATE 경로 없음) → 완료 영수증(`(job_key, generation)` 유일) → 잡 `COMPLETED`·lease 정리 → 후속 잡 INSERT(`ON CONFLICT DO NOTHING`, 새로 만들 때만 outbox)를 쓴다. 같은 lease·같은 digest 재전송은 기존 영수증을 200으로 다시 준다(멱등). 후속 summarize 잡의 요약 모델은 DB 설정(`pipeline.pipeline_settings` 단일 행, CLI `settings:summary-model`)에서 읽고, job_key는 `summarize-<videoId 11자>-<whisperModel>--<encodeURIComponent(summaryModel)>`다(`@aitube/job-contracts` `summarizeJobKey`, 콜론 없음, 세 값과 전역 1:1). 키가 같으면 params도 같으므로 이미 있는 잡의 params를 다시 대조하지 않는다(§3.2 G2).
 - **본문 한도**: JSON 본문은 전역 기본(body-parser 100kb)을 유지하고, complete 경로만 `COMPLETE_BODY_LIMIT_BYTES`(16MB)다. `main.ts`의 `configureBodyParsers`가 Nest `useBodyParser`로 complete 전용 파서(POST·JSON·Bearer 헤더 형식일 때만)를 기본 파서보다 먼저 등록한다. 새 경로의 한도를 넓힐 때도 전역 한도를 올리지 않고 이 함수에 경로를 더한다.
 - 작업 payload에는 식별자와 최소 파라미터만 넣는다. 엔티티 전체 객체, 비밀 값, 개인정보를 넣지 않는다.
 
 ## 8. 명명
+
+이 절은 파일·폴더·SQL·DI 명명만 다룬다. 함수·변수·클래스 이름과 선언 순서·가독성은 [`code-style.md`](./code-style.md)를 따른다.
 
 - 파일은 `kebab-case` + 역할 접미사다. `.module`, `.controller`, `.service`, `.dto`(dto/), `.repository`, `.mapper`(repository/), `.schema`(schema/), `.client`·`.types`(client/), `.guard`(기능 guard/ 또는 범용 common/http/), `.pipe`(기능 pipe/ 또는 범용 common/http/), `.filter`, `.interceptor`, `.middleware`(common/http/)를 쓴다.
 - 기능 폴더 안에서 `*.guard.ts`는 `guard/`에만, `*.pipe.ts`는 `pipe/`에만 둔다. `guard/`·`pipe/`에는 각 접미사 파일만 둔다. 복수형 폴더(`guards/`·`pipes/`)와 기능 루트·다른 역할 폴더의 Guard·Pipe는 금지다.
@@ -153,6 +176,24 @@ apps/api/
 - `test/http/<기능>.http.test.ts`: `Test.createTestingModule({ imports: [실제 모듈] }).overrideProvider(…).useValue(…)`로 만든 앱을 `listen(0, '127.0.0.1')`로 띄운다.
 - `test/db/*.db.test.ts`: 실제 Postgres·Mongo 통합 테스트. `npm run verify:db`(격리 Compose 프로젝트)로만 실행한다.
 - 테스트 설명은 한글로 쓰고, 데이터는 합성만 쓴다(`test/fixtures/`). 손으로 만든 가짜 Nest 모듈 대신 실제 모듈 + `overrideProvider`를 쓴다. 고정 포트(3000·3001)·사용자 DB·실제 외부 API를 쓰지 않는다.
+- **T1 층별 단일 책임**: 한 업무 분기는 그 분기를 표현할 수 있는 가장 낮은 층 한 곳에서만 망라한다. 위층은 연결이 맞는지와 그 층에서만 생기는 효과만 확인한다.
+
+| 층                   | 책임                                                                                     | 하지 않는 것                                                           |
+| -------------------- | ---------------------------------------------------------------------------------------- | ---------------------------------------------------------------------- |
+| 계약 패키지          | 스키마, 키 생성, 정규화, digest 규칙의 대표·경계 사례, 실제 결함 회귀 사례               | 정규식이 이미 보장하는 성질의 전수 조합                                |
+| 도메인 단위          | 순수 판정 함수의 분기 망라                                                               | DB·HTTP·로그                                                           |
+| 설정·클라이언트 단위 | env 파서, 외부 프로토콜 실패 매핑(시간 초과, 401·429·5xx, 3xx, 응답 계약 위반 대표)      | 송신 전 자기 검증, 정리 실패, 공용 코드를 쓰는 경로마다 같은 규칙 반복 |
+| Service 단위         | 도메인에 없는 흐름 결정만(사전 점검 순서, 저장소를 부르지 않는 조건). 단순 위임은 생략   | 도메인 분기 재현                                                       |
+| HTTP 통합            | 배선: 가드(401·`no-store`), DTO 400 대표, 본문 한도, 정상 응답 계약 1개와 대표 오류 매핑 | 인메모리 가짜 저장소로 상태 머신 재구현, 업무 분기 망라                |
+| DB·큐 통합           | 잠금, 경합, 원자성·롤백, 멱등 재전송, 제약, outbox 발행·기록 순서                        | 도메인 거절 분기를 행만 바꿔 반복, 정상 경로로는 생길 수 없는 손상 행  |
+
+- 비밀 미노출은 출력 채널(HTTP 응답, 로그, 오류, DB)마다 대표 사례 하나씩만 둔다.
+- **T2 조합과 경계**: `it.each`와 루프의 각 행은 서로 다른 분기, 독립 조건(예: 권한 비트), 경계, 또는 실제 결함 회귀를 맡는다. 판정 질문은 "이 행을 빼면 어떤 회귀를 놓치는가"이고, 답이 없는 행은 위반이다. 고정된 개수 상한은 두지 않는다. 공용 파서(예: `readIntInRange`)의 형식 오류는 파서 시험 한 곳에서만 다루고, 각 변수는 기본값과 경계만 확인한다.
+- **T3 행위 단정**: 상태 코드, 응답 계약, DB 최종 상태, 종료 코드, 비밀 미노출, 부작용 차단(미호출, 행 0건)을 단정한다. 다음은 단정하지 않는다.
+  - 로그 문장 전체 일치. 식별자나 사유 코드가 들어 있는지 확인하는 것은 허용한다.
+  - 업무 효과가 없는 호출 순서·횟수. 원본 저장과 가공 데이터 쓰기, 발행과 `relayed_at` 기록처럼 업무 효과를 결정하는 순서는 검증한다.
+  - 가짜 객체가 제대로 동작하는지 확인하는 메타 시험.
+- **T4 검증 명령**: Ticket 번호가 붙은 `verify:N`과 `scripts/verify-<티켓>.mjs`는 새로 만들지 않는다. 기존 `verify`·`verify:db`와 Vitest 파일 지정(`npm run -w @aitube/api test -- <파일>`)으로 실행하고, 보고서에 실행한 명령을 적는다. 새 인프라 종류가 처음 필요할 때만 대상 이름의 공용 명령(예: `verify:queue`)을 두고, 같은 인프라는 기존 명령을 넓힌다.
 
 ## 10. 마이그레이션
 
@@ -167,17 +208,18 @@ apps/api/
 
 1. **필독 경로**: `apps/api/AGENTS.md`, `docs/standards/backend-structure.md`, `docs/standards/backend-review-checklist.md`
 2. **파일 경계**: 생성·수정·이동·삭제할 정확한 경로와 소유 기능. 그 밖의 파일을 고쳐야 하면 이유와 증거를 보고한다.
-3. **검증 DoD**: `npm run verify`, `npm run verify:db`(DB 관련 시) exit 0, 격리 리소스 잔여 0, 실행할 Vitest 명령과 기대 결과
+3. **검증 DoD**: `npm run verify`, `npm run verify:db`(DB 관련 시) exit 0, 격리 리소스 잔여 0, 실행할 Vitest 명령과 기대 결과. Ticket 번호 명령·스크립트는 만들지 않는다(§9 T4)
 4. **마이그레이션 증거**: 스키마 변경이면 생성·리뷰한 SQL, 아니면 10절의 무변경 증거
 5. **기준 diff**: 기준 커밋과 `git diff --stat <기준>` + 신규 파일 목록. 검수는 이 범위 전체(신규 파일 포함)에 체크리스트를 적용한다.
+6. **요구 수준의 절제**: "fail-closed", "빠짐없이", 변이·실패 목록은 외부 입력과 실제 장애 지점(§3.2 G1·G4)에만 쓴다. 우리 코드가 만든 값이나 불가능 경로에는 쓰지 않는다.
 
 ## 12. 워커 앱 (`apps/worker`)
 
-`@aitube/worker`는 호스트 네이티브 감독 프로세스다. 이 문서의 구조·계층·DI·명명·테스트 규칙을 그대로 따르고, 다른 점만 여기에 적는다. 요약은 [`apps/worker/AGENTS.md`](../../apps/worker/AGENTS.md), 자동 강제는 `apps/worker/test/unit/architecture.test.ts`다.
+`@aitube/worker`는 호스트 네이티브 감독 프로세스다. 이 문서의 구조·계층·코드(§3.2)·DI·명명·테스트 규칙을 그대로 따르고, 다른 점만 여기에 적는다. 요약은 [`apps/worker/AGENTS.md`](../../apps/worker/AGENTS.md), 자동 강제는 `apps/worker/test/unit/architecture.test.ts`다.
 
 - **기동 방식**: HTTP 없이 `NestFactory.createApplicationContext(WorkerAppModule)`로 뜬다. ROLE 분기와 `cli.ts`가 없으므로 `src` 루트에는 `main.ts`·`app.module.ts`만 둔다. `main.ts`는 `enableShutdownHooks(['SIGTERM','SIGINT'], { useProcessExit: true })`를 쓴다. 정리를 마친 뒤 같은 신호로 자신을 다시 죽이지 않고 코드 0으로 끝난다.
 - **저장소 접근 없음**: DB·Mongo 모듈과 `schema/`·`repository/`를 두지 않는다. 상태는 api의 내부 API(claim·heartbeat·complete)로만 바꾼다.
-- **api 클라이언트**: 내부 API 호출은 `modules/job/client/job-api.client.ts`(`JobApiClient`)가 맡는다. Node 내장 `fetch`만 쓰고 요청 본문·응답을 `@aitube/job-contracts` lease 스키마로 검증한다. 응답은 결과 유니온(claim: granted·superseded·lease-active·not-found, heartbeat: extended·lease-lost·not-found, 공통 unauthorized(401)·unavailable(429·5xx·네트워크·시간 초과))으로 돌려주고, 2xx 계약 위반·예상 밖 상태 코드·3xx(리다이렉트를 따라가지 않음)는 `JobApiError`로 던진다. 재시도는 하지 않는다(호출자 정책). 워커 토큰 형식은 api 가드·`worker:register`와 같은 계약 상수 `WORKER_TOKEN_PATTERN`이다.
+- **api 클라이언트**: 내부 API 호출은 `modules/job/client/job-api.client.ts`(`JobApiClient`)가 맡는다. Node 내장 `fetch`만 쓰고 응답을 `@aitube/job-contracts` lease 스키마로 검증한다. 요청 본문은 워커가 만든 값이라 송신 전에 검증하지 않는다(§3.2 G1·G2). 응답은 결과 유니온(claim: granted·superseded·lease-active·not-found, heartbeat: extended·lease-lost·not-found, 공통 unauthorized(401)·unavailable(429·5xx·네트워크·시간 초과))으로 돌려주고, 2xx 계약 위반·예상 밖 상태 코드·3xx(리다이렉트를 따라가지 않음)는 `JobApiError`로 던진다. 재시도는 하지 않는다(호출자 정책). 워커 토큰 형식은 api 가드·`worker:register`와 같은 계약 상수 `WORKER_TOKEN_PATTERN`이다.
 - **설정**: `src/common/config/worker-config.ts`가 `process.env`와 `process.loadEnvFile`을 쓰는 유일한 위치다. `WorkerConfigModule`이 `WORKER_CONFIG`·`WORKER_VERSION`을 제공한다. 워커는 역할이 하나라 설정 전체를 기동 때 한 번에 검증한다(fail-closed). 오류 메시지에는 변수 이름과 허용 형식만 싣는다(값·파일 경로 없음).
 
 | 설정                    | 규칙                                                                                                           |

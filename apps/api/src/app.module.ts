@@ -7,6 +7,7 @@ import { MongoModule } from './common/mongo/mongo.module.js'
 import { AdminAuthModule } from './modules/admin-auth/admin-auth.module.js'
 import { DiscoveryModule } from './modules/discovery/discovery.module.js'
 import { HealthModule } from './modules/health/health.module.js'
+import { PipelineModule } from './modules/pipeline/pipeline.module.js'
 import { StatusModule } from './modules/status/status.module.js'
 
 /** HTTP 앱 조립: 인프라·기능 모듈과 전역 provider만 등록한다(라우트·업무 로직 없음). */
@@ -20,6 +21,7 @@ import { StatusModule } from './modules/status/status.module.js'
     HealthModule,
     AdminAuthModule,
     DiscoveryModule,
+    PipelineModule,
   ],
   providers: [
     {

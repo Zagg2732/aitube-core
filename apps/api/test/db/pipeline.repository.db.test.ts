@@ -1,0 +1,135 @@
+// PipelineRepository DB 통합 테스트. npm run verify:db가 임시 Postgres에 마이그레이션(0003 포함)을 적용한 뒤 실행한다.
+// 합성 영상 ID만 쓴다. 매 테스트 전에 pipeline 테이블을 비운다(vitest.db.config.ts에서 파일 순차 실행).
+import { type TranscribeJobParams, transcribeJobKey } from '@aitube/job-contracts'
+import { asc } from 'drizzle-orm'
+import { drizzle } from 'drizzle-orm/node-postgres'
+import pg from 'pg'
+import { afterAll, beforeEach, describe, expect, it } from 'vitest'
+import { DbWriteError } from '../../src/common/database/db-write.js'
+import {
+  type NewJob,
+  PipelineRepository,
+} from '../../src/modules/pipeline/repository/pipeline.repository.js'
+import { dispatchOutbox, jobs } from '../../src/modules/pipeline/schema/pipeline.schema.js'
+
+const testDatabaseUrl = process.env.AITUBE_TEST_DATABASE_URL
+if (!testDatabaseUrl) {
+  throw new Error(
+    'AITUBE_TEST_DATABASE_URL이 없습니다. DB 테스트는 npm run verify:db로 실행하세요.',
+  )
+}
+// 동시 제출이 서로 다른 연결(트랜잭션)에서 실제로 겹치도록 연결을 넉넉히 둔다
+const pool = new pg.Pool({ connectionString: testDatabaseUrl, max: 12 })
+const db = drizzle(pool)
+const repository = new PipelineRepository(db)
+
+const transcribeJob = (params: TranscribeJobParams): NewJob => ({
+  jobKey: transcribeJobKey(params),
+  kind: 'transcribe',
+  videoId: params.videoId,
+  params,
+})
+const largeV3 = transcribeJob({ videoId: 'Synth_vid-1', whisperModel: 'large-v3' })
+
+const allJobs = () => db.select().from(jobs).orderBy(asc(jobs.jobKey))
+const allOutbox = () => db.select().from(dispatchOutbox).orderBy(asc(dispatchOutbox.id))
+
+beforeEach(async () => {
+  await pool.query('TRUNCATE pipeline.dispatch_outbox, pipeline.jobs')
+})
+
+afterAll(async () => {
+  await pool.end()
+})
+
+describe('잡 제출(PipelineRepository.insertQueuedJob)', () => {
+  it('새 잡은 QUEUED·generation 1·attempt 0으로 넣고 같은 트랜잭션에서 outbox 1행(relayed_at 없음)을 쓴다', async () => {
+    await expect(repository.insertQueuedJob(largeV3)).resolves.toBe(true)
+
+    const [job] = await allJobs()
+    expect(job).toMatchObject({
+      jobKey: 'transcribe-Synth_vid-1-large-v3',
+      kind: 'transcribe',
+      videoId: 'Synth_vid-1',
+      params: { videoId: 'Synth_vid-1', whisperModel: 'large-v3' },
+      state: 'QUEUED',
+      generation: 1,
+      attempt: 0,
+    })
+    const outbox = await allOutbox()
+    expect(outbox).toHaveLength(1)
+    expect(outbox[0]).toMatchObject({ jobKey: job?.jobKey, generation: 1, relayedAt: null })
+  })
+
+  it('같은 job_key 재제출은 false이고 잡·outbox 행을 더 만들지 않는다', async () => {
+    await repository.insertQueuedJob(largeV3)
+    await expect(repository.insertQueuedJob(largeV3)).resolves.toBe(false)
+    expect(await allJobs()).toHaveLength(1)
+    expect(await allOutbox()).toHaveLength(1)
+  })
+
+  it('같은 잡을 동시에 10번 제출해도 잡 1행·outbox 1행이고 true는 정확히 한 번이다', async () => {
+    const results = await Promise.all(
+      Array.from({ length: 10 }, () => repository.insertQueuedJob(largeV3)),
+    )
+    expect(results.filter(Boolean)).toHaveLength(1)
+    expect(await allJobs()).toHaveLength(1)
+    expect(await allOutbox()).toHaveLength(1)
+  })
+
+  it('같은 영상이라도 모델이 다르면 별도 잡과 outbox 행을 만든다', async () => {
+    const medium = transcribeJob({ videoId: 'Synth_vid-1', whisperModel: 'medium' })
+    const results = await Promise.all([
+      repository.insertQueuedJob(largeV3),
+      repository.insertQueuedJob(medium),
+    ])
+    expect(results).toEqual([true, true])
+    expect((await allJobs()).map((job) => job.jobKey)).toEqual([
+      'transcribe-Synth_vid-1-large-v3',
+      'transcribe-Synth_vid-1-medium',
+    ])
+    expect((await allOutbox()).map((row) => row.jobKey).sort()).toEqual([
+      'transcribe-Synth_vid-1-large-v3',
+      'transcribe-Synth_vid-1-medium',
+    ])
+  })
+
+  it('outbox 쓰기가 실패하면 잡 INSERT도 롤백되고 정제된 DbWriteError만 던진다', async () => {
+    // 이 테스트 동안만 outbox INSERT를 DB에서 실패시킨다(합성 트리거, 끝나면 제거)
+    await pool.query(`
+      CREATE FUNCTION pipeline.test_fail_outbox() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN RAISE EXCEPTION 'synthetic outbox failure'; END $$;
+      CREATE TRIGGER test_fail_outbox BEFORE INSERT ON pipeline.dispatch_outbox
+        FOR EACH ROW EXECUTE FUNCTION pipeline.test_fail_outbox();
+    `)
+    try {
+      const failure = repository.insertQueuedJob(largeV3)
+      await expect(failure).rejects.toBeInstanceOf(DbWriteError)
+      await expect(failure).rejects.toMatchObject({ code: 'P0001' })
+      await expect(failure).rejects.not.toThrow(/Synth_vid|synthetic outbox/)
+    } finally {
+      await pool.query(`
+        DROP TRIGGER test_fail_outbox ON pipeline.dispatch_outbox;
+        DROP FUNCTION pipeline.test_fail_outbox();
+      `)
+    }
+    expect(await allJobs()).toHaveLength(0)
+    expect(await allOutbox()).toHaveLength(0)
+
+    // 실패 뒤 같은 키로 다시 제출하면 정상적으로 새로 만든다(남은 잡이 없음)
+    await expect(repository.insertQueuedJob(largeV3)).resolves.toBe(true)
+  })
+
+  it('DB CHECK가 콜론 있는 job_key·잘못된 영상 ID·알 수 없는 종류를 거절한다', async () => {
+    const invalid: NewJob[] = [
+      { ...largeV3, jobKey: 'transcribe:Synth_vid-1:large-v3' },
+      { ...largeV3, jobKey: 'transcribe-bad-large-v3', videoId: 'bad' },
+      { ...largeV3, kind: 'run' as NewJob['kind'] },
+    ]
+    for (const job of invalid) {
+      await expect(repository.insertQueuedJob(job)).rejects.toMatchObject({ code: '23514' })
+    }
+    expect(await allJobs()).toHaveLength(0)
+    expect(await allOutbox()).toHaveLength(0)
+  })
+})

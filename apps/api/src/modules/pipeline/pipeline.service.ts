@@ -1,11 +1,11 @@
 import { transcribeJobKey, transcribeJobParamsSchema } from '@aitube/job-contracts'
-import { BadRequestException, Inject, Injectable } from '@nestjs/common'
+import { BadRequestException, Injectable } from '@nestjs/common'
 import type { SubmitJobBody, SubmitJobResponse } from './dto/submit-job.dto.js'
 import { PipelineRepository } from './repository/pipeline.repository.js'
 
 @Injectable()
 export class PipelineService {
-  constructor(@Inject(PipelineRepository) private readonly repository: PipelineRepository) {}
+  constructor(private readonly repository: PipelineRepository) {}
 
   /**
    * 전사 잡을 제출한다. 계약 스키마로 검증한 파라미터만 저장하고, 같은 영상·모델은 같은 job_key라 한 번만 만든다.

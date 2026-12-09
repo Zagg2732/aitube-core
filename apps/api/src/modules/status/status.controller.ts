@@ -1,9 +1,9 @@
-import { Controller, Get, Inject } from '@nestjs/common'
+import { Controller, Get } from '@nestjs/common'
 import { type ServiceStatus, StatusService } from './status.service.js'
 
 @Controller()
 export class StatusController {
-  constructor(@Inject(StatusService) private readonly statusService: StatusService) {}
+  constructor(private readonly statusService: StatusService) {}
 
   @Get()
   getStatus(): ServiceStatus {

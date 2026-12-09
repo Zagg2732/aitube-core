@@ -29,6 +29,7 @@
 | B5  | `src` 루트 파일이 `main.ts`·`cli.ts`·`app.module.ts` 외에 있음. AppModule에 라우트·업무 provider가 있음                                                                                                                                                                                                                                                                                                                                                                            | 명령 B5                                                                                      |
 | B6  | `dto/`에 `*.dto.ts` 외 파일, DTO 파일의 함수·값 export(파서·유틸)                                                                                                                                                                                                                                                                                                                                                                                                                  | 아키텍처 테스트, 명령 B6                                                                     |
 | B7  | 기능 전용 Guard·Pipe가 소유 기능의 `guard/*.guard.ts`·`pipe/*.pipe.ts` 밖(기능 루트·다른 역할 폴더·복수형 폴더, 기능 지식을 가진 채 `common/http`)에 있음. 다른 기능에서의 import가 예외 범위를 넘음: Controller가 아닌 파일·`src` 루트 진입점의 import, 잘못된 경로, Guard·Pipe 클래스가 아닌 이름(공유 유틸·DI 토큰·내부 타입) import, 가져온 클래스를 `@UseGuards()`·`@UsePipes()`·매개변수 Pipe로 명시하지 않음. 전역 `ValidationPipe`를 AppModule 밖으로 옮기거나 중복 등록함 | 명령 B7(앞 세 줄은 출력 없음이 Pass, 마지막 줄은 검토용 출력), 아키텍처 테스트 구조 규칙·B-1 |
+| B8  | DI 생성자에서 클래스 provider를 `@Inject(클래스)`로 받음(`@Inject`는 비클래스 토큰 전용), 주입 클래스를 `import type`·`type` 지정자로 가져옴                                                                                                                                                                                                                                                                                                                                       | 명령 B8, 아키텍처 테스트 DI 규칙, `test/unit/dependency-injection.test.ts`                   |
 
 ## C. 계층 책임 (필수)
 
@@ -89,6 +90,8 @@ grep -nE "from '\.\./[a-z0-9-]+/(guard|pipe)/" apps/api/src/modules/*/*.controll
 grep -rln "ValidationPipe" apps/api/src | grep -v '^apps/api/src/app.module.ts$'
 # B7 검토용(출력 있음): 다른 기능 Guard·Pipe import 줄. 가져온 이름이 Guard·Pipe 클래스뿐이고 @UseGuards·@UsePipes·매개변수 Pipe로 쓰이는지 확인
 grep -nE "from '\.\./[a-z0-9-]+/(guard|pipe)/" apps/api/src/modules/*/*.controller.ts
+# B8 클래스 토큰 @Inject(PascalCase 이름, 출력 = Fail. 대문자 상수 토큰 DB·MONGO_CLIENT 등은 걸리지 않음)
+grep -rnE '@Inject\(\s*[A-Z][A-Za-z0-9]*[a-z][A-Za-z0-9]*\s*\)' apps/api/src
 # B6 DTO 파일의 함수·값 export
 grep -rnE "export (default )?(async )?function|export (const|let|var)" apps/api/src/modules | grep "/dto/"
 # C1 Controller의 저장소·드라이버·스키마·클라이언트 import

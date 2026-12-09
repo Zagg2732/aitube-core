@@ -9,7 +9,6 @@ import {
   Body,
   Controller,
   Get,
-  Inject,
   Param,
   Post,
   Query,
@@ -31,7 +30,7 @@ interface AdminRequest {
 @Controller('admin/discovery')
 @UseGuards(AdminAuthGuard)
 export class DiscoveryController {
-  constructor(@Inject(DiscoveryService) private readonly discoveryService: DiscoveryService) {}
+  constructor(private readonly discoveryService: DiscoveryService) {}
 
   /** 저장된 발굴 후보(1차 필터 판정·최근 영상)와 판정별 집계 */
   @Get('preview')

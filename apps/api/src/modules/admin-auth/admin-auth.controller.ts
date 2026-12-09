@@ -5,7 +5,6 @@ import {
   Get,
   Headers,
   HttpCode,
-  Inject,
   Post,
   Res,
   UnsupportedMediaTypeException,
@@ -27,7 +26,7 @@ type NoStoreResponse = Parameters<typeof setNoStore>[0]
  */
 @Controller('admin/auth')
 export class AdminAuthController {
-  constructor(@Inject(AdminAuthService) private readonly adminAuthService: AdminAuthService) {}
+  constructor(private readonly adminAuthService: AdminAuthService) {}
 
   @Post('login')
   @HttpCode(200)

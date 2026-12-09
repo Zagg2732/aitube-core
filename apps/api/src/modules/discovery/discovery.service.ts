@@ -141,8 +141,8 @@ export class DiscoveryService {
   readonly #logger = new Logger(DiscoveryService.name)
 
   constructor(
-    @Inject(DiscoveryRepository) private readonly repository: DiscoveryRepository,
-    @Inject(YouTubeRawLogRepository) private readonly rawLog: YouTubeRawLogRepository,
+    private readonly repository: DiscoveryRepository,
+    private readonly rawLog: YouTubeRawLogRepository,
     @Inject(YOUTUBE_CLIENT_FACTORY) private readonly createClient: YouTubeClientFactory,
     @Inject(YOUTUBE_CONFIG) private readonly youtube: YouTubeConfig,
   ) {}

@@ -128,7 +128,9 @@ apps/api/
 - **SQL 키워드 대문자**: Drizzle `` sql`…` `` 안에 직접 쓰는 SQL은 키워드·내장 함수를 대문자로 쓴다(`SELECT`, `FROM`, `WHERE`, `AND`, `OR`, `NOT`, `IN`, `IS`, `NULL`, `ORDER`, `GROUP`, `BY`, `DESC`, `ASC`, `NULLS`, `FIRST`, `LAST`, `LIMIT`, `TRUE`, `FALSE`, `COALESCE`, `COUNT`, `NOW`, `BTRIM`). 예: `` sql`${t.publishedAt} DESC NULLS LAST` ``. 테이블·컬럼은 `${table.column}` 보간으로만 참조하고, 문자열 리터럴 값(`'approved'` 등)은 그대로 둔다. 목록은 아키텍처 테스트의 `SQL_KEYWORDS`와 같게 유지한다.
   - 예외(허용 목록 `SQL_KEYWORD_CASE_EXCEPTIONS`): `modules/discovery/schema/discovery.schema.ts`의 기존 CHECK 식. CHECK 식 문자열은 drizzle-kit 스냅샷과 같아야 해서 대문자로 바꾸면 마이그레이션이 생긴다. **다음 스키마 변경 때 함께 대문자화**하고 허용 목록에서 뺀다. 새 sql 조각은 스키마 파일에서도 대문자로 쓴다.
 - **`sql.raw`**: `modules/<기능>/schema/*.schema.ts`에서 **코드 상수로만** 쓴다(요청·DB·외부 값 금지, 인젝션 방지). 그 밖의 동적 값은 `` sql`…${값}…` `` 바인딩 파라미터로 넘긴다.
-- ESM 상대 import에는 `.js` 확장자를 붙인다. DI 생성자 인자에는 `@Inject(토큰 또는 클래스)`를 명시한다(테스트 변환기에서도 동작하게).
+- ESM 상대 import에는 `.js` 확장자를 붙인다.
+- **DI 생성자 주입**: 클래스 provider(Service·Repository 등)는 `@Inject` 없이 매개변수 타입으로만 받는다(`constructor(private readonly repository: PipelineRepository)`). Nest는 `emitDecoratorMetadata`가 내보낸 `design:paramtypes`로 클래스를 찾으며, Nest CLI 빌드(tsc)와 Vitest 기본 변환기(Oxc)가 모두 이 메타데이터를 낸다. `@Inject(토큰)`은 클래스가 아닌 토큰(symbol·string·설정 토큰: `DB`·`POOL`·`MONGO_CLIENT`·`MONGO_URI`·`*_CONFIG`·`YOUTUBE_CLIENT_FACTORY`·`ADMIN_SESSION_VERIFIER`)에만 쓴다. 주입 클래스는 값 import로 가져오고 `import type`·`type` 지정자로 가져오지 않는다(메타데이터가 `Object`가 되어 주입이 깨진다). 아키텍처 테스트(클래스 `@Inject`·주입 클래스 `import type` 금지)와 `test/unit/dependency-injection.test.ts`(실제 모듈 주입)가 강제한다.
+  - 배경: 07d에서 "Vitest(esbuild)가 데코레이터 메타데이터를 내지 않는다"고 보고 클래스에도 `@Inject`를 강제했다. 07s에서 Vitest 기본 변환기가 Oxc이고 메타데이터를 낸다는 것을 확인해(class-validator 동작이 증거) 이 규칙으로 정정했다.
 
 ## 9. 테스트
 

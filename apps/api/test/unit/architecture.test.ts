@@ -552,6 +552,111 @@ function checkSqlRawLocation(files: readonly SourceFile[]): string[] {
     .map((file) => `${file.path}: sql.raw는 modules/<기능>/schema/*.schema.ts에서만 쓴다`)
 }
 
+// ── DI 주입 규칙 ─────────────────────────────────────────
+
+/** PascalCase(소문자를 포함한) 이름만 클래스 토큰으로 본다. DB·MONGO_CLIENT·ADMIN_AUTH_CONFIG 같은 대문자 상수 토큰은 제외 */
+const CLASS_TOKEN_INJECT = /@Inject\s*\(\s*([A-Z][A-Za-z0-9]*[a-z][A-Za-z0-9]*)\s*\)/g
+/** 생성자 주입이 일어나는 Nest 클래스 데코레이터. 이 데코레이터가 없는 파일의 일반 클래스 생성자는 검사하지 않는다 */
+const DI_CLASS_DECORATOR = /@(?:Injectable|Controller|Module|Catch)\s*\(/
+
+/** 클래스는 @Inject(클래스) 없이 생성자 타입 메타데이터로 주입한다(@Inject는 비클래스 토큰 전용) */
+function checkNoClassTokenInject(files: readonly SourceFile[]): string[] {
+  const violations: string[] = []
+  for (const file of files) {
+    const code = maskQuotedStrings(stripComments(file.source))
+    for (const match of code.matchAll(CLASS_TOKEN_INJECT)) {
+      violations.push(
+        `${file.path}: @Inject(${match[1]}) — 클래스는 @Inject 없이 생성자 타입으로 주입한다`,
+      )
+    }
+  }
+  return violations
+}
+
+/** 괄호(()·[]·{}·<>) 깊이 0의 쉼표로 나눈다. 화살표 =>의 >는 괄호로 세지 않는다 */
+function splitTopLevel(text: string): string[] {
+  const parts: string[] = []
+  let depth = 0
+  let current = ''
+  for (let index = 0; index < text.length; index += 1) {
+    const char = text[index]
+    if ('([{<'.includes(char)) depth += 1
+    else if (')]}'.includes(char) || (char === '>' && text[index - 1] !== '=')) depth -= 1
+    if (char === ',' && depth === 0) {
+      parts.push(current)
+      current = ''
+    } else current += char
+  }
+  if (current.trim() !== '') parts.push(current)
+  return parts.map((part) => part.trim()).filter((part) => part !== '')
+}
+
+/** constructor(…) 매개변수 목록(괄호 균형)을 매개변수 문자열 배열로 뽑는다 */
+function extractConstructorParams(code: string): string[][] {
+  const lists: string[][] = []
+  for (const match of code.matchAll(/\bconstructor\s*\(/g)) {
+    const start = (match.index ?? 0) + match[0].length
+    let depth = 1
+    let index = start
+    while (index < code.length && depth > 0) {
+      if (code[index] === '(') depth += 1
+      else if (code[index] === ')') depth -= 1
+      index += 1
+    }
+    lists.push(splitTopLevel(code.slice(start, index - 1)))
+  }
+  return lists
+}
+
+/** 타입 전용으로 가져온 지역 이름: import type {A, B as C}, import type D from, import { type E } */
+function typeOnlyImportNames(code: string): Set<string> {
+  const names = new Set<string>()
+  const localName = (specifier: string) =>
+    specifier
+      .split(/\s+as\s+/)
+      .at(-1)
+      ?.trim() ?? ''
+  for (const match of code.matchAll(/\bimport\s+type\s*\{([^}]*)\}/g)) {
+    for (const specifier of match[1].split(','))
+      if (specifier.trim()) names.add(localName(specifier))
+  }
+  for (const match of code.matchAll(/\bimport\s+type\s+([A-Za-z_$][\w$]*)\s+from\b/g)) {
+    names.add(match[1])
+  }
+  for (const match of code.matchAll(/\bimport\s*\{([^}]*)\}\s*from\b/g)) {
+    for (const specifier of match[1].split(',')) {
+      const trimmed = specifier.trim()
+      if (trimmed.startsWith('type ')) names.add(localName(trimmed.slice(5)))
+    }
+  }
+  return names
+}
+
+/**
+ * @Inject 없이 타입으로 주입하는 생성자 매개변수의 클래스를 import type으로 가져오면
+ * design:paramtypes가 Object가 되어 Nest가 의존성을 찾지 못한다. 단순 식별자 타입만 검사한다.
+ */
+function checkInjectedClassImports(files: readonly SourceFile[]): string[] {
+  const violations: string[] = []
+  for (const file of files) {
+    const code = stripComments(file.source)
+    if (!DI_CLASS_DECORATOR.test(code)) continue
+    const typeOnly = typeOnlyImportNames(code)
+    for (const params of extractConstructorParams(code)) {
+      for (const param of params) {
+        if (/@Inject\s*\(/.test(param)) continue
+        const typeName = param.match(/:\s*([A-Za-z_$][\w$]*)\s*(?:=[\s\S]*)?$/)?.[1]
+        if (typeName && typeOnly.has(typeName)) {
+          violations.push(
+            `${file.path}: 생성자 주입 클래스 ${typeName}은(는) import type 금지 — 값 import로 가져온다`,
+          )
+        }
+      }
+    }
+  }
+  return violations
+}
+
 function loadSourceTree(root: string): { files: SourceFile[]; emptyDirs: string[] } {
   const files: SourceFile[] = []
   const emptyDirs: string[] = []
@@ -662,6 +767,11 @@ describe('apps/api 구조 규칙 — 실제 src 검사', () => {
 
   it('sql.raw는 기능 schema/*.schema.ts에서만 쓴다', () => {
     expect(checkSqlRawLocation(tree.files)).toEqual([])
+  })
+
+  it('DI: 클래스는 @Inject 없이 생성자 타입으로 주입하고(@Inject는 비클래스 토큰 전용) 주입 클래스를 import type으로 가져오지 않는다', () => {
+    expect(checkNoClassTokenInject(tree.files)).toEqual([])
+    expect(checkInjectedClassImports(tree.files)).toEqual([])
   })
 })
 
@@ -1200,5 +1310,123 @@ describe('SQL 작성 규칙 — 합성 사례 자체 검증', () => {
       'common/database/x.ts: sql.raw는 modules/<기능>/schema/*.schema.ts에서만 쓴다',
       'app.module.ts: sql.raw는 modules/<기능>/schema/*.schema.ts에서만 쓴다',
     ])
+  })
+})
+
+describe('DI 주입 규칙 — 합성 사례 자체 검증', () => {
+  it('생성자의 @Inject(PascalCase 클래스)를 잡고 대문자 상수 토큰·주석·문자열 속 언급은 허용한다', () => {
+    const files = [
+      file(
+        'modules/x/x.controller.ts',
+        [
+          "import { Controller, Inject } from '@nestjs/common'",
+          "import { XService } from './x.service.js'",
+          '@Controller()',
+          'export class XController {',
+          '  constructor(@Inject(XService) private readonly service: XService) {}',
+          '}',
+        ].join('\n'),
+      ),
+      file(
+        'modules/x/x.service.ts',
+        [
+          '@Injectable()',
+          'export class XService {',
+          '  constructor(',
+          '    @Inject( XRepository ) private readonly repository: XRepository,',
+          '    @Inject(YouTubeRawLogRepository) private readonly rawLog: YouTubeRawLogRepository,',
+          '    @Inject(YOUTUBE_CONFIG) private readonly config: YouTubeConfig,',
+          '  ) {}',
+          '}',
+        ].join('\n'),
+      ),
+      file(
+        'modules/x/repository/x.repository.ts',
+        [
+          '/** 예전 방식: @Inject(XService) */',
+          "const note = '@Inject(XService)'",
+          '@Injectable()',
+          'export class XRepository {',
+          '  constructor(@Inject(DB) db: Database, @Inject(MONGO_CLIENT) client: MongoClient, @Inject(ADMIN_AUTH_CONFIG) c: C) {}',
+          '}',
+        ].join('\n'),
+      ),
+    ]
+    expect(checkNoClassTokenInject(files)).toEqual([
+      'modules/x/x.controller.ts: @Inject(XService) — 클래스는 @Inject 없이 생성자 타입으로 주입한다',
+      'modules/x/x.service.ts: @Inject(XRepository) — 클래스는 @Inject 없이 생성자 타입으로 주입한다',
+      'modules/x/x.service.ts: @Inject(YouTubeRawLogRepository) — 클래스는 @Inject 없이 생성자 타입으로 주입한다',
+    ])
+  })
+
+  it('타입으로 주입하는 클래스를 import type·type 지정자·별칭으로 가져오면 잡는다', () => {
+    const files = [
+      file(
+        'modules/x/x.controller.ts',
+        [
+          "import type { XService } from './x.service.js'",
+          '@Controller()',
+          'export class XController {',
+          '  constructor(private readonly service: XService) {}',
+          '}',
+        ].join('\n'),
+      ),
+      file(
+        'modules/x/x.service.ts',
+        [
+          "import { Injectable } from '@nestjs/common'",
+          "import { type XRepository, X_TOKEN } from './repository/x.repository.js'",
+          "import type { RawLog as RawLogRepository } from './repository/raw-log.repository.js'",
+          '@Injectable()',
+          'export class XService {',
+          '  constructor(',
+          '    private readonly cache: Map<string, number>,',
+          '    private readonly repository: XRepository,',
+          '    private readonly rawLog: RawLogRepository,',
+          '  ) {}',
+          '}',
+        ].join('\n'),
+      ),
+    ]
+    expect(checkInjectedClassImports(files)).toEqual([
+      'modules/x/x.controller.ts: 생성자 주입 클래스 XService은(는) import type 금지 — 값 import로 가져온다',
+      'modules/x/x.service.ts: 생성자 주입 클래스 XRepository은(는) import type 금지 — 값 import로 가져온다',
+      'modules/x/x.service.ts: 생성자 주입 클래스 RawLogRepository은(는) import type 금지 — 값 import로 가져온다',
+    ])
+  })
+
+  it('값 import 클래스, @Inject(토큰) 매개변수의 타입 전용 import, Nest 데코레이터 없는 일반 클래스와 주석은 허용한다', () => {
+    const files = [
+      file(
+        'modules/x/x.service.ts',
+        [
+          "import { Injectable } from '@nestjs/common'",
+          "import { type XRow, XRepository } from './repository/x.repository.js'",
+          "import type { XConfig } from '../../common/config/api-config.js'",
+          "import type { Verifier } from './guard/x.guard.js'",
+          '// constructor(private readonly row: XRow)',
+          '@Injectable()',
+          'export class XService {',
+          '  constructor(',
+          '    private readonly repository: XRepository,',
+          '    @Inject(X_CONFIG) private readonly config: XConfig,',
+          '    @Optional()',
+          '    @Inject(VERIFIER)',
+          '    private readonly verifier: Verifier | undefined,',
+          '  ) {}',
+          '}',
+        ].join('\n'),
+      ),
+      file(
+        'modules/x/client/x.client.ts',
+        [
+          "import type { Sink } from './x.types.js'",
+          'export class XClient {',
+          '  constructor(apiKey: string, sink: Sink, fetchImpl: typeof fetch = fetch) {}',
+          '}',
+        ].join('\n'),
+      ),
+    ]
+    expect(checkInjectedClassImports(files)).toEqual([])
   })
 })

@@ -67,6 +67,25 @@ const summarizeKey = `summarize-${videoId}-large-v3--gemma4%3A12b`
 /** 테스트에서 발급된 모든 토큰 원문(DB·로그에 없어야 한다) */
 const issued: string[] = []
 
+const summaryResult = (model = DEFAULT_SUMMARY_MODEL) => ({
+  model,
+  createdAt: '2026-12-09T09:00:05+09:00',
+  attempts: 1,
+  oneLine: '합성 요약 한 줄',
+  keyPoints: ['합성 핵심 1'],
+  details: [{ start: 0, content: '합성 구간 0' }],
+  terms: [{ term: '합성 용어', description: '합성 설명' }],
+  watchPoints: [
+    {
+      audience: '합성 시청자',
+      reason: '합성 이유',
+      scenes: [{ start: 0, description: '합성 장면' }],
+    },
+  ],
+  aiTech: ['합성 AI'],
+  generalTech: ['합성 도구'],
+})
+
 const transcript = (segments = 3, word = '합성') => ({
   source: 'whisper',
   model: 'large-v3',
@@ -85,7 +104,11 @@ const post = (path: string, body: unknown, token: string) =>
     body: JSON.stringify(body),
   })
 const claim = async (token: string, key = jobKey): Promise<ClaimGranted> => {
-  const response = await post(`/internal/jobs/${key}/claim`, { generation: 1 }, token)
+  const response = await post(
+    `/internal/jobs/${encodeURIComponent(key)}/claim`,
+    { generation: 1 },
+    token,
+  )
   expect(response.status).toBe(200)
   const body = claimGrantedSchema.parse(await response.json())
   issued.push(body.leaseToken)
@@ -99,7 +122,7 @@ const complete = (
   key = jobKey,
 ) =>
   post(
-    `/internal/jobs/${key}/complete`,
+    `/internal/jobs/${encodeURIComponent(key)}/complete`,
     {
       generation: 1,
       leaseEpoch: lease.leaseEpoch,
@@ -161,7 +184,7 @@ beforeEach(async () => {
   await pool.query('DROP TRIGGER IF EXISTS fail_injection ON pipeline.dispatch_outbox')
   await pool.query('DROP TRIGGER IF EXISTS fail_injection ON pipeline.completion_receipts')
   await pool.query(
-    'TRUNCATE pipeline.completion_receipts, pipeline.transcript_revisions, pipeline.dispatch_outbox, pipeline.jobs, pipeline.workers',
+    'TRUNCATE pipeline.completion_receipts, pipeline.transcript_revisions, pipeline.summary_revisions, pipeline.dispatch_outbox, pipeline.jobs, pipeline.workers',
   )
   await pool.query('UPDATE pipeline.pipeline_settings SET summary_model = $1', [
     DEFAULT_SUMMARY_MODEL,
@@ -408,6 +431,7 @@ describe('행 잠금(FOR UPDATE)', () => {
   const write = (revisionDigest: string): { write: CompletionWrite } => ({
     write: {
       revision: {
+        kind: 'transcribe',
         generation: 1,
         leaseEpoch: 1,
         videoId,
@@ -589,8 +613,122 @@ describe('비밀 보관·DB 제약', () => {
     ).rejects.toMatchObject({ code: '23514' })
     await expect(
       pool.query(
-        'INSERT INTO pipeline.completion_receipts SELECT job_key, generation, 2, lease_token_hash, digest, revision_id, completed_at FROM pipeline.completion_receipts',
+        'INSERT INTO pipeline.completion_receipts (job_key, generation, lease_epoch, lease_token_hash, digest, revision_id, completed_at) SELECT job_key, generation, 2, lease_token_hash, digest, revision_id, completed_at FROM pipeline.completion_receipts',
       ),
     ).rejects.toMatchObject({ code: '23505' })
+  })
+})
+
+describe('요약(summarize) complete', () => {
+  /** 전사 완료로 후속 summarize 잡을 만든 뒤 그 잡의 lease를 받아 돌려준다 */
+  const claimSummarize = async () => {
+    const transcribeLease = await claim(tokenA)
+    expect((await complete(tokenA, transcribeLease)).status).toBe(200)
+    return claim(tokenA, summarizeKey)
+  }
+
+  it('요약 complete 정상: 요약 리비전·영수증·COMPLETED만 기록하고 후속 잡은 없으며, 같은 lease·digest 재전송은 같은 영수증이다', async () => {
+    const lease = await claimSummarize()
+    const jobsBefore = await count('pipeline.jobs')
+    const outboxBefore = await count('pipeline.dispatch_outbox')
+    const input = summaryResult()
+
+    nowMs = t0 + 10_000
+    const response = await complete(tokenA, lease, input, {}, summarizeKey)
+    expect(response.status).toBe(200)
+    const receipt = completeReceiptSchema.parse(await response.json())
+    expect(receipt).toMatchObject({
+      jobKey: summarizeKey,
+      generation: 1,
+      leaseEpoch: 1,
+      digest: resultDigest(input),
+      completedAt: '2026-12-09T00:00:10.000Z',
+    })
+
+    const { createdAt: _createdAt, ...expectedSummary } = input
+    const revisions = (
+      await pool.query(
+        'SELECT id::int AS id, job_key, generation, lease_epoch, video_id, summary_model, summary, digest, worker_id, created_at FROM pipeline.summary_revisions',
+      )
+    ).rows
+    expect(revisions).toEqual([
+      {
+        id: receipt.revisionId,
+        job_key: summarizeKey,
+        generation: 1,
+        lease_epoch: 1,
+        video_id: videoId,
+        summary_model: DEFAULT_SUMMARY_MODEL,
+        summary: { ...expectedSummary, createdAtMs: t0 + 5_000 },
+        digest: receipt.digest,
+        worker_id: 'worker-a',
+        created_at: new Date(t0 + 10_000),
+      },
+    ])
+    expect(
+      (
+        await pool.query(
+          'SELECT revision_id, summary_revision_id::int AS summary_revision_id, digest FROM pipeline.completion_receipts WHERE job_key = $1',
+          [summarizeKey],
+        )
+      ).rows,
+    ).toEqual([
+      {
+        revision_id: null,
+        summary_revision_id: receipt.revisionId,
+        digest: receipt.digest,
+      },
+    ])
+    expect(await jobState(summarizeKey)).toMatchObject({
+      state: 'COMPLETED',
+      lease_owner: null,
+      lease_token_hash: null,
+      lease_expires_at: null,
+      deadline_at: null,
+    })
+    expect(await count('pipeline.jobs')).toBe(jobsBefore)
+    expect(await count('pipeline.dispatch_outbox')).toBe(outboxBefore)
+
+    // 같은 lease·같은 digest 재전송(만료 뒤에도 같은 영수증, 리비전 1개)
+    nowMs = t0 + 2 * DEADLINE
+    const replay = await complete(tokenA, lease, input, {}, summarizeKey)
+    expect(replay.status).toBe(200)
+    expect(await replay.json()).toEqual(receipt)
+    expect(await count('pipeline.summary_revisions')).toBe(1)
+    expect(await count('pipeline.completion_receipts', 'job_key = $1', [summarizeKey])).toBe(1)
+  })
+
+  it('요약 결과 model이 잡 params의 summaryModel과 다르면 400이고 리비전·영수증을 쓰지 않는다', async () => {
+    const lease = await claimSummarize()
+    const response = await complete(tokenA, lease, summaryResult('qwen3:14b'), {}, summarizeKey)
+    expect(response.status).toBe(400)
+    expect(await count('pipeline.summary_revisions')).toBe(0)
+    expect(await count('pipeline.completion_receipts', 'job_key = $1', [summarizeKey])).toBe(0)
+    expect((await jobState(summarizeKey))?.state).toBe('RUNNING')
+  })
+
+  it('completion_receipts CHECK는 revision_id·summary_revision_id가 둘 다 NULL이거나 둘 다 있으면 거절한다', async () => {
+    const lease = await claimSummarize()
+    const response = await complete(tokenA, lease, summaryResult(), {}, summarizeKey)
+    expect(response.status).toBe(200)
+    const transcriptRevId = (
+      await pool.query<{ id: string }>('SELECT id FROM pipeline.transcript_revisions LIMIT 1')
+    ).rows[0]?.id
+    const summaryRevId = (
+      await pool.query<{ id: string }>('SELECT id FROM pipeline.summary_revisions LIMIT 1')
+    ).rows[0]?.id
+
+    await expect(
+      pool.query(
+        'INSERT INTO pipeline.completion_receipts (job_key, generation, lease_epoch, lease_token_hash, digest, revision_id, summary_revision_id, completed_at) VALUES ($1, 2, 1, $2, $3, NULL, NULL, NOW())',
+        [summarizeKey, 'a'.repeat(64), 'b'.repeat(64)],
+      ),
+    ).rejects.toMatchObject({ code: '23514', constraint: 'completion_receipts_revision_xor_check' })
+    await expect(
+      pool.query(
+        'INSERT INTO pipeline.completion_receipts (job_key, generation, lease_epoch, lease_token_hash, digest, revision_id, summary_revision_id, completed_at) VALUES ($1, 2, 1, $2, $3, $4, $5, NOW())',
+        [summarizeKey, 'a'.repeat(64), 'b'.repeat(64), transcriptRevId, summaryRevId],
+      ),
+    ).rejects.toMatchObject({ code: '23514', constraint: 'completion_receipts_revision_xor_check' })
   })
 })

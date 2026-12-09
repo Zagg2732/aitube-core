@@ -7,13 +7,17 @@ import {
   claimGrantedSchema,
   completeReceiptSchema,
   type HeartbeatResponse,
+  type JobKind,
   LEASE_REJECTIONS,
   type LeaseRejectionBody,
+  normalizeSummary,
   normalizeTranscript,
   resultDigest,
+  type SummarizeJobParams,
   summarizeJobKey,
   summarizeJobParamsSchema,
   summaryModelSchema,
+  summaryResultSchema,
   type TranscribeJobParams,
   transcribeJobKey,
   transcribeJobParamsSchema,
@@ -333,7 +337,9 @@ type CompletionRejection =
   | { outcome: 'invalid-settings' }
 
 /** 결과 계약 파싱 오류(zod는 api의 직접 의존성이 아니라 계약 스키마에서 타입을 얻는다) */
-type ResultParseError = NonNullable<ReturnType<typeof transcriptResultSchema.safeParse>['error']>
+type ResultParseError =
+  | NonNullable<ReturnType<typeof transcriptResultSchema.safeParse>['error']>
+  | NonNullable<ReturnType<typeof summaryResultSchema.safeParse>['error']>
 
 /** 결과 계약 위반 위치(경로·코드만, 값 없음). 서버 로그용 */
 const issueSummary = (error: ResultParseError) =>
@@ -351,8 +357,6 @@ function rejectionDetail(decision: CompletionRejection): string {
   switch (decision.outcome) {
     case 'lease-lost':
       return ` 불일치=${decision.failed.join(',')}`
-    case 'unsupported-kind':
-      return ` kind=${decision.kind}`
     case 'invalid-result':
       return ` 위반=${decision.issues}`
     default:
@@ -388,7 +392,7 @@ export class PipelineCompletionService {
 
   /**
    * 잡을 완료한다. 200 영수증(재전송이면 기존 영수증), 409 lease-lost·digest-mismatch, 422 digest-invalid, 400 결과 계약 위반,
-   * 404 not-found, 501 unsupported-kind(summarize, 15b). 거절은 아무것도 쓰지 않는다.
+   * 404 not-found. 거절은 아무것도 쓰지 않는다.
    */
   async completeJob(
     workerId: string,
@@ -400,8 +404,10 @@ export class PipelineCompletionService {
       this.#logger.warn(`complete 거절(digest-invalid): ${context}`)
       throw completeRejectionError('digest-invalid')
     }
-    const parsed = transcriptResultSchema.safeParse(body.result)
-    const transcript = parsed.success ? normalizeTranscript(parsed.data) : null
+    const parsedTranscript = transcriptResultSchema.safeParse(body.result)
+    const transcript = parsedTranscript.success ? normalizeTranscript(parsedTranscript.data) : null
+    const parsedSummary = summaryResultSchema.safeParse(body.result)
+    const summary = parsedSummary.success ? normalizeSummary(parsedSummary.data) : null
     const claim = {
       generation: body.generation,
       leaseEpoch: body.leaseEpoch,
@@ -409,6 +415,7 @@ export class PipelineCompletionService {
       workerId,
       digest: body.digest,
     }
+    let completedKind: JobKind | undefined
 
     const result = await this.repository.completeJob<CompletionRejection>(
       jobKey,
@@ -418,13 +425,46 @@ export class PipelineCompletionService {
         const decision = decideComplete(job, receipt, claim, now)
         if (decision.outcome === 'replay') return { replay: true }
         if (decision.outcome !== 'accepted') return { reject: decision }
-        // accepted면 잡이 있고 종류가 transcribe다(파라미터는 제출 때 계약으로 검증해 저장한 값)
-        const params = (job as NonNullable<typeof job>).params as TranscribeJobParams
-        if (transcript === null || parsed.error) {
+        // accepted면 잡이 있다(파라미터는 제출·후속 잡 생성 때 계약으로 검증해 저장한 값)
+        const locked = job as NonNullable<typeof job>
+        completedKind = locked.kind
+        if (locked.kind === 'summarize') {
+          const params = locked.params as SummarizeJobParams
+          if (summary === null || parsedSummary.error) {
+            return {
+              reject: {
+                outcome: 'invalid-result',
+                issues: parsedSummary.error ? issueSummary(parsedSummary.error) : '',
+              },
+            }
+          }
+          if (summary.model !== params.summaryModel) {
+            return { reject: { outcome: 'invalid-result', issues: 'model:잡의 요약 모델과 다름' } }
+          }
+          return {
+            write: {
+              revision: {
+                kind: 'summarize',
+                generation: body.generation,
+                leaseEpoch: body.leaseEpoch,
+                videoId: params.videoId,
+                summaryModel: params.summaryModel,
+                summary,
+                digest: body.digest,
+                workerId,
+              },
+              leaseTokenHash: claim.leaseTokenHash,
+              at: now,
+              followUp: null,
+            },
+          }
+        }
+        const params = locked.params as TranscribeJobParams
+        if (transcript === null || parsedTranscript.error) {
           return {
             reject: {
               outcome: 'invalid-result',
-              issues: parsed.error ? issueSummary(parsed.error) : '',
+              issues: parsedTranscript.error ? issueSummary(parsedTranscript.error) : '',
             },
           }
         }
@@ -440,6 +480,7 @@ export class PipelineCompletionService {
         return {
           write: {
             revision: {
+              kind: 'transcribe',
               generation: body.generation,
               leaseEpoch: body.leaseEpoch,
               videoId: params.videoId,
@@ -477,9 +518,13 @@ export class PipelineCompletionService {
       throw completionError(decision)
     }
     const { receipt } = result
+    const followUpLog =
+      completedKind === 'transcribe'
+        ? ` 후속 summarize ${result.followUpCreated ? '생성' : '이미 있음'}`
+        : ''
     this.#logger.log(
       result.created
-        ? `complete 승인: ${context} revision=${receipt.revisionId} 후속 summarize ${result.followUpCreated ? '생성' : '이미 있음'}`
+        ? `complete 승인: ${context} revision=${receipt.revisionId}${followUpLog}`
         : `complete 재응답(같은 lease·digest): ${context} revision=${receipt.revisionId}`,
     )
     return completeReceiptSchema.parse({

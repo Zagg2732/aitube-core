@@ -101,13 +101,12 @@ describe('complete 요청·영수증 계약', () => {
     ).toBe(false)
   })
 
-  it('사유별 상태 코드: lease-lost·digest-mismatch 409, digest-invalid 422, not-found 404, unsupported-kind 501', () => {
+  it('사유별 상태 코드: lease-lost·digest-mismatch 409, digest-invalid 422, not-found 404', () => {
     expect(COMPLETE_REJECTION_STATUS).toEqual({
       [COMPLETE_REJECTIONS.leaseLost]: 409,
       [COMPLETE_REJECTIONS.digestMismatch]: 409,
       [COMPLETE_REJECTIONS.digestInvalid]: 422,
       [COMPLETE_REJECTIONS.notFound]: 404,
-      [COMPLETE_REJECTIONS.unsupportedKind]: 501,
     })
   })
 })

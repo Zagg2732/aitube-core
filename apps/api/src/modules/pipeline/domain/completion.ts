@@ -14,16 +14,12 @@ export interface StoredReceipt {
   workerId: string
 }
 
-/** 이번 범위에서 complete를 받는 잡 종류(summarize는 15b) */
-const COMPLETABLE_KIND = 'transcribe'
-
 export type CompleteDecision =
   | { outcome: 'accepted' }
   | { outcome: 'replay' }
   | { outcome: 'not-found' }
   | { outcome: 'digest-mismatch' }
   | { outcome: 'lease-lost'; failed: string[] }
-  | { outcome: 'unsupported-kind'; kind: string }
 
 /**
  * complete 판정.
@@ -32,11 +28,10 @@ export type CompleteDecision =
  *    digest도 같으면 replay(기존 영수증 재응답), 다르면 digest-mismatch(기존 결과 유지).
  * 3. 그 밖에는 lease 보유자여야 한다: RUNNING·세대·epoch·토큰·소유자·lease 만료·절대 기한 중 하나라도 틀리면 lease-lost.
  *    다른 lease로 이미 끝난 잡(COMPLETED)에 늦게 온 complete도 여기서 lease-lost다.
- * 4. complete를 받지 않는 종류(summarize)면 unsupported-kind.
- * 5. 통과하면 accepted(결과 계약 검사는 호출자가 이어서 한다).
+ * 4. 통과하면 accepted(종류별 결과 계약 검사는 호출자가 이어서 한다).
  */
 export function decideComplete(
-  job: (LeaseState & { kind: string }) | null,
+  job: LeaseState | null,
   receipt: StoredReceipt | null,
   claim: CompleteClaim,
   now: Date,
@@ -52,6 +47,5 @@ export function decideComplete(
   }
   const failed = leaseMismatches(job, claim, now)
   if (failed.length > 0) return { outcome: 'lease-lost', failed }
-  if (job.kind !== COMPLETABLE_KIND) return { outcome: 'unsupported-kind', kind: job.kind }
   return { outcome: 'accepted' }
 }

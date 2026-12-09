@@ -26,6 +26,27 @@ const transcript = () => ({
   ],
 })
 
+const summary = (model = 'gemma4:12b') => ({
+  model,
+  createdAt: '2026-12-09T09:00:00+09:00',
+  attempts: 1,
+  oneLine: '합성 한 줄 요약',
+  keyPoints: ['합성 핵심 1'],
+  details: [{ start: 0, content: '합성 구간 설명' }],
+  terms: [{ term: '합성 용어', description: '합성 풀이' }],
+  watchPoints: [
+    {
+      audience: '합성 시청자',
+      reason: '합성 이유',
+      scenes: [{ start: 0, description: '합성 장면' }],
+    },
+  ],
+  aiTech: ['합성 AI'],
+  generalTech: ['합성 도구'],
+})
+
+const summarizeJobKey = 'summarize-Synth_vid-1-large-v3--gemma4%3A12b'
+
 const body = (result: Record<string, unknown> = transcript(), digest = resultDigest(result)) => ({
   generation: 1,
   leaseEpoch: 2,
@@ -52,12 +73,30 @@ const runningSnapshot = (summaryModel = 'gemma4:12b'): CompletionSnapshot => ({
   summaryModel,
 })
 
+const summarizeSnapshot = (summaryModel = 'gemma4:12b'): CompletionSnapshot => ({
+  job: {
+    jobKey: summarizeJobKey,
+    kind: 'summarize',
+    videoId: 'Synth_vid-1',
+    params: { videoId: 'Synth_vid-1', transcriptJobKey: jobKey, summaryModel },
+    state: 'RUNNING',
+    generation: 1,
+    leaseEpoch: 2,
+    leaseTokenHash: sha256(leaseToken),
+    leaseOwner: 'worker-a',
+    leaseExpiresAt: new Date(t0 + 60_000),
+    deadlineAt: new Date(t0 + 1_800_000),
+  },
+  receipt: null,
+  summaryModel,
+})
+
 const setup = (snapshot: CompletionSnapshot = runningSnapshot()) => {
   const decisions: CompletionDecision<unknown>[] = []
   const repository = {
     completeJob: vi.fn(
       async (
-        _key: string,
+        key: string,
         _generation: number,
         decide: (s: CompletionSnapshot) => CompletionDecision<unknown>,
       ) => {
@@ -66,7 +105,7 @@ const setup = (snapshot: CompletionSnapshot = runningSnapshot()) => {
         if ('reject' in decision) return decision
         return {
           receipt: {
-            jobKey,
+            jobKey: key,
             generation: 1,
             leaseEpoch: 2,
             digest: 'write' in decision ? decision.write.revision.digest : 'f'.repeat(64),
@@ -74,7 +113,7 @@ const setup = (snapshot: CompletionSnapshot = runningSnapshot()) => {
             completedAt: new Date(t0 + 1_000),
           },
           created: 'write' in decision,
-          followUpCreated: 'write' in decision,
+          followUpCreated: 'write' in decision && decision.write.followUp !== null,
         }
       },
     ),
@@ -123,6 +162,7 @@ describe('complete 서비스(PipelineCompletionService)', () => {
     expect(decision).toEqual({
       write: {
         revision: {
+          kind: 'transcribe',
           generation: 1,
           leaseEpoch: 2,
           videoId: 'Synth_vid-1',
@@ -190,7 +230,7 @@ describe('complete 서비스(PipelineCompletionService)', () => {
     }
   })
 
-  it('거절 사유별 상태 코드: 이전 epoch 409, 같은 lease 다른 digest 409, 잡 없음 404, summarize 501', async () => {
+  it('거절 사유별 상태 코드: 이전 epoch 409, 같은 lease 다른 digest 409, 잡 없음 404', async () => {
     const stale = setup()
     expect(
       await statusOf(stale.service.completeJob('worker-a', jobKey, { ...body(), leaseEpoch: 1 })),
@@ -214,12 +254,60 @@ describe('complete 서비스(PipelineCompletionService)', () => {
 
     const missing = setup({ ...snapshot, job: null })
     expect(await statusOf(missing.service.completeJob('worker-a', jobKey, body()))).toBe(404)
+  })
 
-    const summarize = setup({
-      ...snapshot,
-      job: { ...(snapshot.job as NonNullable<CompletionSnapshot['job']>), kind: 'summarize' },
+  it('summarize 승인: createdAt을 UTC 정수 ms로 정규화해 요약 리비전만 쓰고 후속 잡은 없다', async () => {
+    const { service, decisions } = setup(summarizeSnapshot())
+    const spies = logged()
+    const input = summary()
+    const receipt = await service.completeJob('worker-a', summarizeJobKey, body(input))
+
+    expect(receipt).toEqual({
+      jobKey: summarizeJobKey,
+      generation: 1,
+      leaseEpoch: 2,
+      digest: resultDigest(input),
+      revisionId: 7,
+      completedAt: '2026-12-09T00:00:01.000Z',
     })
-    expect(await statusOf(summarize.service.completeJob('worker-a', jobKey, body()))).toBe(501)
+    const { createdAt: _createdAt, ...expectedSummary } = input
+    expect(decisions[0]).toEqual({
+      write: {
+        revision: {
+          kind: 'summarize',
+          generation: 1,
+          leaseEpoch: 2,
+          videoId: 'Synth_vid-1',
+          summaryModel: 'gemma4:12b',
+          summary: { ...expectedSummary, createdAtMs: t0 },
+          digest: resultDigest(input),
+          workerId: 'worker-a',
+        },
+        leaseTokenHash: sha256(leaseToken),
+        at: new Date(t0 + 1_000),
+        followUp: null,
+      },
+    })
+    const lines = logLines(spies)
+    expect(lines).toContain(
+      `complete 승인: job=${summarizeJobKey} worker=worker-a epoch=2 revision=7`,
+    )
+    expect(lines).not.toContain('후속 summarize')
+    expect(lines).not.toContain('합성 한 줄 요약')
+  })
+
+  it('summarize 결과 계약 위반(오프셋 없는 createdAt)이나 모델 불일치는 400이고 쓰지 않는다', async () => {
+    const noOffset = { ...summary(), createdAt: '2026-12-09T09:00:00' }
+    const wrongModel = summary('qwen3:14b')
+    for (const result of [noOffset, wrongModel]) {
+      const { service, decisions } = setup(summarizeSnapshot())
+      logged()
+      expect(await statusOf(service.completeJob('worker-a', summarizeJobKey, body(result)))).toBe(
+        400,
+      )
+      expect(decisions[0]).toHaveProperty('reject.outcome', 'invalid-result')
+      vi.restoreAllMocks()
+    }
   })
 
   it('같은 lease·digest 재전송은 저장소의 기존 영수증을 그대로 돌려준다(replay)', async () => {

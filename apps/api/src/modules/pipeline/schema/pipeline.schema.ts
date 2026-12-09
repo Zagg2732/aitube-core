@@ -3,6 +3,7 @@ import {
   JOB_KINDS,
   type JobKind,
   type JobParams,
+  type NormalizedSummary,
   type NormalizedTranscript,
 } from '@aitube/job-contracts'
 import { sql } from 'drizzle-orm'
@@ -185,8 +186,38 @@ export const transcriptRevisions = pipelineSchema.table(
 )
 
 /**
+ * 요약 리비전(불변: 저장소에 UPDATE·DELETE 경로가 없다). summarize complete 1건이 1행을 만든다.
+ * summary는 정규화한 요약 전체(@aitube/job-contracts NormalizedSummary, createdAtMs 포함)다.
+ * worker_id·summary_model로 어느 기기·모델이 만든 결과인지 남긴다.
+ */
+export const summaryRevisions = pipelineSchema.table(
+  'summary_revisions',
+  {
+    id: bigint('id', { mode: 'number' }).primaryKey().generatedAlwaysAsIdentity(),
+    jobKey: text('job_key')
+      .notNull()
+      .references(() => jobs.jobKey),
+    generation: integer('generation').notNull(),
+    leaseEpoch: integer('lease_epoch').notNull(),
+    videoId: text('video_id').notNull(),
+    summaryModel: text('summary_model').notNull(),
+    summary: jsonb('summary').$type<NormalizedSummary>().notNull(),
+    digest: text('digest').notNull(),
+    workerId: text('worker_id')
+      .notNull()
+      .references(() => workers.workerId),
+    createdAt: timestamptz('created_at').notNull(),
+  },
+  (table) => [
+    unique('summary_revisions_job_generation_unique').on(table.jobKey, table.generation),
+    index('summary_revisions_video_id_idx').on(table.videoId),
+    check('summary_revisions_digest_check', sql`${table.digest} ~ '^[0-9a-f]{64}$'`),
+  ],
+)
+
+/**
  * 완료 영수증: 잡·세대마다 1행. complete 재전송(커밋 뒤 응답 유실)에 같은 세대·epoch·토큰·digest면 이 행을 그대로 다시 돌려준다.
- * lease 토큰은 SHA-256 해시만 둔다.
+ * lease 토큰은 SHA-256 해시만 둔다. revision_id(전사)와 summary_revision_id(요약) 중 정확히 하나만 채운다.
  */
 export const completionReceipts = pipelineSchema.table(
   'completion_receipts',
@@ -199,9 +230,11 @@ export const completionReceipts = pipelineSchema.table(
     leaseTokenHash: text('lease_token_hash').notNull(),
     digest: text('digest').notNull(),
     revisionId: bigint('revision_id', { mode: 'number' })
-      .notNull()
       .unique('completion_receipts_revision_id_unique')
       .references(() => transcriptRevisions.id),
+    summaryRevisionId: bigint('summary_revision_id', { mode: 'number' })
+      .unique('completion_receipts_summary_revision_id_unique')
+      .references(() => summaryRevisions.id),
     completedAt: timestamptz('completed_at').notNull(),
   },
   (table) => [
@@ -211,5 +244,9 @@ export const completionReceipts = pipelineSchema.table(
       sql`${table.leaseTokenHash} ~ '^[0-9a-f]{64}$'`,
     ),
     check('completion_receipts_digest_check', sql`${table.digest} ~ '^[0-9a-f]{64}$'`),
+    check(
+      'completion_receipts_revision_xor_check',
+      sql`(${table.revisionId} IS NOT NULL) <> (${table.summaryRevisionId} IS NOT NULL)`,
+    ),
   ],
 )

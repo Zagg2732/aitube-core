@@ -61,7 +61,6 @@ export const COMPLETE_REJECTIONS = {
   digestMismatch: 'digest-mismatch',
   digestInvalid: 'digest-invalid',
   notFound: 'not-found',
-  unsupportedKind: 'unsupported-kind',
 } as const
 export type CompleteRejection = (typeof COMPLETE_REJECTIONS)[keyof typeof COMPLETE_REJECTIONS]
 
@@ -71,7 +70,6 @@ export const COMPLETE_REJECTION_STATUS: Readonly<Record<CompleteRejection, numbe
   'digest-mismatch': 409,
   'digest-invalid': 422,
   'not-found': 404,
-  'unsupported-kind': 501,
 }
 
 const generationSchema = dispatchPayloadSchema.shape.generation
@@ -79,7 +77,7 @@ const digestSchema = z.string().regex(DIGEST_PATTERN, 'digest는 SHA-256 hex 64�
 
 /**
  * complete 요청 본문: claim에서 받은 세대·epoch·토큰, result의 digest, result(잡 종류의 결과 계약 형태).
- * result의 종류별 검증(전사: transcriptResultSchema)은 서버가 잡 종류를 확인한 뒤 한다.
+ * result의 종류별 검증(전사: transcriptResultSchema, 요약: summaryResultSchema)은 서버가 잡 종류를 확인한 뒤 한다.
  */
 export const completeRequestSchema = z.strictObject({
   generation: generationSchema,

@@ -50,7 +50,7 @@ interface AuthenticatedWorker {
 
 /**
  * 워커 내부 API(ROLE=api). 등록된 워커 토큰만 통과한다(WorkerAuthGuard).
- * 거절은 서비스가 계약의 상태 코드·사유(409·423·422·404·501)로 던진다.
+ * 거절은 서비스가 계약의 상태 코드·사유(409·423·422·404)로 던진다.
  * complete 경로만 본문 한도가 16MB다(main.ts configureBodyParsers). 나머지는 전역 기본 한도.
  */
 @Controller('internal/jobs')
@@ -83,7 +83,7 @@ export class PipelineInternalController {
     return this.leaseService.extendJobLease(request.workerId, jobKey, body)
   }
 
-  /** 결과 제출(complete). 200 영수증(재전송도 같은 영수증) · 409 · 422 · 400 · 404 · 501 */
+  /** 결과 제출(complete). 200 영수증(재전송도 같은 영수증) · 409 · 422 · 400 · 404 */
   @Post(':jobKey/complete')
   @HttpCode(HttpStatus.OK)
   completeJob(

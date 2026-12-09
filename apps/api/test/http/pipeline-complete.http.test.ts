@@ -95,7 +95,7 @@ const completionRepository = {
         deadlineAt: null,
       }
       const { leaseTokenHash: _hash, workerId: _worker, ...receipt } = stored
-      return { receipt, created: true, followUpCreated: true }
+      return { receipt, created: true, followUpCreated: write.followUp !== null }
     },
   ),
 }
@@ -105,6 +105,25 @@ const pipelineRepository = {
 
 let app: NestExpressApplication
 let baseUrl: string
+
+const synthSummary = (model = 'gemma4:12b') => ({
+  model,
+  createdAt: '2026-12-09T09:00:00+09:00',
+  attempts: 1,
+  oneLine: '합성 한 줄 요약',
+  keyPoints: ['합성 핵심'],
+  details: [{ start: 0, content: '합성 구간' }],
+  terms: [{ term: '합성 용어', description: '합성 설명' }],
+  watchPoints: [
+    {
+      audience: '합성 시청자',
+      reason: '합성 이유',
+      scenes: [{ start: 0, description: '합성 장면' }],
+    },
+  ],
+  aiTech: ['합성 AI'],
+  generalTech: ['합성 도구'],
+})
 
 const synthTranscript = (segments = 2) => ({
   source: 'whisper',
@@ -222,16 +241,32 @@ describe('complete 응답 코드', () => {
     expect(job.state).toBe('RUNNING')
   })
 
-  it('없는 잡은 404, summarize 잡은 501 unsupported-kind(15b)', async () => {
+  it('없는 잡은 404, summarize 잡은 요약 결과로 200 영수증을 받고 모델 불일치는 400이다', async () => {
     const missing = await complete(completeBody(), tokenA, 'transcribe-Missing_v01-large-v3')
     expect(missing.status).toBe(404)
     expect(await missing.json()).toEqual({ reason: 'not-found' })
 
-    job = { ...runningJob(), kind: 'summarize' }
-    const summarize = await complete(completeBody())
-    expect(summarize.status).toBe(501)
-    expect(await summarize.json()).toEqual({ reason: 'unsupported-kind' })
+    job = {
+      ...runningJob(),
+      kind: 'summarize',
+      params: { videoId: 'Synth_vid-1', transcriptJobKey: jobKey, summaryModel: 'gemma4:12b' },
+    }
+    const wrongModel = await complete(completeBody(synthSummary('qwen3:14b')))
+    expect(wrongModel.status).toBe(400)
     expect(writes).toBe(0)
+
+    const summaryResult = synthSummary()
+    const summarize = await complete(completeBody(summaryResult))
+    expect(summarize.status).toBe(200)
+    expect(completeReceiptSchema.parse(await summarize.json())).toMatchObject({
+      jobKey,
+      generation: 1,
+      leaseEpoch: 1,
+      digest: resultDigest(summaryResult),
+      revisionId: 1,
+    })
+    expect(job.state).toBe('COMPLETED')
+    expect(writes).toBe(1)
   })
 
   it('전사 계약 위반(시각 역전·source 누락)은 400이고 쓰지 않는다', async () => {

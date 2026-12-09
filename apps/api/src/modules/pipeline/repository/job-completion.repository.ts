@@ -1,4 +1,8 @@
-import { canonicalJson, type NormalizedTranscript } from '@aitube/job-contracts'
+import {
+  canonicalJson,
+  type NormalizedSummary,
+  type NormalizedTranscript,
+} from '@aitube/job-contracts'
 import { Inject, Injectable } from '@nestjs/common'
 import { and, eq, getTableName } from 'drizzle-orm'
 import { type Database, DB } from '../../../common/database/database.module.js'
@@ -10,6 +14,7 @@ import {
   dispatchOutbox,
   jobs,
   pipelineSettings,
+  summaryRevisions,
   transcriptRevisions,
 } from '../schema/pipeline.schema.js'
 import type { NewJob } from './pipeline.repository.js'
@@ -37,23 +42,46 @@ export interface ReceiptRow {
   completedAt: Date
 }
 
-/** complete 승인 때 쓰는 값(시각은 판정에 쓴 서버 시계 값) */
-export interface CompletionWrite {
-  revision: {
-    generation: number
-    leaseEpoch: number
-    videoId: string
-    whisperModel: string
-    language: string
-    transcript: NormalizedTranscript
-    digest: string
-    workerId: string
-  }
-  leaseTokenHash: string
-  at: Date
-  /** 같은 트랜잭션에서 만들 후속 잡(이미 있으면 만들지 않는다) */
-  followUp: NewJob
+/** 전사 리비전 쓰기 값 */
+export interface TranscribeRevisionWrite {
+  kind: 'transcribe'
+  generation: number
+  leaseEpoch: number
+  videoId: string
+  whisperModel: string
+  language: string
+  transcript: NormalizedTranscript
+  digest: string
+  workerId: string
 }
+
+/** 요약 리비전 쓰기 값 */
+export interface SummaryRevisionWrite {
+  kind: 'summarize'
+  generation: number
+  leaseEpoch: number
+  videoId: string
+  summaryModel: string
+  summary: NormalizedSummary
+  digest: string
+  workerId: string
+}
+
+/** complete 승인 때 쓰는 값(시각은 판정에 쓴 서버 시계 값) */
+export type CompletionWrite =
+  | {
+      revision: TranscribeRevisionWrite
+      leaseTokenHash: string
+      at: Date
+      /** 같은 트랜잭션에서 만들 후속 잡(이미 있으면 만들지 않는다) */
+      followUp: NewJob
+    }
+  | {
+      revision: SummaryRevisionWrite
+      leaseTokenHash: string
+      at: Date
+      followUp: null
+    }
 
 /** 판정: write면 쓰고 커밋, replay면 기존 영수증을 그대로, reject면 아무것도 쓰지 않는다 */
 export type CompletionDecision<R> = { write: CompletionWrite } | { replay: true } | { reject: R }
@@ -78,8 +106,29 @@ const receiptColumns = {
   leaseEpoch: completionReceipts.leaseEpoch,
   digest: completionReceipts.digest,
   revisionId: completionReceipts.revisionId,
+  summaryRevisionId: completionReceipts.summaryRevisionId,
   completedAt: completionReceipts.completedAt,
 }
+
+type RawReceiptRow = {
+  jobKey: string
+  generation: number
+  leaseEpoch: number
+  digest: string
+  revisionId: number | null
+  summaryRevisionId: number | null
+  completedAt: Date
+}
+
+/** 영수증 행을 응답용 ReceiptRow로 변환한다(CHECK로 둘 중 정확히 하나가 채워진다) */
+const toReceiptRow = (row: RawReceiptRow): ReceiptRow => ({
+  jobKey: row.jobKey,
+  generation: row.generation,
+  leaseEpoch: row.leaseEpoch,
+  digest: row.digest,
+  revisionId: (row.revisionId ?? row.summaryRevisionId) as number,
+  completedAt: row.completedAt,
+})
 
 /**
  * 잡 완료(complete) 저장. 결과 리비전·영수증·잡 상태·후속 잡·outbox를 한 트랜잭션에서 쓴다.
@@ -98,7 +147,7 @@ export class JobCompletionRepository {
    * 1. 잡 행 `SELECT … FOR UPDATE`(claim·heartbeat·다른 complete와 같은 잠금이라 차례로 판정된다)
    * 2. 같은 세대 영수증(+ 리비전의 워커)과 현재 요약 모델 설정을 읽는다(잠금 뒤라 앞선 complete의 커밋을 본다)
    * 3. decide 판정 → reject면 아무것도 쓰지 않음, replay면 기존 영수증
-   * 4. write면 리비전 INSERT → 영수증 INSERT → 잡 COMPLETED·lease 정리 → 후속 잡 INSERT(ON CONFLICT DO NOTHING)
+   * 4. write면 리비전 INSERT(전사/요약) → 영수증 INSERT → 잡 COMPLETED·lease 정리 → (후속 잡이 있으면) 후속 잡 INSERT(ON CONFLICT DO NOTHING)
    *    → 새로 만들었을 때만 outbox INSERT → 커밋
    * 어느 단계든 실패하면 전부 롤백된다. DB 오류는 DbWriteError(테이블·코드만)로 바꾼다.
    */
@@ -128,17 +177,22 @@ export class JobCompletionRepository {
           .from(jobs)
           .where(eq(jobs.jobKey, jobKey))
           .for('update')
-        const [stored] = job
+        const [storedRow] = job
           ? await tx
               .select({
                 ...receiptColumns,
                 leaseTokenHash: completionReceipts.leaseTokenHash,
-                workerId: transcriptRevisions.workerId,
+                transcriptWorkerId: transcriptRevisions.workerId,
+                summaryWorkerId: summaryRevisions.workerId,
               })
               .from(completionReceipts)
-              .innerJoin(
+              .leftJoin(
                 transcriptRevisions,
                 eq(transcriptRevisions.id, completionReceipts.revisionId),
+              )
+              .leftJoin(
+                summaryRevisions,
+                eq(summaryRevisions.id, completionReceipts.summaryRevisionId),
               )
               .where(
                 and(
@@ -147,6 +201,17 @@ export class JobCompletionRepository {
                 ),
               )
           : []
+        const stored = storedRow
+          ? {
+              receipt: toReceiptRow(storedRow),
+              stored: {
+                leaseEpoch: storedRow.leaseEpoch,
+                leaseTokenHash: storedRow.leaseTokenHash,
+                digest: storedRow.digest,
+                workerId: (storedRow.transcriptWorkerId ?? storedRow.summaryWorkerId) as string,
+              },
+            }
+          : null
         const [settings] = await tx
           .select({ summaryModel: pipelineSettings.summaryModel })
           .from(pipelineSettings)
@@ -156,24 +221,36 @@ export class JobCompletionRepository {
 
         const decision = await decide({
           job: job ?? null,
-          receipt: stored ?? null,
+          receipt: stored?.stored ?? null,
           summaryModel: settings.summaryModel,
         })
         if ('reject' in decision) return { reject: decision.reject }
         if ('replay' in decision) {
-          const {
-            leaseTokenHash: _hash,
-            workerId: _worker,
-            ...receipt
-          } = stored as NonNullable<typeof stored>
-          return { receipt, created: false, followUpCreated: false }
+          return {
+            receipt: (stored as NonNullable<typeof stored>).receipt,
+            created: false,
+            followUpCreated: false,
+          }
         }
 
         const { write } = decision
-        const [revision] = await tx
-          .insert(transcriptRevisions)
-          .values({ jobKey, ...write.revision, createdAt: write.at })
-          .returning({ id: transcriptRevisions.id })
+        let revisionId: number | null = null
+        let summaryRevisionId: number | null = null
+        if (write.revision.kind === 'transcribe') {
+          const { kind: _kind, ...revisionValues } = write.revision
+          const [revision] = await tx
+            .insert(transcriptRevisions)
+            .values({ jobKey, ...revisionValues, createdAt: write.at })
+            .returning({ id: transcriptRevisions.id })
+          revisionId = (revision as NonNullable<typeof revision>).id
+        } else {
+          const { kind: _kind, ...revisionValues } = write.revision
+          const [revision] = await tx
+            .insert(summaryRevisions)
+            .values({ jobKey, ...revisionValues, createdAt: write.at })
+            .returning({ id: summaryRevisions.id })
+          summaryRevisionId = (revision as NonNullable<typeof revision>).id
+        }
         const [receipt] = await tx
           .insert(completionReceipts)
           .values({
@@ -182,7 +259,8 @@ export class JobCompletionRepository {
             leaseEpoch: write.revision.leaseEpoch,
             leaseTokenHash: write.leaseTokenHash,
             digest: write.revision.digest,
-            revisionId: (revision as NonNullable<typeof revision>).id,
+            revisionId,
+            summaryRevisionId,
             completedAt: write.at,
           })
           .returning(receiptColumns)
@@ -197,27 +275,31 @@ export class JobCompletionRepository {
             updatedAt: write.at,
           })
           .where(eq(jobs.jobKey, jobKey))
-        const [followUp] = await tx
-          .insert(jobs)
-          .values(write.followUp)
-          .onConflictDoNothing({ target: jobs.jobKey })
-          .returning({ jobKey: jobs.jobKey, generation: jobs.generation })
-        if (followUp) {
-          await tx.insert(dispatchOutbox).values(followUp)
-        } else {
-          const [existing] = await tx
-            .select({ params: jobs.params })
-            .from(jobs)
-            .where(eq(jobs.jobKey, write.followUp.jobKey))
-          // jsonb는 키 순서를 바꾸므로 정규 JSON으로 비교한다
-          if (canonicalJson(existing?.params ?? null) !== canonicalJson(write.followUp.params)) {
-            throw new FollowUpJobConflictError(write.followUp.jobKey)
+        let followUpCreated = false
+        if (write.followUp !== null) {
+          const [followUp] = await tx
+            .insert(jobs)
+            .values(write.followUp)
+            .onConflictDoNothing({ target: jobs.jobKey })
+            .returning({ jobKey: jobs.jobKey, generation: jobs.generation })
+          if (followUp) {
+            await tx.insert(dispatchOutbox).values(followUp)
+            followUpCreated = true
+          } else {
+            const [existing] = await tx
+              .select({ params: jobs.params })
+              .from(jobs)
+              .where(eq(jobs.jobKey, write.followUp.jobKey))
+            // jsonb는 키 순서를 바꾸므로 정규 JSON으로 비교한다
+            if (canonicalJson(existing?.params ?? null) !== canonicalJson(write.followUp.params)) {
+              throw new FollowUpJobConflictError(write.followUp.jobKey)
+            }
           }
         }
         return {
-          receipt: receipt as NonNullable<typeof receipt>,
+          receipt: toReceiptRow(receipt as NonNullable<typeof receipt>),
           created: true,
-          followUpCreated: followUp !== undefined,
+          followUpCreated,
         }
       })
     } catch (error) {

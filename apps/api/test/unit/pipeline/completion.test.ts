@@ -11,8 +11,7 @@ const t0 = Date.parse('2026-12-09T00:00:00.000Z')
 const at = (ms: number) => new Date(t0 + ms)
 const hash = (char: string) => char.repeat(64)
 
-const running = (): LeaseState & { kind: string } => ({
-  kind: 'transcribe',
+const running = (): LeaseState => ({
   state: 'RUNNING',
   generation: 1,
   leaseEpoch: 2,
@@ -21,7 +20,7 @@ const running = (): LeaseState & { kind: string } => ({
   leaseExpiresAt: at(60_000),
   deadlineAt: at(1_800_000),
 })
-const completed = (): LeaseState & { kind: string } => ({
+const completed = (): LeaseState => ({
   ...running(),
   state: 'COMPLETED',
   leaseTokenHash: null,
@@ -106,12 +105,9 @@ describe('complete 판정(decideComplete)', () => {
     expect(decideComplete(completed(), null, claim, at(1)).outcome).toBe('lease-lost')
   })
 
-  it('summarize 잡은 lease 보유자여도 unsupported-kind(15b), lease를 잃었으면 lease-lost가 먼저다', () => {
+  it('summarize 잡도 lease 보유자면 accepted이고, lease를 잃었으면 lease-lost다', () => {
     const summarize = { ...running(), kind: 'summarize' }
-    expect(decideComplete(summarize, null, claim, at(1))).toEqual({
-      outcome: 'unsupported-kind',
-      kind: 'summarize',
-    })
+    expect(decideComplete(summarize, null, claim, at(1))).toEqual({ outcome: 'accepted' })
     expect(decideComplete(summarize, null, { ...claim, leaseEpoch: 1 }, at(1)).outcome).toBe(
       'lease-lost',
     )

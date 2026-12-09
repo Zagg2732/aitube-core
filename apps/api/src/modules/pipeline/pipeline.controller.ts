@@ -1,4 +1,4 @@
-import type { ClaimGranted, HeartbeatResponse } from '@aitube/job-contracts'
+import type { ClaimGranted, CompleteReceipt, HeartbeatResponse } from '@aitube/job-contracts'
 import {
   Body,
   Controller,
@@ -11,10 +11,15 @@ import {
   UseGuards,
 } from '@nestjs/common'
 import { AdminAuthGuard } from '../admin-auth/guard/admin-auth.guard.js'
+import { CompleteJobBody } from './dto/complete.dto.js'
 import { ClaimJobBody, HeartbeatBody } from './dto/lease.dto.js'
 import { SubmitJobBody, type SubmitJobResponse } from './dto/submit-job.dto.js'
 import { WorkerAuthGuard } from './guard/worker-auth.guard.js'
-import { PipelineLeaseService, PipelineService } from './pipeline.service.js'
+import {
+  PipelineCompletionService,
+  PipelineLeaseService,
+  PipelineService,
+} from './pipeline.service.js'
 
 /** 상태 코드만 정하는 응답(본문은 Nest가 반환값으로 직렬화한다) */
 interface StatusResponse {
@@ -45,12 +50,16 @@ interface AuthenticatedWorker {
 
 /**
  * 워커 내부 API(ROLE=api). 등록된 워커 토큰만 통과한다(WorkerAuthGuard).
- * 거절은 서비스가 계약의 상태 코드·사유(409·423·404)로 던진다.
+ * 거절은 서비스가 계약의 상태 코드·사유(409·423·422·404·501)로 던진다.
+ * complete 경로만 본문 한도가 16MB다(main.ts configureBodyParsers). 나머지는 전역 기본 한도.
  */
 @Controller('internal/jobs')
 @UseGuards(WorkerAuthGuard)
 export class PipelineInternalController {
-  constructor(private readonly leaseService: PipelineLeaseService) {}
+  constructor(
+    private readonly leaseService: PipelineLeaseService,
+    private readonly completionService: PipelineCompletionService,
+  ) {}
 
   /** 실행 권한(lease) 받기. 200 granted · 409 superseded · 423 lease-active · 404 */
   @Post(':jobKey/claim')
@@ -72,5 +81,16 @@ export class PipelineInternalController {
     @Body() body: HeartbeatBody,
   ): Promise<HeartbeatResponse> {
     return this.leaseService.extendJobLease(request.workerId, jobKey, body)
+  }
+
+  /** 결과 제출(complete). 200 영수증(재전송도 같은 영수증) · 409 · 422 · 400 · 404 · 501 */
+  @Post(':jobKey/complete')
+  @HttpCode(HttpStatus.OK)
+  completeJob(
+    @Req() request: AuthenticatedWorker,
+    @Param('jobKey') jobKey: string,
+    @Body() body: CompleteJobBody,
+  ): Promise<CompleteReceipt> {
+    return this.completionService.completeJob(request.workerId, jobKey, body)
   }
 }

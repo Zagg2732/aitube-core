@@ -100,6 +100,22 @@ export type HeartbeatDecision =
   | { outcome: 'lease-lost'; failed: string[] }
 
 /**
+ * 요청이 현재 lease의 주인인지 확인하고 틀린 조건 이름을 돌려준다(빈 배열이면 유효한 lease 보유자).
+ * 상태 RUNNING·세대·epoch·토큰 해시·소유자·lease 만료·절대 기한을 모두 본다(heartbeat·complete 공용).
+ */
+export function leaseMismatches(job: LeaseState, claim: HeartbeatClaim, now: Date): string[] {
+  return [
+    job.state !== 'RUNNING' && 'state',
+    claim.generation !== job.generation && 'generation',
+    claim.leaseEpoch !== job.leaseEpoch && 'epoch',
+    claim.leaseTokenHash !== job.leaseTokenHash && 'token',
+    claim.workerId !== job.leaseOwner && 'owner',
+    !isAfter(job.leaseExpiresAt, now) && 'lease-expired',
+    !isAfter(job.deadlineAt, now) && 'deadline',
+  ].filter((reason): reason is string => reason !== false)
+}
+
+/**
  * heartbeat 판정. 상태·세대·epoch·토큰 해시·소유자·lease 만료·절대 기한을 모두 확인하고,
  * 하나라도 틀리면 lease-lost(틀린 조건 목록은 서버 로그용, 응답에 넣지 않는다).
  * 통과하면 만료를 MIN(now + TTL, 절대 기한)으로 연장한다.
@@ -111,15 +127,7 @@ export function decideHeartbeat(
   ttlMs: number,
 ): HeartbeatDecision {
   if (job === null) return { outcome: 'not-found' }
-  const failed = [
-    job.state !== 'RUNNING' && 'state',
-    claim.generation !== job.generation && 'generation',
-    claim.leaseEpoch !== job.leaseEpoch && 'epoch',
-    claim.leaseTokenHash !== job.leaseTokenHash && 'token',
-    claim.workerId !== job.leaseOwner && 'owner',
-    !isAfter(job.leaseExpiresAt, now) && 'lease-expired',
-    !isAfter(job.deadlineAt, now) && 'deadline',
-  ].filter((reason): reason is string => reason !== false)
+  const failed = leaseMismatches(job, claim, now)
   if (failed.length > 0 || job.deadlineAt === null) return { outcome: 'lease-lost', failed }
   return {
     outcome: 'extended',

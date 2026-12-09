@@ -1,12 +1,23 @@
 import { createHash, randomBytes } from 'node:crypto'
 import {
   type ClaimGranted,
+  COMPLETE_REJECTION_STATUS,
+  type CompleteReceipt,
+  type CompleteRejection,
   claimGrantedSchema,
+  completeReceiptSchema,
   type HeartbeatResponse,
   LEASE_REJECTIONS,
   type LeaseRejectionBody,
+  normalizeTranscript,
+  resultDigest,
+  summarizeJobKey,
+  summarizeJobParamsSchema,
+  summaryModelSchema,
+  type TranscribeJobParams,
   transcribeJobKey,
   transcribeJobParamsSchema,
+  transcriptResultSchema,
 } from '@aitube/job-contracts'
 import {
   BadRequestException,
@@ -16,6 +27,7 @@ import {
   HttpStatus,
   Inject,
   Injectable,
+  InternalServerErrorException,
   Logger,
   NotFoundException,
   type OnApplicationBootstrap,
@@ -24,6 +36,7 @@ import type { LeaseConfig, RelayConfig } from '../../common/config/api-config.js
 import { LEASE_CONFIG, RELAY_CONFIG } from '../../common/config/api-config.module.js'
 import { DbWriteError } from '../../common/database/db-write.js'
 import { JOB_QUEUE, JobQueueError, type JobQueuePort } from './client/job-queue.client.js'
+import { type CompleteDecision, decideComplete } from './domain/completion.js'
 import {
   type ClaimDecision,
   type Clock,
@@ -33,9 +46,12 @@ import {
   LEASE_CLOCK,
   WORKER_ID_PATTERN,
 } from './domain/lease.js'
+import type { CompleteJobBody } from './dto/complete.dto.js'
 import type { ClaimJobBody, HeartbeatBody } from './dto/lease.dto.js'
 import type { SubmitJobBody, SubmitJobResponse } from './dto/submit-job.dto.js'
+import { JobCompletionRepository } from './repository/job-completion.repository.js'
 import { PipelineRepository } from './repository/pipeline.repository.js'
+import { PipelineSettingsRepository } from './repository/pipeline-settings.repository.js'
 
 /** 워커·lease 토큰: 32바이트 난수의 base64url(43자). 원문은 발급 응답·등록 출력에서 한 번만 내보낸다 */
 const newSecretToken = () => randomBytes(32).toString('base64url')
@@ -308,5 +324,193 @@ export class PipelineLeaseService {
       leaseExpiresAt: result.extended.leaseExpiresAt.toISOString(),
       deadlineAt: result.extended.deadlineAt.toISOString(),
     }
+  }
+}
+
+type CompletionRejection =
+  | Exclude<CompleteDecision, { outcome: 'accepted' | 'replay' }>
+  | { outcome: 'invalid-result'; issues: string }
+  | { outcome: 'invalid-settings' }
+
+/** 결과 계약 파싱 오류(zod는 api의 직접 의존성이 아니라 계약 스키마에서 타입을 얻는다) */
+type ResultParseError = NonNullable<ReturnType<typeof transcriptResultSchema.safeParse>['error']>
+
+/** 결과 계약 위반 위치(경로·코드만, 값 없음). 서버 로그용 */
+const issueSummary = (error: ResultParseError) =>
+  error.issues
+    .slice(0, 5)
+    .map((issue) => `${issue.path.join('.') || '(루트)'}:${issue.code}`)
+    .join(',')
+
+/** 계약 사유의 거절 응답(본문은 사유만) */
+const completeRejectionError = (reason: CompleteRejection) =>
+  new HttpException({ reason }, COMPLETE_REJECTION_STATUS[reason])
+
+/** complete 거절의 서버 로그용 세부 원인(응답에는 넣지 않는다) */
+function rejectionDetail(decision: CompletionRejection): string {
+  switch (decision.outcome) {
+    case 'lease-lost':
+      return ` 불일치=${decision.failed.join(',')}`
+    case 'unsupported-kind':
+      return ` kind=${decision.kind}`
+    case 'invalid-result':
+      return ` 위반=${decision.issues}`
+    default:
+      return ''
+  }
+}
+
+function completionError(decision: CompletionRejection): HttpException {
+  switch (decision.outcome) {
+    case 'invalid-result':
+      return new BadRequestException('결과가 잡 종류의 결과 계약과 다릅니다.')
+    case 'invalid-settings':
+      return new InternalServerErrorException()
+    default:
+      return completeRejectionError(decision.outcome)
+  }
+}
+
+/**
+ * 워커 complete(ROLE=api 내부 API). 결과 리비전·영수증·잡 COMPLETED·후속 summarize 잡·outbox를 한 트랜잭션에서 쓴다.
+ * - digest 재계산(422)과 결과 계약 파싱은 잠그기 전에 한다(16MB 본문의 CPU 작업이 행 잠금을 오래 잡지 않게).
+ * - 판정은 잡 행을 FOR UPDATE로 잠근 뒤 주입된 서버 시계 값 하나로 한다(lease 판정과 같은 규칙).
+ * - 로그에는 jobKey·workerId·epoch·사유만 남긴다. 토큰 원문·결과 본문은 남기지 않는다.
+ */
+@Injectable()
+export class PipelineCompletionService {
+  readonly #logger = new Logger('PipelineCompletion')
+
+  constructor(
+    private readonly repository: JobCompletionRepository,
+    @Inject(LEASE_CLOCK) private readonly clock: Clock,
+  ) {}
+
+  /**
+   * 잡을 완료한다. 200 영수증(재전송이면 기존 영수증), 409 lease-lost·digest-mismatch, 422 digest-invalid, 400 결과 계약 위반,
+   * 404 not-found, 501 unsupported-kind(summarize, 15b). 거절은 아무것도 쓰지 않는다.
+   */
+  async completeJob(
+    workerId: string,
+    jobKey: string,
+    body: CompleteJobBody,
+  ): Promise<CompleteReceipt> {
+    const context = `job=${jobKey} worker=${workerId} epoch=${body.leaseEpoch}`
+    if (resultDigest(body.result) !== body.digest) {
+      this.#logger.warn(`complete 거절(digest-invalid): ${context}`)
+      throw completeRejectionError('digest-invalid')
+    }
+    const parsed = transcriptResultSchema.safeParse(body.result)
+    const transcript = parsed.success ? normalizeTranscript(parsed.data) : null
+    const claim = {
+      generation: body.generation,
+      leaseEpoch: body.leaseEpoch,
+      leaseTokenHash: sha256Hex(body.leaseToken),
+      workerId,
+      digest: body.digest,
+    }
+
+    const result = await this.repository.completeJob<CompletionRejection>(
+      jobKey,
+      body.generation,
+      ({ job, receipt, summaryModel }) => {
+        const now = this.clock.now()
+        const decision = decideComplete(job, receipt, claim, now)
+        if (decision.outcome === 'replay') return { replay: true }
+        if (decision.outcome !== 'accepted') return { reject: decision }
+        // accepted면 잡이 있고 종류가 transcribe다(파라미터는 제출 때 계약으로 검증해 저장한 값)
+        const params = (job as NonNullable<typeof job>).params as TranscribeJobParams
+        if (transcript === null || parsed.error) {
+          return {
+            reject: {
+              outcome: 'invalid-result',
+              issues: parsed.error ? issueSummary(parsed.error) : '',
+            },
+          }
+        }
+        if (transcript.model !== params.whisperModel) {
+          return { reject: { outcome: 'invalid-result', issues: 'model:잡의 whisper 모델과 다름' } }
+        }
+        const followUpParams = summarizeJobParamsSchema.safeParse({
+          videoId: params.videoId,
+          transcriptJobKey: jobKey,
+          summaryModel,
+        })
+        if (!followUpParams.success) return { reject: { outcome: 'invalid-settings' } }
+        return {
+          write: {
+            revision: {
+              generation: body.generation,
+              leaseEpoch: body.leaseEpoch,
+              videoId: params.videoId,
+              whisperModel: params.whisperModel,
+              language: transcript.language,
+              transcript,
+              digest: body.digest,
+              workerId,
+            },
+            leaseTokenHash: claim.leaseTokenHash,
+            at: now,
+            followUp: {
+              jobKey: summarizeJobKey({
+                videoId: params.videoId,
+                whisperModel: params.whisperModel,
+                summaryModel,
+              }),
+              kind: 'summarize',
+              videoId: params.videoId,
+              params: followUpParams.data,
+            },
+          },
+        }
+      },
+    )
+
+    if ('reject' in result) {
+      const decision = result.reject
+      const line = `complete 거절(${decision.outcome}): ${context}${rejectionDetail(decision)}`
+      if (decision.outcome === 'invalid-settings') {
+        this.#logger.error(`${line} 요약 모델 설정 값이 summarize 파라미터 계약에 맞지 않습니다`)
+      } else {
+        this.#logger.warn(line)
+      }
+      throw completionError(decision)
+    }
+    const { receipt } = result
+    this.#logger.log(
+      result.created
+        ? `complete 승인: ${context} revision=${receipt.revisionId} 후속 summarize ${result.followUpCreated ? '생성' : '이미 있음'}`
+        : `complete 재응답(같은 lease·digest): ${context} revision=${receipt.revisionId}`,
+    )
+    return completeReceiptSchema.parse({
+      ...receipt,
+      completedAt: receipt.completedAt.toISOString(),
+    })
+  }
+}
+
+/** 설정 변경 입력 오류(출력해도 안전한 메시지만) */
+export class PipelineSettingsError extends Error {}
+
+/** pipeline 설정 변경(CLI settings:summary-model). 관리자 화면은 후속 */
+@Injectable()
+export class PipelineSettingsService {
+  constructor(
+    private readonly repository: PipelineSettingsRepository,
+    @Inject(LEASE_CLOCK) private readonly clock: Clock,
+  ) {}
+
+  /** 요약 모델을 바꾼다. 그 뒤 만들어지는 summarize 잡부터 적용된다(이미 만든 잡은 그대로) */
+  async updateSummaryModel(summaryModel: string): Promise<{ previous: string; current: string }> {
+    if (!summaryModelSchema.safeParse(summaryModel).success) {
+      throw new PipelineSettingsError(
+        '요약 모델 이름은 영문·숫자 덩어리를 . _ : / - 하나로 이은 64자 이하여야 합니다(예: gemma4:12b).',
+      )
+    }
+    const previous = await this.repository.updateSummaryModel(summaryModel, this.clock.now())
+    if (previous === null) {
+      throw new PipelineSettingsError('pipeline 설정 행이 없습니다. db:migrate를 먼저 실행하세요.')
+    }
+    return { previous, current: summaryModel }
   }
 }

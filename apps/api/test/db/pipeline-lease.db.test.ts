@@ -110,7 +110,7 @@ beforeAll(async () => {
 beforeEach(async () => {
   nowMs = t0
   logs.length = 0
-  await pool.query('TRUNCATE pipeline.dispatch_outbox, pipeline.jobs, pipeline.workers')
+  await pool.query('TRUNCATE pipeline.dispatch_outbox, pipeline.jobs, pipeline.workers CASCADE')
   const workers = app.get(PipelineWorkerService)
   tokenA = await workers.registerWorker('worker-a')
   tokenB = await workers.registerWorker('worker-b')

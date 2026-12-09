@@ -5,6 +5,7 @@ import 'reflect-metadata'
 import { Test, type TestingModule } from '@nestjs/testing'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { AppModule, JobsAppModule } from '../../src/app.module.js'
+import { DatabaseModule } from '../../src/common/database/database.module.js'
 import { AdminAuthController } from '../../src/modules/admin-auth/admin-auth.controller.js'
 import { AdminAuthService } from '../../src/modules/admin-auth/admin-auth.service.js'
 import { DiscoveryController } from '../../src/modules/discovery/discovery.controller.js'
@@ -18,13 +19,18 @@ import {
   PipelineController,
   PipelineInternalController,
 } from '../../src/modules/pipeline/pipeline.controller.js'
+import { PipelineSettingsModule } from '../../src/modules/pipeline/pipeline.module.js'
 import {
+  PipelineCompletionService,
   PipelineLeaseService,
   PipelineRelayService,
   PipelineService,
+  PipelineSettingsService,
   PipelineWorkerService,
 } from '../../src/modules/pipeline/pipeline.service.js'
+import { JobCompletionRepository } from '../../src/modules/pipeline/repository/job-completion.repository.js'
 import { PipelineRepository } from '../../src/modules/pipeline/repository/pipeline.repository.js'
+import { PipelineSettingsRepository } from '../../src/modules/pipeline/repository/pipeline-settings.repository.js'
 import { StatusController } from '../../src/modules/status/status.controller.js'
 import { StatusService } from '../../src/modules/status/status.service.js'
 
@@ -38,6 +44,8 @@ const CLASS_INJECTIONS: ReadonlyArray<readonly [Class, number, Class]> = [
   [PipelineController, 0, PipelineService],
   [PipelineService, 0, PipelineRepository],
   [PipelineInternalController, 0, PipelineLeaseService],
+  [PipelineInternalController, 1, PipelineCompletionService],
+  [PipelineCompletionService, 0, JobCompletionRepository],
   [PipelineLeaseService, 0, PipelineRepository],
   [PipelineWorkerService, 0, PipelineRepository],
   [WorkerAuthGuard, 0, PipelineWorkerService],
@@ -51,12 +59,19 @@ const JOBS_CLASS_INJECTIONS: ReadonlyArray<readonly [Class, number, Class]> = [
   [PipelineRelayService, 0, PipelineRepository],
 ]
 
+/** CLI(settings:summary-model)의 PipelineSettingsModule에서만 등록되는 클래스 주입 */
+const SETTINGS_CLASS_INJECTIONS: ReadonlyArray<readonly [Class, number, Class]> = [
+  [PipelineSettingsService, 0, PipelineSettingsRepository],
+]
+
 const label = ([consumer, index, dependency]: readonly [Class, number, Class]) =>
   `${consumer.name}[${index}] ← ${dependency.name}`
 
 describe('생성자 타입 메타데이터(design:paramtypes)', () => {
   it.each(
-    [...CLASS_INJECTIONS, ...JOBS_CLASS_INJECTIONS].map((entry) => [label(entry), entry] as const),
+    [...CLASS_INJECTIONS, ...JOBS_CLASS_INJECTIONS, ...SETTINGS_CLASS_INJECTIONS].map(
+      (entry) => [label(entry), entry] as const,
+    ),
   )(
     '변환기가 생성자 타입 메타데이터를 실제 클래스로 남긴다: %s',
     (_name, [consumer, index, dependency]) => {
@@ -104,6 +119,30 @@ describe('실제 JobsAppModule 클래스 주입(@Inject 없음)', () => {
 
   it.each(JOBS_CLASS_INJECTIONS.map((entry) => [label(entry), entry] as const))(
     '실제 JobsAppModule에서 같은 provider 인스턴스가 주입된다: %s',
+    (_name, [consumer, , dependency]) => {
+      const instance = moduleRef.get(consumer, { strict: false })
+      expect(Object.values(instance as object)).toContain(
+        moduleRef.get(dependency, { strict: false }),
+      )
+    },
+  )
+})
+
+describe('실제 PipelineSettingsModule 클래스 주입(@Inject 없음, CLI settings:summary-model)', () => {
+  let moduleRef: TestingModule
+
+  beforeAll(async () => {
+    moduleRef = await Test.createTestingModule({
+      imports: [DatabaseModule, PipelineSettingsModule],
+    }).compile()
+  })
+
+  afterAll(async () => {
+    await moduleRef?.close()
+  })
+
+  it.each(SETTINGS_CLASS_INJECTIONS.map((entry) => [label(entry), entry] as const))(
+    '실제 PipelineSettingsModule에서 같은 provider 인스턴스가 주입된다: %s',
     (_name, [consumer, , dependency]) => {
       const instance = moduleRef.get(consumer, { strict: false })
       expect(Object.values(instance as object)).toContain(

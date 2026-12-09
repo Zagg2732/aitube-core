@@ -15,12 +15,19 @@ import { DatabaseModule, DB } from '../../src/common/database/database.module.js
 import { MongoModule } from '../../src/common/mongo/mongo.module.js'
 import { DiscoveryModule } from '../../src/modules/discovery/discovery.module.js'
 import { DiscoveryService } from '../../src/modules/discovery/discovery.service.js'
-import { PipelineWorkerModule } from '../../src/modules/pipeline/pipeline.module.js'
 import {
+  PipelineSettingsModule,
+  PipelineWorkerModule,
+} from '../../src/modules/pipeline/pipeline.module.js'
+import {
+  PipelineCompletionService,
   PipelineLeaseService,
+  PipelineSettingsError,
+  PipelineSettingsService,
   PipelineWorkerService,
   WorkerRegistrationError,
 } from '../../src/modules/pipeline/pipeline.service.js'
+import type { PipelineSettingsRepository } from '../../src/modules/pipeline/repository/pipeline-settings.repository.js'
 
 const output = () => {
   const lines = { log: [] as string[], error: [] as string[] }
@@ -33,9 +40,14 @@ const output = () => {
   }
 }
 
-/** 가짜 컨텍스트: get은 DiscoveryService·PipelineWorkerService 자리에 가짜 서비스를 돌려준다 */
+/** 가짜 컨텍스트: get은 DiscoveryService·PipelineWorkerService·PipelineSettingsService 자리에 가짜 서비스를 돌려준다 */
 const fakeContext = (
-  service: Partial<Record<keyof DiscoveryService | keyof PipelineWorkerService, unknown>>,
+  service: Partial<
+    Record<
+      keyof DiscoveryService | keyof PipelineWorkerService | keyof PipelineSettingsService,
+      unknown
+    >
+  >,
 ) => {
   const close = vi.fn(async () => {})
   const app = { get: vi.fn(() => service), close } as unknown as INestApplicationContext
@@ -51,6 +63,7 @@ describe('CLI 명령 분기', () => {
     [['db:migrate', 'extra']],
     [['worker:register']],
     [['worker:revoke', 'worker-a', 'extra']],
+    [['settings:summary-model']],
   ])(
     '모르는 명령·인자 없음·인자 개수 불일치(%j)면 사용법을 출력하고 컨텍스트 없이 exit 1',
     async (args) => {
@@ -63,7 +76,7 @@ describe('CLI 명령 분기', () => {
     },
   )
 
-  it('여섯 명령을 인식하고 명령별 모듈 구성만으로 실제 배선이 완성된다(db:migrate는 DB만·HTTP·Mongo·YouTube 설정 불필요, discovery는 DB·Mongo·DiscoveryService)', async () => {
+  it('일곱 명령을 인식하고 명령별 모듈 구성만으로 실제 배선이 완성된다(db:migrate는 DB만·HTTP·Mongo·YouTube 설정 불필요, discovery는 DB·Mongo·DiscoveryService)', async () => {
     expect(new Set(Object.keys(COMMANDS))).toEqual(
       new Set([
         'db:migrate',
@@ -72,9 +85,11 @@ describe('CLI 명령 분기', () => {
         'discovery:reevaluate',
         'worker:register',
         'worker:revoke',
+        'settings:summary-model',
       ]),
     )
     expect(USAGE).toContain('worker:register <워커ID>')
+    expect(USAGE).toContain('settings:summary-model <모델>')
 
     expect(new Set(COMMANDS['db:migrate'].imports)).toEqual(new Set([DatabaseModule]))
     // db:migrate는 HTTP·Mongo·YouTube 설정을 만들지 않는다: 잘못된 PORT·MONGODB_URI, 키 없음과 무관하게 뜬다
@@ -173,6 +188,81 @@ describe('CLI 워커 명령(worker:register·worker:revoke)', () => {
     })
     expect(await runCli(['worker:revoke', 'worker-b'], failed.out, create)).toBe(1)
     expect(failed.lines.error).toEqual([message])
+  })
+})
+
+describe('CLI 설정 명령(settings:summary-model)', () => {
+  it('DB와 설정 모듈만 쓰고, HTTP·Mongo·YouTube·Redis·lease 설정이 잘못되거나 없어도 실제 배선이 완성된다', async () => {
+    expect(new Set(COMMANDS['settings:summary-model'].imports)).toEqual(
+      new Set([DatabaseModule, PipelineSettingsModule]),
+    )
+    expect(COMMANDS['settings:summary-model'].params).toEqual(['<모델>'])
+    vi.stubEnv('PORT', 'not-a-port')
+    vi.stubEnv('LEASE_TTL_MS', 'not-a-number')
+    vi.stubEnv('REDIS_URL', '')
+    let settings: TestingModule | undefined
+    try {
+      settings = await Test.createTestingModule({
+        imports: COMMANDS['settings:summary-model'].imports,
+      }).compile()
+      expect(settings.get(PipelineSettingsService)).toBeInstanceOf(PipelineSettingsService)
+      expect(() => settings?.get(PipelineCompletionService)).toThrow()
+      expect(() => settings?.get(PipelineWorkerService)).toThrow()
+      for (const token of [HTTP_CONFIG, MONGO_CONFIG, YOUTUBE_CONFIG, REDIS_CONFIG, LEASE_CONFIG]) {
+        expect(() => settings?.get(token)).toThrow()
+      }
+    } finally {
+      await settings?.close()
+      vi.unstubAllEnvs()
+    }
+  })
+
+  it('바꾼 값과 이전 값을 출력하고 exit 0, 서비스 거절은 그 메시지 한 줄 + exit 1', async () => {
+    const ok = output()
+    const updateSummaryModel = vi.fn(async (model: string) => ({
+      previous: 'gemma4:12b',
+      current: model,
+    }))
+    expect(
+      await runCli(
+        ['settings:summary-model', 'qwen3:14b'],
+        ok.out,
+        fakeContext({ updateSummaryModel }).create,
+      ),
+    ).toBe(0)
+    expect(updateSummaryModel).toHaveBeenCalledWith('qwen3:14b')
+    expect(ok.lines.log).toEqual([
+      '요약 모델: gemma4:12b → qwen3:14b',
+      '이후 만들어지는 summarize 잡부터 적용됩니다(이미 만든 잡은 그대로).',
+    ])
+
+    const failed = output()
+    const message = 'pipeline 설정 행이 없습니다. db:migrate를 먼저 실행하세요.'
+    const { create } = fakeContext({
+      updateSummaryModel: async () => {
+        throw new PipelineSettingsError(message)
+      },
+    })
+    expect(await runCli(['settings:summary-model', 'qwen3:14b'], failed.out, create)).toBe(1)
+    expect(failed.lines.error).toEqual([message])
+  })
+
+  it('모델 이름 패턴(공백·셸 문자·빈 덩어리·64자 초과)이 틀리면 저장소를 부르지 않고 거절한다', async () => {
+    const repository = { updateSummaryModel: vi.fn(async () => 'gemma4:12b') }
+    const service = new PipelineSettingsService(
+      repository as unknown as PipelineSettingsRepository,
+      { now: () => new Date(0) },
+    )
+    for (const invalid of ['', 'gemma 4', 'gemma4;rm', 'gemma4::12b', ':gemma', 'a'.repeat(65)]) {
+      await expect(service.updateSummaryModel(invalid)).rejects.toBeInstanceOf(
+        PipelineSettingsError,
+      )
+    }
+    expect(repository.updateSummaryModel).not.toHaveBeenCalled()
+    await expect(service.updateSummaryModel('org/model-v2.1:7b')).resolves.toEqual({
+      previous: 'gemma4:12b',
+      current: 'org/model-v2.1:7b',
+    })
   })
 })
 

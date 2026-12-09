@@ -35,7 +35,7 @@ const allJobs = () => db.select().from(jobs).orderBy(asc(jobs.jobKey))
 const allOutbox = () => db.select().from(dispatchOutbox).orderBy(asc(dispatchOutbox.id))
 
 beforeEach(async () => {
-  await pool.query('TRUNCATE pipeline.dispatch_outbox, pipeline.jobs')
+  await pool.query('TRUNCATE pipeline.dispatch_outbox, pipeline.jobs CASCADE')
 })
 
 afterAll(async () => {

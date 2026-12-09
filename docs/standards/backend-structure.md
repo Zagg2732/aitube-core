@@ -24,8 +24,8 @@
 ```text
 apps/api/
 ├── src/
-│   ├── main.ts                 # 서버 진입점(ROLE 분기): ROLE=api(기본) → AppModule HTTP 앱 listen, ROLE=jobs → JobsAppModule 앱 컨텍스트(HTTP 없음, outbox relay)
-│   ├── cli.ts                  # 운영 명령(db:migrate·discovery:*·worker:register·worker:revoke): 명령별 최소 모듈로 애플리케이션 컨텍스트
+│   ├── main.ts                 # 서버 진입점(ROLE 분기): ROLE=api(기본) → AppModule HTTP 앱 listen(경로별 JSON 본문 한도 configureBodyParsers), ROLE=jobs → JobsAppModule 앱 컨텍스트(HTTP 없음, outbox relay)
+│   ├── cli.ts                  # 운영 명령(db:migrate·discovery:*·worker:register·worker:revoke·settings:summary-model): 명령별 최소 모듈로 애플리케이션 컨텍스트
 │   ├── app.module.ts           # 조립만: AppModule(ROLE=api, 모듈·전역 provider APP_PIPE 등)과 JobsAppModule(ROLE=jobs, DatabaseModule + 기능의 relay 모듈)
 │   ├── common/                 # 횡단 인프라(도메인 지식 없음)
 │   │   ├── config/             # 환경 설정: process.env를 읽는 유일한 위치, 타입 지정 설정 provider
@@ -97,7 +97,7 @@ apps/api/
 - `api-config.ts`: 환경 읽기 함수와 설정 타입을 둔다. 함수는 `env` 인자(기본 `process.env`)로 순수 테스트가 가능하다.
 - `api-config.module.ts`: `ApiConfigModule.forFeature('http' | 'database' | 'mongo' | 'youtube' | 'adminAuth' | 'redis' | 'relay' | 'lease')`로 **필요한 설정 provider만** 등록한다. 토큰은 `HTTP_CONFIG`·`DATABASE_CONFIG`·`MONGO_CONFIG`·`YOUTUBE_CONFIG`·`ADMIN_AUTH_CONFIG`·`REDIS_CONFIG`·`RELAY_CONFIG`·`LEASE_CONFIG`이다.
 - 소비 위치: `DatabaseModule`(database), `MongoModule`(mongo), `DiscoveryModule`(youtube), `AdminAuthModule`(adminAuth), `PipelineModule`(lease, ROLE=api의 워커 claim·heartbeat), `PipelineRelayModule`(redis·relay, ROLE=jobs만), `AppModule`(http, `main.ts`가 `app.get(HTTP_CONFIG)`로 읽음). `main.ts`는 `readRole()`로 ROLE을 읽는다.
-- 환경 전체를 한 번에 검증하지 않는다. 각 설정은 그 설정을 쓰는 컨텍스트에서만 읽는다. `db:migrate` 컨텍스트는 HTTP·Mongo·YouTube·Redis 설정을 만들지 않고, HTTP 서버(ROLE=api)·재평가는 YouTube 키·Redis 설정을 요구하지 않고, `worker:*` CLI는 DB 설정만 쓴다(lease 설정 불필요).
+- 환경 전체를 한 번에 검증하지 않는다. 각 설정은 그 설정을 쓰는 컨텍스트에서만 읽는다. `db:migrate` 컨텍스트는 HTTP·Mongo·YouTube·Redis 설정을 만들지 않고, HTTP 서버(ROLE=api)·재평가는 YouTube 키·Redis 설정을 요구하지 않고, `worker:*`·`settings:*` CLI는 DB 설정만 쓴다(lease 설정 불필요).
 - 값 규칙:
 
 | 설정                         | 기본값·규칙                                                                                                      |
@@ -132,6 +132,8 @@ apps/api/
 - 작업 상태의 원천은 Postgres다. **업무 트랜잭션**(잡 생성·상태 변경)은 큐에 직접 넣지 않고 같은 트랜잭션에 Outbox 행만 쓴다(이중 쓰기 금지).
 - 큐 발행은 이미 커밋된 Outbox 행을 처리하는 **relay(디스패처)의 잠금 트랜잭션** 안에서만 허용한다: `SELECT … WHERE relayed_at IS NULL ORDER BY id LIMIT n FOR UPDATE SKIP LOCKED` → 행마다 발행 → 발행이 성공한 행만 `relayed_at = NOW()` → 커밋. 실패하면 배치를 롤백하고 다음 주기에 같은 jobId(`<job_key>-g<generation>`)로 다시 발행해 큐가 중복을 흡수한다(at-least-once). relay는 ROLE=jobs에서만 돈다(`modules/pipeline`의 `PipelineRelayService`·`client/job-queue.client.ts`).
 - **워커 lease(claim·heartbeat, fencing)**: 워커는 실행 전에 `POST /internal/jobs/:jobKey/claim`으로 lease를 받고 `…/heartbeat`로 연장한다(ROLE=api, `modules/pipeline`의 `WorkerAuthGuard`·`PipelineInternalController`·`PipelineLeaseService`). 판정은 잡 행을 `SELECT … FOR UPDATE`로 잠근 뒤 주입된 서버 시계(`LEASE_CLOCK`) 값 하나로 한다(DB `NOW()`·워커 시계 미사용, 유효 조건은 `만료 시각 > now`). claim 200만 `lease_epoch`·`attempt`를 올린다. 워커 토큰(`pipeline.workers`)과 lease 토큰은 SHA-256 해시만 저장하고 원문은 등록 CLI 출력·claim 응답에서 한 번만 준다. 거절 응답은 계약(`@aitube/job-contracts` lease)의 사유만 담고 세부 원인은 서버 로그에만 남긴다.
+- **완료(complete)·영수증**: 워커는 결과를 `POST /internal/jobs/:jobKey/complete`로 낸다(`PipelineCompletionService`·`JobCompletionRepository`). 서버는 잠그기 전에 `@aitube/job-contracts`의 `resultDigest`(키 정렬 정규 JSON의 SHA-256)로 digest를 다시 계산해 다르면 422로 끝내고, 잡 행 `FOR UPDATE` 뒤 lease 판정(`leaseMismatches`, heartbeat와 같은 조건)을 한다. 승인되면 한 트랜잭션에서 결과 리비전(불변, UPDATE 경로 없음) → 완료 영수증(`(job_key, generation)` 유일) → 잡 `COMPLETED`·lease 정리 → 후속 잡 INSERT(`ON CONFLICT DO NOTHING`, 새로 만들 때만 outbox)를 쓴다. 같은 lease·같은 digest 재전송은 기존 영수증을 200으로 다시 준다(멱등). 후속 summarize 잡의 요약 모델은 DB 설정(`pipeline.pipeline_settings` 단일 행, CLI `settings:summary-model`)에서 읽고, job_key는 `summarize-<videoId 11자>-<whisperModel>--<encodeURIComponent(summaryModel)>`다(`@aitube/job-contracts` `summarizeJobKey`, 콜론 없음, 세 값과 전역 1:1). 그래도 같은 키의 잡이 다른 params로 있으면 완료 전체를 롤백한다.
+- **본문 한도**: JSON 본문은 전역 기본(body-parser 100kb)을 유지하고, complete 경로만 `COMPLETE_BODY_LIMIT_BYTES`(16MB)다. `main.ts`의 `configureBodyParsers`가 Nest `useBodyParser`로 complete 전용 파서(POST·JSON·Bearer 헤더 형식일 때만)를 기본 파서보다 먼저 등록한다. 새 경로의 한도를 넓힐 때도 전역 한도를 올리지 않고 이 함수에 경로를 더한다.
 - 작업 payload에는 식별자와 최소 파라미터만 넣는다. 엔티티 전체 객체, 비밀 값, 개인정보를 넣지 않는다.
 
 ## 8. 명명
@@ -155,6 +157,7 @@ apps/api/
 ## 10. 마이그레이션
 
 - 스키마는 `src/modules/<기능>/schema/*.schema.ts`에 둔다. 바꾸면 `npm run db:generate`로 SQL을 만들고 리뷰한 뒤 커밋한다. `drizzle-kit push`와 앱 시작 시 자동 마이그레이션은 쓰지 않는다.
+- **시드(유일한 수동 추가)**: 마이그레이션이 꼭 넣어야 하는 초기 행(예: 0006의 `pipeline.pipeline_settings` 기본 요약 모델)은 같은 변경에서 생성된 SQL 파일 **끝에** `--> statement-breakpoint` 뒤 주석 한 줄과 `INSERT … ON CONFLICT DO NOTHING`만 덧붙인다. 스냅샷·저널은 손대지 않는다(데이터는 스냅샷에 없어 `db:generate`는 계속 "No schema changes"). 이미 적용된 마이그레이션 파일은 고치지 않는다.
 - 적용은 `npm run db:migrate`(빌드 후 `dist/cli.js db:migrate`)로 한다.
 - 스키마를 바꾸지 않은 변경(경로 이동 포함)은 `npm run db:generate`의 "No schema changes" 출력과 `git diff --stat <기준> -- apps/api/drizzle` 무변경을 증거로 남기고, 마이그레이션 파일을 만들지 않는다.
 

@@ -74,4 +74,24 @@ describe('ROLE별 기동(main.ts bootstrap)', () => {
       )
     },
   )
+
+  it('ROLE=api 부팅은 complete 경로에만 16MB 본문 한도를 걸고 다른 경로는 기본 한도(100kb)를 유지한다', async () => {
+    stubEnv({ ROLE: 'api' })
+    app = await bootstrap({ logger: false })
+    const baseUrl = await (app as INestApplication).getUrl()
+    const post = (path: string, body: string) =>
+      fetch(new URL(path, baseUrl), {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${'A'.repeat(43)}` },
+        body,
+      })
+    const large = JSON.stringify({ generation: 1, pad: 'a'.repeat(1024 * 1024) })
+    expect((await post('/internal/jobs/transcribe-Synth_vid-1-large-v3/claim', large)).status).toBe(
+      413,
+    )
+    // 본문은 읽히고(413 아님) 가드가 닿지 않는 DB로 워커를 확인하다 실패한다
+    expect(
+      (await post('/internal/jobs/transcribe-Synth_vid-1-large-v3/complete', large)).status,
+    ).not.toBe(413)
+  })
 })

@@ -89,7 +89,7 @@ function countingQueue(calls: string[]): JobQueuePort {
 }
 
 beforeEach(async () => {
-  await pool.query('TRUNCATE pipeline.dispatch_outbox, pipeline.jobs')
+  await pool.query('TRUNCATE pipeline.dispatch_outbox, pipeline.jobs CASCADE')
   await inspectRedis.flushdb()
 })
 

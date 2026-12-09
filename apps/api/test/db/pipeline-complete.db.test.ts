@@ -1,0 +1,596 @@
+// 워커 complete DB 통합 테스트(Ticket 15). npm run verify:db·verify:15가 임시 Postgres에 마이그레이션(0006 포함)을 적용한 뒤 실행한다.
+// 실제 AppModule을 실제 PG에 붙여 HTTP로 호출하고, 판정 시계(LEASE_CLOCK)만 바꾼다. 원자성은 PG 트리거로 중간 실패를 주입해 확인한다.
+// 합성 영상 ID·워커 ID·전사만 쓴다. 매 테스트 전에 pipeline 테이블을 비우고 요약 모델 설정을 기본값으로 되돌린다.
+import { createHash } from 'node:crypto'
+import {
+  type ClaimGranted,
+  claimGrantedSchema,
+  completeReceiptSchema,
+  DEFAULT_SUMMARY_MODEL,
+  resultDigest,
+} from '@aitube/job-contracts'
+import type { LoggerService } from '@nestjs/common'
+import type { NestExpressApplication } from '@nestjs/platform-express'
+import { Test } from '@nestjs/testing'
+import { drizzle } from 'drizzle-orm/node-postgres'
+import pg from 'pg'
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { AppModule } from '../../src/app.module.js'
+import { configureBodyParsers } from '../../src/main.js'
+import { LEASE_CLOCK } from '../../src/modules/pipeline/domain/lease.js'
+import {
+  PipelineService,
+  PipelineSettingsService,
+  PipelineWorkerService,
+} from '../../src/modules/pipeline/pipeline.service.js'
+import {
+  type CompletionDecision,
+  type CompletionSnapshot,
+  type CompletionWrite,
+  JobCompletionRepository,
+} from '../../src/modules/pipeline/repository/job-completion.repository.js'
+import { PipelineSettingsRepository } from '../../src/modules/pipeline/repository/pipeline-settings.repository.js'
+
+const testDatabaseUrl = process.env.AITUBE_TEST_DATABASE_URL
+if (!testDatabaseUrl) {
+  throw new Error(
+    'AITUBE_TEST_DATABASE_URL이 없습니다. DB 테스트는 npm run verify:db로 실행하세요.',
+  )
+}
+const pool = new pg.Pool({ connectionString: testDatabaseUrl, max: 6 })
+const completionRepository = new JobCompletionRepository(drizzle(pool))
+
+const sha256 = (value: string) => createHash('sha256').update(value).digest('hex')
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+
+const t0 = Date.parse('2026-12-09T00:00:00.000Z')
+let nowMs = t0
+const clock = { now: () => new Date(nowMs) }
+const TTL = 60_000
+const DEADLINE = 30 * 60_000
+
+/** 서버 로그(토큰 원문·결과 본문이 없어야 한다) */
+const logs: string[] = []
+const capture: LoggerService = {
+  log: (message: unknown) => logs.push(String(message)),
+  warn: (message: unknown) => logs.push(String(message)),
+  error: (message: unknown) => logs.push(String(message)),
+}
+
+let app: NestExpressApplication
+let baseUrl: string
+let tokenA: string
+let tokenB: string
+const videoId = 'Complete_v1'
+const jobKey = `transcribe-${videoId}-large-v3`
+const summarizeKey = `summarize-${videoId}-large-v3--gemma4%3A12b`
+/** 테스트에서 발급된 모든 토큰 원문(DB·로그에 없어야 한다) */
+const issued: string[] = []
+
+const transcript = (segments = 3, word = '합성') => ({
+  source: 'whisper',
+  model: 'large-v3',
+  language: 'ko',
+  segments: Array.from({ length: segments }, (_, index) => ({
+    start: index * 1.7605,
+    end: index * 1.7605 + 1.5,
+    text: `${word} 문장 ${index}`,
+  })),
+})
+
+const post = (path: string, body: unknown, token: string) =>
+  fetch(new URL(path, baseUrl), {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+    body: JSON.stringify(body),
+  })
+const claim = async (token: string, key = jobKey): Promise<ClaimGranted> => {
+  const response = await post(`/internal/jobs/${key}/claim`, { generation: 1 }, token)
+  expect(response.status).toBe(200)
+  const body = claimGrantedSchema.parse(await response.json())
+  issued.push(body.leaseToken)
+  return body
+}
+const complete = (
+  token: string,
+  lease: Pick<ClaimGranted, 'leaseEpoch' | 'leaseToken'>,
+  result: Record<string, unknown> = transcript(),
+  overrides: Record<string, unknown> = {},
+  key = jobKey,
+) =>
+  post(
+    `/internal/jobs/${key}/complete`,
+    {
+      generation: 1,
+      leaseEpoch: lease.leaseEpoch,
+      leaseToken: lease.leaseToken,
+      digest: resultDigest(result),
+      result,
+      ...overrides,
+    },
+    token,
+  )
+
+const count = async (table: string, where = 'TRUE', params: unknown[] = []) =>
+  Number(
+    (await pool.query<{ n: string }>(`SELECT COUNT(*) AS n FROM ${table} WHERE ${where}`, params))
+      .rows[0]?.n,
+  )
+const jobState = async (key = jobKey) =>
+  (
+    await pool.query<{
+      state: string
+      lease_epoch: number
+      lease_owner: string | null
+      lease_token_hash: string | null
+      lease_expires_at: Date | null
+      deadline_at: Date | null
+    }>(
+      'SELECT state, lease_epoch, lease_owner, lease_token_hash, lease_expires_at, deadline_at FROM pipeline.jobs WHERE job_key = $1',
+      [key],
+    )
+  ).rows[0]
+/** complete가 쓰는 행이 하나도 없음(원자성 단정) */
+const expectNothingWritten = async (key = jobKey) => {
+  expect(await count('pipeline.transcript_revisions')).toBe(0)
+  expect(await count('pipeline.completion_receipts')).toBe(0)
+  expect(await count('pipeline.jobs', "kind = 'summarize'")).toBe(0)
+  expect(await count('pipeline.dispatch_outbox', "job_key LIKE 'summarize-%'")).toBe(0)
+  expect((await jobState(key))?.state).toBe('RUNNING')
+}
+
+beforeAll(async () => {
+  vi.stubEnv('DATABASE_URL', testDatabaseUrl)
+  try {
+    const moduleRef = await Test.createTestingModule({ imports: [AppModule] })
+      .overrideProvider(LEASE_CLOCK)
+      .useValue(clock)
+      .compile()
+    app = moduleRef.createNestApplication<NestExpressApplication>({ logger: capture })
+  } finally {
+    vi.unstubAllEnvs()
+  }
+  configureBodyParsers(app)
+  await app.listen(0, '127.0.0.1')
+  baseUrl = await app.getUrl()
+})
+
+beforeEach(async () => {
+  nowMs = t0
+  logs.length = 0
+  await pool.query('DROP TRIGGER IF EXISTS fail_injection ON pipeline.dispatch_outbox')
+  await pool.query('DROP TRIGGER IF EXISTS fail_injection ON pipeline.completion_receipts')
+  await pool.query(
+    'TRUNCATE pipeline.completion_receipts, pipeline.transcript_revisions, pipeline.dispatch_outbox, pipeline.jobs, pipeline.workers',
+  )
+  await pool.query('UPDATE pipeline.pipeline_settings SET summary_model = $1', [
+    DEFAULT_SUMMARY_MODEL,
+  ])
+  const workers = app.get(PipelineWorkerService)
+  tokenA = await workers.registerWorker('worker-a')
+  tokenB = await workers.registerWorker('worker-b')
+  issued.push(tokenA, tokenB)
+  await app.get(PipelineService).submitJob({ videoId, whisperModel: 'large-v3' })
+})
+
+afterAll(async () => {
+  await pool.query('DROP TRIGGER IF EXISTS fail_injection ON pipeline.dispatch_outbox')
+  await pool.query('DROP TRIGGER IF EXISTS fail_injection ON pipeline.completion_receipts')
+  await pool.query('DROP FUNCTION IF EXISTS pipeline.fail_injection()')
+  await app?.close()
+  await pool.end()
+})
+
+describe('마이그레이션 0006 시드', () => {
+  it('설정 단일 행에 기본 요약 모델(gemma4:12b)이 있고, 두 번째 행·잘못된 모델은 CHECK가 거절한다', async () => {
+    await pool.query('UPDATE pipeline.pipeline_settings SET summary_model = $1', ['gemma4:12b'])
+    const rows = await pool.query('SELECT id, summary_model FROM pipeline.pipeline_settings')
+    expect(rows.rows).toEqual([{ id: 1, summary_model: DEFAULT_SUMMARY_MODEL }])
+    await expect(
+      pool.query("INSERT INTO pipeline.pipeline_settings (id, summary_model) VALUES (2, 'x')"),
+    ).rejects.toMatchObject({ code: '23514' })
+    for (const invalid of ['gemma 4', 'gemma4::12b', 'a'.repeat(65)]) {
+      await expect(
+        pool.query('UPDATE pipeline.pipeline_settings SET summary_model = $1', [invalid]),
+      ).rejects.toMatchObject({ code: '23514' })
+    }
+  })
+})
+
+describe('정상 complete', () => {
+  it('리비전·영수증·COMPLETED·후속 summarize 잡·outbox가 한 번에 생긴다', async () => {
+    const lease = await claim(tokenA)
+    nowMs = t0 + 5_000
+    const response = await complete(tokenA, lease)
+    expect(response.status).toBe(200)
+    const receipt = completeReceiptSchema.parse(await response.json())
+    expect(receipt).toMatchObject({
+      jobKey,
+      generation: 1,
+      leaseEpoch: 1,
+      digest: resultDigest(transcript()),
+      completedAt: '2026-12-09T00:00:05.000Z',
+    })
+
+    const revision = (
+      await pool.query(
+        'SELECT id::int AS id, job_key, generation, lease_epoch, video_id, whisper_model, language, transcript, digest, worker_id, created_at FROM pipeline.transcript_revisions',
+      )
+    ).rows
+    expect(revision).toEqual([
+      {
+        id: receipt.revisionId,
+        job_key: jobKey,
+        generation: 1,
+        lease_epoch: 1,
+        video_id: videoId,
+        whisper_model: 'large-v3',
+        language: 'ko',
+        transcript: {
+          source: 'whisper',
+          model: 'large-v3',
+          language: 'ko',
+          segments: [
+            { startMs: 0, endMs: 1500, text: '합성 문장 0' },
+            { startMs: 1761, endMs: 3261, text: '합성 문장 1' },
+            { startMs: 3521, endMs: 5021, text: '합성 문장 2' },
+          ],
+        },
+        digest: receipt.digest,
+        worker_id: 'worker-a',
+        created_at: new Date(t0 + 5_000),
+      },
+    ])
+    expect(
+      (
+        await pool.query(
+          'SELECT lease_epoch, lease_token_hash, digest, revision_id::int AS revision_id FROM pipeline.completion_receipts',
+        )
+      ).rows,
+    ).toEqual([
+      {
+        lease_epoch: 1,
+        lease_token_hash: sha256(lease.leaseToken),
+        digest: receipt.digest,
+        revision_id: receipt.revisionId,
+      },
+    ])
+    expect(await jobState()).toMatchObject({
+      state: 'COMPLETED',
+      lease_epoch: 1,
+      lease_owner: null,
+      lease_token_hash: null,
+      lease_expires_at: null,
+      deadline_at: null,
+    })
+
+    const summarize = (
+      await pool.query(
+        "SELECT job_key, video_id, params, state, generation FROM pipeline.jobs WHERE kind = 'summarize'",
+      )
+    ).rows
+    expect(summarize).toEqual([
+      {
+        job_key: summarizeKey,
+        video_id: videoId,
+        params: { videoId, transcriptJobKey: jobKey, summaryModel: DEFAULT_SUMMARY_MODEL },
+        state: 'QUEUED',
+        generation: 1,
+      },
+    ])
+    expect(summarizeKey).not.toContain(':')
+    expect(await count('pipeline.dispatch_outbox', 'job_key = $1', [summarizeKey])).toBe(1)
+    expect(logs.join('\n')).toContain(
+      `complete 승인: job=${jobKey} worker=worker-a epoch=1 revision=${receipt.revisionId} 후속 summarize 생성`,
+    )
+  })
+
+  it('16MB 근처(15MB) 전사도 저장하고 jsonb로 그대로 읽힌다', async () => {
+    const lease = await claim(tokenA)
+    const result = transcript(5)
+    ;(result.segments[4] as { text: string }).text = 'a'.repeat(15 * 1024 * 1024)
+    const response = await complete(tokenA, lease, result)
+    expect(response.status).toBe(200)
+    const length = await pool.query<{ n: number }>(
+      "SELECT LENGTH(transcript #>> '{segments,4,text}') AS n FROM pipeline.transcript_revisions",
+    )
+    expect(length.rows[0]?.n).toBe(15 * 1024 * 1024)
+  }, 60_000)
+})
+
+describe('재전송·digest', () => {
+  it('커밋 뒤 응답을 잃었다고 보고 같은 토큰·digest로 다시 보내면 같은 영수증이고 리비전·요약 잡·outbox는 1개씩이다', async () => {
+    const lease = await claim(tokenA)
+    const first = await (await complete(tokenA, lease)).json()
+    nowMs = t0 + 2 * DEADLINE
+    const again = await complete(tokenA, lease)
+    expect(again.status).toBe(200)
+    expect(await again.json()).toEqual(first)
+    expect(await count('pipeline.transcript_revisions')).toBe(1)
+    expect(await count('pipeline.completion_receipts')).toBe(1)
+    expect(await count('pipeline.jobs', "kind = 'summarize'")).toBe(1)
+    expect(await count('pipeline.dispatch_outbox', "job_key LIKE 'summarize-%'")).toBe(1)
+    expect(logs.join('\n')).toContain('complete 재응답(같은 lease·digest)')
+  })
+
+  it('같은 lease로 다른 digest를 다시 보내면 409 digest-mismatch이고 기존 리비전이 그대로다', async () => {
+    const lease = await claim(tokenA)
+    const first = completeReceiptSchema.parse(await (await complete(tokenA, lease)).json())
+    const response = await complete(tokenA, lease, transcript(3, '다른'))
+    expect(response.status).toBe(409)
+    expect(await response.json()).toEqual({ reason: 'digest-mismatch' })
+    const revisions = await pool.query(
+      'SELECT id::int AS id, digest FROM pipeline.transcript_revisions',
+    )
+    expect(revisions.rows).toEqual([{ id: first.revisionId, digest: first.digest }])
+  })
+
+  it('변조된 digest는 422이고 잡은 RUNNING 그대로, 아무것도 쓰지 않는다', async () => {
+    const lease = await claim(tokenA)
+    const response = await complete(tokenA, lease, transcript(), {
+      digest: resultDigest(transcript(3, '변조')),
+    })
+    expect(response.status).toBe(422)
+    expect(await response.json()).toEqual({ reason: 'digest-invalid' })
+    await expectNothingWritten()
+  })
+})
+
+describe('늦은 complete(fencing)', () => {
+  it('재claim 뒤 이전 epoch·다른 워커·기한 초과 complete는 409이고 아무것도 쓰지 않는다', async () => {
+    const stale = await claim(tokenA)
+    nowMs = t0 + TTL
+    const current = await claim(tokenB)
+    expect(current.leaseEpoch).toBe(2)
+
+    expect((await complete(tokenA, stale)).status).toBe(409)
+    expect((await complete(tokenA, current)).status).toBe(409)
+    nowMs = t0 + TTL + DEADLINE
+    expect((await complete(tokenB, current)).status).toBe(409)
+    await expectNothingWritten()
+    const log = logs.join('\n')
+    expect(log).toContain(
+      'complete 거절(lease-lost): job=transcribe-Complete_v1-large-v3 worker=worker-a epoch=1 불일치=epoch,token,owner',
+    )
+    expect(log).toMatch(/worker=worker-b epoch=2 불일치=lease-expired,deadline/)
+  })
+
+  it('다른 lease로 이미 끝난 잡에 이전 lease가 같은 digest로 보내도 409 lease-lost(기존 영수증 유지)', async () => {
+    const stale = await claim(tokenA)
+    nowMs = t0 + TTL
+    const current = await claim(tokenB)
+    const done = completeReceiptSchema.parse(await (await complete(tokenB, current)).json())
+    const late = await complete(tokenA, stale)
+    expect(late.status).toBe(409)
+    expect(await late.json()).toEqual({ reason: 'lease-lost' })
+    expect(
+      (
+        await pool.query(
+          'SELECT lease_epoch, revision_id::int AS revision_id FROM pipeline.completion_receipts',
+        )
+      ).rows,
+    ).toEqual([{ lease_epoch: 2, revision_id: done.revisionId }])
+  })
+})
+
+describe('원자성(중간 실패 주입)', () => {
+  const injectFailure = async (table: 'dispatch_outbox' | 'completion_receipts') => {
+    await pool.query(`CREATE OR REPLACE FUNCTION pipeline.fail_injection() RETURNS trigger AS $$
+      BEGIN RAISE EXCEPTION 'fail injection'; END; $$ LANGUAGE plpgsql`)
+    await pool.query(
+      `CREATE TRIGGER fail_injection BEFORE INSERT ON pipeline.${table} FOR EACH ROW EXECUTE FUNCTION pipeline.fail_injection()`,
+    )
+  }
+
+  it.each([
+    ['영수증 INSERT', 'completion_receipts'],
+    ['후속 잡 outbox INSERT(마지막 단계)', 'dispatch_outbox'],
+  ] as const)(
+    '%s에서 실패하면 500이고 리비전·영수증·COMPLETED·요약 잡·outbox가 전부 없다',
+    async (_name, table) => {
+      const lease = await claim(tokenA)
+      await injectFailure(table)
+      const failed = await complete(tokenA, lease)
+      expect(failed.status).toBe(500)
+      await expectNothingWritten()
+      expect((await jobState())?.lease_token_hash).toBe(sha256(lease.leaseToken))
+
+      await pool.query(`DROP TRIGGER fail_injection ON pipeline.${table}`)
+      const retried = await complete(tokenA, lease)
+      expect(retried.status).toBe(200)
+      expect(await count('pipeline.transcript_revisions')).toBe(1)
+      expect(await count('pipeline.jobs', "kind = 'summarize'")).toBe(1)
+    },
+  )
+})
+
+describe('행 잠금(FOR UPDATE)', () => {
+  const write = (revisionDigest: string): { write: CompletionWrite } => ({
+    write: {
+      revision: {
+        generation: 1,
+        leaseEpoch: 1,
+        videoId,
+        whisperModel: 'large-v3',
+        language: 'ko',
+        transcript: { source: 'whisper', model: 'large-v3', language: 'ko', segments: [] },
+        digest: revisionDigest,
+        workerId: 'worker-a',
+      },
+      leaseTokenHash: 'c'.repeat(64),
+      at: new Date(t0),
+      followUp: {
+        jobKey: summarizeKey,
+        kind: 'summarize',
+        videoId,
+        params: { videoId, transcriptJobKey: jobKey, summaryModel: DEFAULT_SUMMARY_MODEL },
+      },
+    },
+  })
+
+  it('먼저 잠근 complete가 커밋할 때까지 두 번째 complete는 행을 읽지 못하고, 커밋 뒤 COMPLETED와 영수증을 본다', async () => {
+    await claim(tokenA)
+    let release = () => {}
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    let onLocked = () => {}
+    const locked = new Promise<void>((resolve) => {
+      onLocked = resolve
+    })
+    const first = completionRepository.completeJob<string>(jobKey, 1, async () => {
+      onLocked()
+      await gate
+      return write('d'.repeat(64))
+    })
+    await locked
+    let secondSaw: CompletionSnapshot | undefined
+    const second = completionRepository.completeJob<string>(
+      jobKey,
+      1,
+      (snapshot): CompletionDecision<string> => {
+        secondSaw = snapshot
+        return snapshot.receipt ? { replay: true } : write('e'.repeat(64))
+      },
+    )
+    try {
+      await sleep(300)
+      expect(secondSaw).toBeUndefined()
+    } finally {
+      // 단정이 실패해도 첫 트랜잭션을 끝내 다음 테스트의 TRUNCATE가 막히지 않게 한다
+      release()
+      await Promise.allSettled([first, second])
+    }
+    expect(await first).toMatchObject({ created: true })
+    expect(await second).toMatchObject({ created: false, receipt: { digest: 'd'.repeat(64) } })
+    expect(secondSaw?.job?.state).toBe('COMPLETED')
+    expect(await count('pipeline.transcript_revisions')).toBe(1)
+  })
+
+  it('같은 lease의 동시 complete 2건은 둘 다 200·같은 영수증이고 리비전은 1개다', async () => {
+    const lease = await claim(tokenA)
+    const responses = await Promise.all([complete(tokenA, lease), complete(tokenA, lease)])
+    expect(responses.map((response) => response.status)).toEqual([200, 200])
+    const [a, b] = await Promise.all(responses.map((response) => response.json()))
+    expect(a).toEqual(b)
+    expect(await count('pipeline.transcript_revisions')).toBe(1)
+  })
+})
+
+describe('요약 모델 설정과 후속 잡', () => {
+  it('설정을 바꾸면 그 뒤 전사 완료부터 새 모델의 요약 잡이 생기고(키 1:1, 콜론 없음) 이전 요약 잡은 그대로다', async () => {
+    const lease = await claim(tokenA)
+    expect((await complete(tokenA, lease)).status).toBe(200)
+
+    const settings = new PipelineSettingsService(
+      new PipelineSettingsRepository(drizzle(pool)),
+      clock,
+    )
+    await expect(settings.updateSummaryModel('qwen3/vl:8b')).resolves.toEqual({
+      previous: DEFAULT_SUMMARY_MODEL,
+      current: 'qwen3/vl:8b',
+    })
+    const otherKey = 'transcribe-Complete_v2-large-v3'
+    await app.get(PipelineService).submitJob({ videoId: 'Complete_v2', whisperModel: 'large-v3' })
+    const other = await claim(tokenA, otherKey)
+    expect((await complete(tokenA, other, transcript(), {}, otherKey)).status).toBe(200)
+
+    const keys = await pool.query<{ job_key: string; params: { summaryModel: string } }>(
+      "SELECT job_key, params FROM pipeline.jobs WHERE kind = 'summarize' ORDER BY job_key",
+    )
+    expect(keys.rows).toEqual([
+      expect.objectContaining({
+        job_key: summarizeKey,
+        params: expect.objectContaining({ summaryModel: 'gemma4:12b' }),
+      }),
+      expect.objectContaining({
+        job_key: 'summarize-Complete_v2-large-v3--qwen3%2Fvl%3A8b',
+        params: expect.objectContaining({ summaryModel: 'qwen3/vl:8b' }),
+      }),
+    ])
+    for (const { job_key, params } of keys.rows) {
+      expect(job_key).not.toContain(':')
+      expect(decodeURIComponent(job_key.split('-large-v3--')[1] as string)).toBe(
+        params.summaryModel,
+      )
+    }
+  })
+
+  it('같은 키의 요약 잡이 같은 파라미터로 이미 있으면 새로 만들지 않고(outbox 없음) 완료한다', async () => {
+    await pool.query(
+      `INSERT INTO pipeline.jobs (job_key, kind, video_id, params) VALUES ($1, 'summarize', $2, $3)`,
+      [
+        summarizeKey,
+        videoId,
+        { summaryModel: DEFAULT_SUMMARY_MODEL, transcriptJobKey: jobKey, videoId },
+      ],
+    )
+    const lease = await claim(tokenA)
+    expect((await complete(tokenA, lease)).status).toBe(200)
+    expect(await count('pipeline.jobs', "kind = 'summarize'")).toBe(1)
+    expect(await count('pipeline.dispatch_outbox', "job_key LIKE 'summarize-%'")).toBe(0)
+    expect(logs.join('\n')).toContain('후속 summarize 이미 있음')
+  })
+
+  it('같은 키의 요약 잡이 다른 파라미터로 있으면(정상 경로로는 생기지 않는 손상 행) 완료 전체를 롤백한다(500)', async () => {
+    // 키 형식이 전역 1:1이라 정상 제출로는 생기지 않는다. 방어 로직 확인용으로 키와 맞지 않는 params 행을 직접 넣는다
+    await pool.query(
+      `INSERT INTO pipeline.jobs (job_key, kind, video_id, params) VALUES ($1, 'summarize', $2, $3)`,
+      [
+        summarizeKey,
+        videoId,
+        { videoId, transcriptJobKey: `transcribe-${videoId}-large`, summaryModel: 'v3-gemma4:12b' },
+      ],
+    )
+    const lease = await claim(tokenA)
+    expect((await complete(tokenA, lease)).status).toBe(500)
+    expect(await count('pipeline.transcript_revisions')).toBe(0)
+    expect((await jobState())?.state).toBe('RUNNING')
+    expect(logs.join('\n')).toContain(
+      `후속 잡 job_key가 다른 파라미터의 잡과 겹칩니다: ${summarizeKey}`,
+    )
+  })
+})
+
+describe('비밀 보관·DB 제약', () => {
+  it('토큰 원문과 전사 본문은 로그에 없고, 토큰 원문은 어떤 행에도 없다', async () => {
+    const lease = await claim(tokenA)
+    await complete(tokenA, lease)
+    await complete(tokenA, lease, transcript(3, '다른'))
+    await complete(tokenB, lease)
+    const dump = (
+      await pool.query<{ row: string }>(
+        `SELECT row_to_json(r)::text AS row FROM pipeline.completion_receipts r
+         UNION ALL SELECT row_to_json(v)::text FROM pipeline.transcript_revisions v
+         UNION ALL SELECT row_to_json(j)::text FROM pipeline.jobs j`,
+      )
+    ).rows
+      .map(({ row }) => row)
+      .join('\n')
+    const serverLog = logs.join('\n')
+    for (const token of issued) {
+      expect(dump).not.toContain(token)
+      expect(serverLog).not.toContain(token)
+    }
+    expect(serverLog).not.toContain('합성 문장')
+    expect(serverLog).not.toContain('다른 문장')
+  })
+
+  it('COMPLETED 잡에 lease를 다시 쓰거나 영수증에 토큰 원문을 넣는 쓰기는 DB CHECK가 거절한다', async () => {
+    const lease = await claim(tokenA)
+    await complete(tokenA, lease)
+    await expect(
+      pool.query("UPDATE pipeline.jobs SET lease_owner = 'worker-a' WHERE job_key = $1", [jobKey]),
+    ).rejects.toMatchObject({ code: '23514' })
+    await expect(
+      pool.query('UPDATE pipeline.completion_receipts SET lease_token_hash = $1', [
+        lease.leaseToken,
+      ]),
+    ).rejects.toMatchObject({ code: '23514' })
+    await expect(
+      pool.query(
+        'INSERT INTO pipeline.completion_receipts SELECT job_key, generation, 2, lease_token_hash, digest, revision_id, completed_at FROM pipeline.completion_receipts',
+      ),
+    ).rejects.toMatchObject({ code: '23505' })
+  })
+})

@@ -1,4 +1,4 @@
-// 격리 Compose 검증 공용 실행기(verify-db.mjs·verify-queue.mjs·verify-lease.mjs). 개발 스택(aitube)과 분리된, 실행마다 고유한 Compose 프로젝트로
+// 격리 Compose 검증 공용 실행기(verify-db.mjs·verify-queue.mjs·verify-lease.mjs·verify-completion.mjs). 개발 스택(aitube)과 분리된, 실행마다 고유한 Compose 프로젝트로
 // 필요한 서비스만 띄우고 단계를 순서대로 실행한 뒤 정리한다.
 // 정리(down -v)는 성공·실패·중단 신호(SIGINT·SIGTERM)와 무관하게 실행하고, 정리 실패나 잔여 리소스(컨테이너·볼륨·네트워크)는 exit 1로 반영한다.
 // 신호를 받으면 진행 중인 자식(compose up 등 execFile, 단계가 띄운 spawn 프로세스 모두)에 신호를 전달해 종료를 기다린 뒤에 정리한다.

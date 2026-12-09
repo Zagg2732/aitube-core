@@ -1,4 +1,4 @@
-// api 운영 명령 CLI 진입점(main.ts의 HTTP 서버와 나란히): db:migrate·discovery:*·worker:register·worker:revoke. 명령마다 필요한 모듈만 Nest 애플리케이션 컨텍스트로 띄운다.
+// api 운영 명령 CLI 진입점(main.ts의 HTTP 서버와 나란히): db:migrate·discovery:*·worker:register·worker:revoke·settings:summary-model. 명령마다 필요한 모듈만 Nest 애플리케이션 컨텍스트로 띄운다.
 // 실행: 루트에서 `npm run db:migrate` 등(api 빌드 후 node apps/api/dist/cli.js <명령>)
 import 'reflect-metadata'
 import { type INestApplicationContext, Module, type ModuleMetadata } from '@nestjs/common'
@@ -9,8 +9,11 @@ import { pgErrorCode } from './common/database/db-write.js'
 import { MongoModule } from './common/mongo/mongo.module.js'
 import { DiscoveryModule } from './modules/discovery/discovery.module.js'
 import { type DecisionCounts, DiscoveryService } from './modules/discovery/discovery.service.js'
-import { PipelineWorkerModule } from './modules/pipeline/pipeline.module.js'
-import { PipelineWorkerService } from './modules/pipeline/pipeline.service.js'
+import { PipelineSettingsModule, PipelineWorkerModule } from './modules/pipeline/pipeline.module.js'
+import {
+  PipelineSettingsService,
+  PipelineWorkerService,
+} from './modules/pipeline/pipeline.service.js'
 
 /** 출력 대상(테스트에서 바꾼다) */
 export interface CliOutput {
@@ -33,6 +36,8 @@ interface Command {
 const DISCOVERY_IMPORTS = [DatabaseModule, MongoModule, DiscoveryModule]
 // 워커 등록·폐기: DB만(HTTP·Mongo·YouTube·Redis·lease 설정 불필요)
 const WORKER_IMPORTS = [DatabaseModule, PipelineWorkerModule]
+// pipeline 설정 변경: DB만
+const SETTINGS_IMPORTS = [DatabaseModule, PipelineSettingsModule]
 
 const tally = (counts: DecisionCounts) =>
   `pass ${counts.pass} · review ${counts.review} · reject ${counts.reject}`
@@ -112,6 +117,18 @@ export const COMMANDS: Record<string, Command> = {
     async run(app, out, [workerId]) {
       await app.get(PipelineWorkerService).revokeWorker(workerId)
       out.log(`워커 ${workerId} 폐기 완료. 이 워커의 내부 API 요청은 이제 401입니다.`)
+      return 0
+    },
+  },
+  'settings:summary-model': {
+    imports: SETTINGS_IMPORTS,
+    params: ['<모델>'],
+    async run(app, out, [summaryModel]) {
+      const { previous, current } = await app
+        .get(PipelineSettingsService)
+        .updateSummaryModel(summaryModel)
+      out.log(`요약 모델: ${previous} → ${current}`)
+      out.log('이후 만들어지는 summarize 잡부터 적용됩니다(이미 만든 잡은 그대로).')
       return 0
     },
   },

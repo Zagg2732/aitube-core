@@ -1,3 +1,4 @@
+export * from './complete.js'
 export * from './job.js'
 export * from './lease.js'
 export * from './queue.js'

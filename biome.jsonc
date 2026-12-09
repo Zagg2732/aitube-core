@@ -8,8 +8,8 @@
       "formatter": { "enabled": false }
     },
     {
-      // NestJS 생성자 DI(emitDecoratorMetadata)와 파라미터 데코레이터 보호
-      "includes": ["apps/api/src/**"],
+      // NestJS 생성자 DI(emitDecoratorMetadata)와 파라미터 데코레이터 보호(api·worker)
+      "includes": ["apps/api/src/**", "apps/worker/src/**"],
       "javascript": {
         "parser": {
           "unsafeParameterDecoratorsEnabled": true

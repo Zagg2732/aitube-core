@@ -1,0 +1,154 @@
+// 워커 환경 설정: process.env를 읽는 유일한 위치(docs/standards/backend-structure.md §12).
+// 비밀(WORKER_TOKEN·REDIS_URL 비밀번호)은 저장소 밖 env 파일에 두고, 오류 메시지에는 변수 이름과 허용 형식만 싣는다.
+import { readFileSync, statSync } from 'node:fs'
+import { homedir } from 'node:os'
+import path from 'node:path'
+
+type Env = Readonly<Record<string, string | undefined>>
+
+/** 기본 env 파일: ~/.config/aitube-worker/env (저장소 밖) */
+export const DEFAULT_WORKER_ENV_FILE = ['.config', 'aitube-worker', 'env'] as const
+
+/** 워커 토큰: 32바이트 난수의 base64url(패딩 없음, 43자). api의 worker:register가 발급하는 형식(14) */
+export const WORKER_TOKEN_PATTERN = /^[A-Za-z0-9_-]{43}$/
+
+/** env 파일에 허용하지 않는 권한 비트: 소유자 실행과 그룹·기타 전부(0600보다 넓으면 거부) */
+const ENV_FILE_FORBIDDEN_MODE = 0o177
+
+export interface WorkerApiConfig {
+  /** aitube api 기준 URL(http·https, 사용자 정보 없음). 기동 때 연결하지 않는다 */
+  readonly url: string
+  /** 워커 Bearer 토큰 원문: 로그·오류에 싣지 않는다 */
+  readonly token: string
+}
+
+export interface WorkerRedisConfig {
+  /** redis:// 또는 rediss:// URL(비밀번호 포함 가능: 로그·오류에 싣지 않는다). 기동 때 연결하지 않는다(16c) */
+  readonly url: string
+}
+
+export interface WorkerConfig {
+  readonly api: WorkerApiConfig
+  readonly redis: WorkerRedisConfig
+  /** 잡 작업 폴더의 루트(절대 경로). 기동 때 만들지 않는다(16f) */
+  readonly scratchRoot: string
+}
+
+/** 설정 값 오류. 메시지에 환경 변수 원문·파일 경로를 싣지 않는다 */
+export class WorkerConfigError extends Error {}
+
+/** WORKER_ENV_FILE(비면 ~/.config/aitube-worker/env) */
+export function resolveWorkerEnvFile(env: Env = process.env, home: string = homedir()): string {
+  const configured = env.WORKER_ENV_FILE
+  if (!configured) return path.join(home, ...DEFAULT_WORKER_ENV_FILE)
+  if (!path.isAbsolute(configured)) {
+    throw new WorkerConfigError('WORKER_ENV_FILE은 절대 경로여야 합니다.')
+  }
+  return configured
+}
+
+/**
+ * env 파일 권한 검사. 일반 파일이어야 하고 권한이 0600보다 넓으면(그룹·기타 접근, 소유자 실행) 거부한다.
+ * @returns 파일이 있으면 true, 없으면 false
+ */
+export function checkWorkerEnvFile(file: string): boolean {
+  let stats: ReturnType<typeof statSync>
+  try {
+    stats = statSync(file)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false
+    throw new WorkerConfigError('WORKER_ENV_FILE을 확인할 수 없습니다.')
+  }
+  if (!stats.isFile()) throw new WorkerConfigError('WORKER_ENV_FILE은 일반 파일이어야 합니다.')
+  if ((stats.mode & ENV_FILE_FORBIDDEN_MODE) !== 0) {
+    throw new WorkerConfigError(
+      'WORKER_ENV_FILE 권한은 0600 이하여야 합니다(그룹·기타 접근 불가: chmod 600).',
+    )
+  }
+  return true
+}
+
+/**
+ * env 파일이 있으면 권한을 확인한 뒤 Node 내장 process.loadEnvFile로 process.env에 읽어 들인다.
+ * 이미 프로세스 환경에 있는 변수는 덮어쓰지 않는다(프로세스 환경 우선). 파일이 없으면 프로세스 환경만 쓴다.
+ * @returns 파일을 읽었으면 true
+ */
+export function loadWorkerEnvFile(home: string = homedir()): boolean {
+  const file = resolveWorkerEnvFile(process.env, home)
+  if (!checkWorkerEnvFile(file)) return false
+  try {
+    process.loadEnvFile(file)
+  } catch {
+    // 파서 오류에는 파일 내용 일부가 섞일 수 있어 원본 예외를 싣지 않는다
+    throw new WorkerConfigError('WORKER_ENV_FILE을 읽을 수 없습니다.')
+  }
+  return true
+}
+
+/** AITUBE_API_URL(필수): http·https URL, 사용자 정보(user:pass@) 없음 */
+function readApiUrl(env: Env): string {
+  const raw = env.AITUBE_API_URL?.trim()
+  if (!raw) throw new WorkerConfigError('AITUBE_API_URL이 없습니다.')
+  const url = URL.parse(raw)
+  if (!url || (url.protocol !== 'http:' && url.protocol !== 'https:')) {
+    throw new WorkerConfigError('AITUBE_API_URL은 http:// 또는 https:// URL이어야 합니다.')
+  }
+  if (url.username || url.password) {
+    throw new WorkerConfigError('AITUBE_API_URL에는 사용자 정보를 넣지 않습니다.')
+  }
+  return url.href
+}
+
+/** WORKER_TOKEN(필수): 43자 base64url. 앞뒤 공백도 값으로 보고 자르지 않는다 */
+function readWorkerToken(env: Env): string {
+  const token = env.WORKER_TOKEN
+  if (!token) throw new WorkerConfigError('WORKER_TOKEN이 없습니다.')
+  if (!WORKER_TOKEN_PATTERN.test(token)) {
+    throw new WorkerConfigError('WORKER_TOKEN은 43자 base64url이어야 합니다.')
+  }
+  return token
+}
+
+/** REDIS_URL(필수, 기본값 없음): redis://·rediss://만. api의 REDIS_URL과 같은 규칙 */
+function readRedisUrl(env: Env): string {
+  const url = env.REDIS_URL?.trim()
+  if (!url) throw new WorkerConfigError('REDIS_URL이 없습니다.')
+  if (!/^rediss?:\/\/\S+$/.test(url)) {
+    throw new WorkerConfigError('REDIS_URL은 redis:// 또는 rediss:// URL이어야 합니다.')
+  }
+  return url
+}
+
+/** WORKER_SCRATCH_ROOT(필수): 절대 경로 */
+function readScratchRoot(env: Env): string {
+  const root = env.WORKER_SCRATCH_ROOT
+  if (!root) throw new WorkerConfigError('WORKER_SCRATCH_ROOT가 없습니다.')
+  if (!path.isAbsolute(root)) {
+    throw new WorkerConfigError('WORKER_SCRATCH_ROOT는 절대 경로여야 합니다.')
+  }
+  return root
+}
+
+/** 워커 설정 전체(fail-closed: 하나라도 없거나 틀리면 기동 실패) */
+export function readWorkerConfig(env: Env = process.env): WorkerConfig {
+  return {
+    api: { url: readApiUrl(env), token: readWorkerToken(env) },
+    redis: { url: readRedisUrl(env) },
+    scratchRoot: readScratchRoot(env),
+  }
+}
+
+/** 기동 로그용 워커 버전: apps/worker/package.json의 version(src·dist 어디서 실행해도 세 단계 위) */
+export function readWorkerVersion(): string {
+  const manifest: unknown = JSON.parse(
+    readFileSync(new URL('../../../package.json', import.meta.url), 'utf8'),
+  )
+  const version =
+    typeof manifest === 'object' && manifest !== null && 'version' in manifest
+      ? manifest.version
+      : undefined
+  if (typeof version !== 'string' || version === '') {
+    throw new WorkerConfigError('apps/worker/package.json에 version이 없습니다.')
+  }
+  return version
+}

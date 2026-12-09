@@ -1,6 +1,6 @@
 # 백엔드 구조 표준 (apps/api)
 
-이 문서는 `apps/api`의 구조·책임·검증·명명·설정·테스트·마이그레이션 규칙의 **정본**이다. 모델·도구와 무관하게 코더와 검수자 모두 이 문서를 따른다.
+이 문서는 `apps/api`의 구조·책임·검증·명명·설정·테스트·마이그레이션 규칙의 **정본**이다. 모델·도구와 무관하게 코더와 검수자 모두 이 문서를 따른다. 워커(`apps/worker`)도 이 규칙을 따르고, 다른 점은 [§12](#12-워커-앱-appsworker)에 적는다.
 
 - 요약: [`apps/api/AGENTS.md`](../../apps/api/AGENTS.md)
 - 검수 게이트: [`backend-review-checklist.md`](./backend-review-checklist.md)
@@ -170,3 +170,23 @@ apps/api/
 3. **검증 DoD**: `npm run verify`, `npm run verify:db`(DB 관련 시) exit 0, 격리 리소스 잔여 0, 실행할 Vitest 명령과 기대 결과
 4. **마이그레이션 증거**: 스키마 변경이면 생성·리뷰한 SQL, 아니면 10절의 무변경 증거
 5. **기준 diff**: 기준 커밋과 `git diff --stat <기준>` + 신규 파일 목록. 검수는 이 범위 전체(신규 파일 포함)에 체크리스트를 적용한다.
+
+## 12. 워커 앱 (`apps/worker`)
+
+`@aitube/worker`는 호스트 네이티브 감독 프로세스다. 이 문서의 구조·계층·DI·명명·테스트 규칙을 그대로 따르고, 다른 점만 여기에 적는다. 요약은 [`apps/worker/AGENTS.md`](../../apps/worker/AGENTS.md), 자동 강제는 `apps/worker/test/unit/architecture.test.ts`다.
+
+- **기동 방식**: HTTP 없이 `NestFactory.createApplicationContext(WorkerAppModule)`로 뜬다. ROLE 분기와 `cli.ts`가 없으므로 `src` 루트에는 `main.ts`·`app.module.ts`만 둔다. `main.ts`는 `enableShutdownHooks(['SIGTERM','SIGINT'], { useProcessExit: true })`를 쓴다. 정리를 마친 뒤 같은 신호로 자신을 다시 죽이지 않고 코드 0으로 끝난다.
+- **저장소 접근 없음**: DB·Mongo 모듈과 `schema/`·`repository/`를 두지 않는다. 상태는 api의 내부 API(claim·heartbeat·complete)로만 바꾼다.
+- **설정**: `src/common/config/worker-config.ts`가 `process.env`와 `process.loadEnvFile`을 쓰는 유일한 위치다. `WorkerConfigModule`이 `WORKER_CONFIG`·`WORKER_VERSION`을 제공한다. 워커는 역할이 하나라 설정 전체를 기동 때 한 번에 검증한다(fail-closed). 오류 메시지에는 변수 이름과 허용 형식만 싣는다(값·파일 경로 없음).
+
+| 설정                  | 규칙                                                                                                   |
+| --------------------- | ------------------------------------------------------------------------------------------------------ |
+| `WORKER_ENV_FILE`     | 선택. 비면 `~/.config/aitube-worker/env`. 절대 경로만. 권한은 아래 규칙                                |
+| `AITUBE_API_URL`      | 필수. `http://`·`https://`, 사용자 정보 없음. 기동 때 연결하지 않는다. 기동 로그에는 호스트만 싣는다   |
+| `WORKER_TOKEN`        | 필수. 43자 base64url(`worker:register`가 발급). 로그·오류에 싣지 않는다                                |
+| `REDIS_URL`           | 필수(기본값 없음). `redis://`·`rediss://`만(api와 같은 규칙). 기동 때 연결하지 않고 로그에 싣지 않는다 |
+| `WORKER_SCRATCH_ROOT` | 필수. 절대 경로. 기동 때 만들지 않는다                                                                 |
+
+- **env 파일 권한**: 파일이 있으면 일반 파일이고 권한이 0600 이하여야 읽는다. 그룹·기타 권한이나 소유자 실행 비트가 있으면 읽기 전에 기동 실패한다. 파일이 없으면 프로세스 환경만 쓰고, 둘 다 있으면 프로세스 환경이 파일보다 우선한다(`process.loadEnvFile`은 이미 있는 변수를 덮어쓰지 않음).
+- **비밀 위치**: 워커 비밀은 저장소의 `.env*`가 아니라 저장소 밖 env 파일에 둔다. dotenv 같은 의존성 없이 Node 내장 `process.loadEnvFile`로 읽는다.
+- **테스트**: `test/unit`만 둔다. `dist/main.js`를 자식 프로세스로 띄우는 신호 종료 시험이 있어 `test` 스크립트는 먼저 빌드한다(`pretest`). env 파일과 HOME은 OS 임시 디렉터리에만 만들고, 실제 `~/.config/aitube-worker`를 만들거나 고치지 않는다.

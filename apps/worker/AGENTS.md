@@ -1,0 +1,17 @@
+# apps/worker 작업 지침
+
+워커(`@aitube/worker`)는 호스트에서 도는 감독 프로세스다. HTTP 없이 Nest 애플리케이션 컨텍스트로 뜬다. 구조·DI·설정·테스트 규칙은 api와 같다. [`apps/api/AGENTS.md`](../api/AGENTS.md), 정본 [`docs/standards/backend-structure.md`](../../docs/standards/backend-structure.md), 검수 게이트 [`docs/standards/backend-review-checklist.md`](../../docs/standards/backend-review-checklist.md)를 따른다.
+
+api와 다른 점은 정본 §12에 있다. 요약하면 다음과 같다.
+
+- `src` 루트에는 `main.ts`와 `app.module.ts`(`WorkerAppModule`)만 둔다. ROLE과 CLI는 없다.
+- 설정은 `src/common/config/`에서만 읽는다. 비밀은 저장소 밖 env 파일에 둔다(`WORKER_ENV_FILE`, 기본 `~/.config/aitube-worker/env`, 권한 0600 이하). 토큰과 Redis 비밀번호는 로그·오류에 싣지 않는다.
+- DB에 접근하지 않는다. 상태는 api를 거친다.
+- 테스트는 `test/unit`만 쓴다. env 파일은 임시 디렉터리에만 만들고, 실제 `~/.config/aitube-worker`는 만들거나 고치지 않는다.
+
+## 명령 (저장소 루트)
+
+```sh
+npm run verify                      # worker typecheck·build·test 포함
+npm run -w @aitube/worker test      # 빌드 후 worker 테스트(dist/main.js 신호 종료 포함)
+```

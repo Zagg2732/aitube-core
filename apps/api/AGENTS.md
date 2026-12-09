@@ -12,8 +12,9 @@
 6. `process.env`는 `src/common/config/`에서만 읽는다. 다른 곳은 `ApiConfigModule.forFeature(…)` 토큰을 `@Inject`로 받는다.
 7. DB·Mongo는 부팅 때 연결하지 않는다. 수집은 키 → PG → Mongo → API 순서로 실패를 먼저 확인하고, 원본 저장에 실패하면 가공 데이터를 쓰지 않는다.
 8. 오류·로그·응답에 자격 증명·키·원본 예외를 싣지 않는다. 업무 트랜잭션은 큐에 직접 넣지 않고 Outbox 행만 쓴다. 큐 발행은 이미 커밋된 Outbox를 처리하는 relay(ROLE=jobs)의 잠금 트랜잭션 안에서만 하고, 발행 성공 뒤에 `relayed_at`을 기록한다. payload에는 식별자만 넣는다.
-9. 테스트는 `test/{unit,http,db}`에 두고 설명은 한글, 데이터는 합성만 쓴다. 실제 모듈에 `overrideProvider`를 쓰고, `listen(0, '127.0.0.1')`로 띄운다.
+9. 테스트는 `test/{unit,http,db}`에 두고 설명은 한글, 데이터는 합성만 쓴다. 실제 모듈에 `overrideProvider`를 쓰고, `listen(0, '127.0.0.1')`로 띄운다. 한 업무 분기는 가장 낮은 층 한 곳에서만 망라하고, 각 행은 "빼면 놓치는 회귀"가 있어야 하며, 구현 세부(로그 문장·업무 효과 없는 호출 순서)가 아닌 행위를 단정한다. Ticket 번호 `verify:N`·스크립트는 만들지 않는다([구조 정본 §9](../../docs/standards/backend-structure.md#9-테스트) T1~T4).
 10. 스키마를 바꾸면 생성된 마이그레이션 SQL을 리뷰해 커밋한다(손으로 더하는 것은 파일 끝 시드 `INSERT … ON CONFLICT DO NOTHING`뿐). 바꾸지 않았으면 "No schema changes" 증거를 남긴다. 스택과 의존성 버전은 승인 없이 바꾸지 않는다.
+11. 검증은 신뢰가 바뀌는 첫 소비 지점(외부 입력·env·외부 응답)에서 조건당 한 번만 한다. 우리 코드가 만든 값과 앞선 검증·DB 제약이 보장한 값은 다시 검사하지 않고, 영속 불변식은 DB 제약으로 둔다. 실패 처리는 운영에서 생기는 경로가 있을 때만 두고, 주석은 "왜"만 적는다([구조 정본 §3.2](../../docs/standards/backend-structure.md#32-코드-규칙-검증불변식실패-처리주석) G1~G5).
 
 ## 명령 (저장소 루트)
 

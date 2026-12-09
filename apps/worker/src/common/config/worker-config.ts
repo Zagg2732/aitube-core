@@ -3,14 +3,16 @@
 import { readFileSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import path from 'node:path'
+import { WORKER_TOKEN_PATTERN } from '@aitube/job-contracts'
 
 type Env = Readonly<Record<string, string | undefined>>
 
 /** 기본 env 파일: ~/.config/aitube-worker/env (저장소 밖) */
 export const DEFAULT_WORKER_ENV_FILE = ['.config', 'aitube-worker', 'env'] as const
 
-/** 워커 토큰: 32바이트 난수의 base64url(패딩 없음, 43자). api의 worker:register가 발급하는 형식(14) */
-export const WORKER_TOKEN_PATTERN = /^[A-Za-z0-9_-]{43}$/
+/** api 요청 하나(claim·heartbeat)의 시간 상한 기본값(ms) */
+export const DEFAULT_WORKER_API_TIMEOUT_MS = 10_000
+const WORKER_API_TIMEOUT_RANGE = [1000, 60_000] as const
 
 /** env 파일에 허용하지 않는 권한 비트: 소유자 실행과 그룹·기타 전부(0600보다 넓으면 거부) */
 const ENV_FILE_FORBIDDEN_MODE = 0o177
@@ -20,6 +22,8 @@ export interface WorkerApiConfig {
   readonly url: string
   /** 워커 Bearer 토큰 원문: 로그·오류에 싣지 않는다 */
   readonly token: string
+  /** 요청 하나의 시간 상한(ms, AbortSignal.timeout). 응답 본문을 다 읽을 때까지 포함한다 */
+  readonly timeoutMs: number
 }
 
 export interface WorkerRedisConfig {
@@ -99,7 +103,7 @@ function readApiUrl(env: Env): string {
   return url.href
 }
 
-/** WORKER_TOKEN(필수): 43자 base64url. 앞뒤 공백도 값으로 보고 자르지 않는다 */
+/** WORKER_TOKEN(필수): 43자 base64url(계약 WORKER_TOKEN_PATTERN). 앞뒤 공백도 값으로 보고 자르지 않는다 */
 function readWorkerToken(env: Env): string {
   const token = env.WORKER_TOKEN
   if (!token) throw new WorkerConfigError('WORKER_TOKEN이 없습니다.')
@@ -107,6 +111,18 @@ function readWorkerToken(env: Env): string {
     throw new WorkerConfigError('WORKER_TOKEN은 43자 base64url이어야 합니다.')
   }
   return token
+}
+
+/** WORKER_API_TIMEOUT_MS: 비면 10000, 1000~60000 정수(api 설정의 정수 규칙과 같다) */
+function readApiTimeoutMs(env: Env): number {
+  const name = 'WORKER_API_TIMEOUT_MS'
+  const [min, max] = WORKER_API_TIMEOUT_RANGE
+  const raw = env[name] || String(DEFAULT_WORKER_API_TIMEOUT_MS)
+  const value = /^\d+$/.test(raw) ? Number(raw) : Number.NaN
+  if (!Number.isInteger(value) || value < min || value > max) {
+    throw new WorkerConfigError(`${name}는 ${min}~${max} 사이의 정수여야 합니다.`)
+  }
+  return value
 }
 
 /** REDIS_URL(필수, 기본값 없음): redis://·rediss://만. api의 REDIS_URL과 같은 규칙 */
@@ -132,7 +148,7 @@ function readScratchRoot(env: Env): string {
 /** 워커 설정 전체(fail-closed: 하나라도 없거나 틀리면 기동 실패) */
 export function readWorkerConfig(env: Env = process.env): WorkerConfig {
   return {
-    api: { url: readApiUrl(env), token: readWorkerToken(env) },
+    api: { url: readApiUrl(env), token: readWorkerToken(env), timeoutMs: readApiTimeoutMs(env) },
     redis: { url: readRedisUrl(env) },
     scratchRoot: readScratchRoot(env),
   }

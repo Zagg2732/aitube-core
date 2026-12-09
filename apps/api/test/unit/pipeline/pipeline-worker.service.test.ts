@@ -1,5 +1,6 @@
 // 워커 등록·폐기·인증 서비스(PipelineWorkerService) 단위 테스트: 저장소에는 토큰 SHA-256만 가고 원문은 반환값으로 한 번만 나온다.
 import { createHash } from 'node:crypto'
+import { WORKER_TOKEN_PATTERN } from '@aitube/job-contracts'
 import { describe, expect, it, vi } from 'vitest'
 import {
   PipelineWorkerService,
@@ -38,10 +39,11 @@ const setup = () => {
 }
 
 describe('워커 등록·폐기·인증(PipelineWorkerService)', () => {
-  it('등록하면 43자 base64url 토큰을 돌려주고 저장소에는 그 SHA-256만 넘긴다', async () => {
+  it('등록하면 계약 형식(WORKER_TOKEN_PATTERN, 43자 base64url) 토큰을 돌려주고 저장소에는 그 SHA-256만 넘긴다', async () => {
     const { service, repository, workers } = setup()
     const token = await service.registerWorker('worker-a')
 
+    expect(token).toMatch(WORKER_TOKEN_PATTERN)
     expect(token).toMatch(/^[A-Za-z0-9_-]{43}$/)
     expect(repository.insertWorker).toHaveBeenCalledWith('worker-a', sha256(token))
     expect(JSON.stringify([...workers])).not.toContain(token)

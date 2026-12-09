@@ -22,6 +22,7 @@ import {
   transcribeJobKey,
   transcribeJobParamsSchema,
   transcriptResultSchema,
+  WORKER_TOKEN_PATTERN,
 } from '@aitube/job-contracts'
 import {
   BadRequestException,
@@ -180,6 +181,10 @@ export class PipelineWorkerService {
   async registerWorker(workerId: string): Promise<string> {
     assertWorkerId(workerId)
     const token = newSecretToken()
+    // 발급 형식은 가드·워커 설정이 받는 계약 형식과 같아야 한다(어긋나면 등록하지 않는다, 토큰 값은 싣지 않음)
+    if (!WORKER_TOKEN_PATTERN.test(token)) {
+      throw new Error('발급한 워커 토큰이 계약 형식(WORKER_TOKEN_PATTERN)과 다릅니다.')
+    }
     if (!(await this.repository.insertWorker(workerId, sha256Hex(token)))) {
       throw new WorkerRegistrationError(
         `이미 등록된 워커 ID입니다(폐기된 ID 포함): ${workerId}. 다른 ID를 쓰세요.`,

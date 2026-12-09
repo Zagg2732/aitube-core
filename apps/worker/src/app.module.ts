@@ -1,9 +1,10 @@
 import 'reflect-metadata'
 import { Module } from '@nestjs/common'
+import { JobModule } from './modules/job/job.module.js'
 import { SupervisorModule } from './modules/supervisor/supervisor.module.js'
 
 /** 워커 조립: HTTP 없이 애플리케이션 컨텍스트로 띄운다. 모듈만 등록한다. */
 @Module({
-  imports: [SupervisorModule],
+  imports: [SupervisorModule, JobModule],
 })
 export class WorkerAppModule {}

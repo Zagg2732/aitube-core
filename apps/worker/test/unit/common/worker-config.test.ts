@@ -43,7 +43,7 @@ describe('워커 설정 값(readWorkerConfig)', () => {
     expect(
       readWorkerConfig({ ...VALID, AITUBE_API_URL: ' https://api.synth.example/base ' }),
     ).toEqual({
-      api: { url: 'https://api.synth.example/base', token: SYNTH_TOKEN },
+      api: { url: 'https://api.synth.example/base', token: SYNTH_TOKEN, timeoutMs: 10_000 },
       redis: { url: `redis://:${SYNTH_REDIS_PASSWORD}@127.0.0.1:1` },
       scratchRoot: SCRATCH_ROOT,
     })
@@ -87,6 +87,24 @@ describe('워커 설정 값(readWorkerConfig)', () => {
     expect(error.message).not.toContain(token.trim())
     expect(error.message).not.toContain(SYNTH_TOKEN.slice(0, 10))
   })
+
+  it.each([
+    ['', 10_000],
+    ['1000', 1000],
+    ['25000', 25_000],
+    ['60000', 60_000],
+  ])('WORKER_API_TIMEOUT_MS %j는 api 요청 시간 상한 %i ms다(비면 기본 10초)', (raw, expected) => {
+    expect(readWorkerConfig({ ...VALID, WORKER_API_TIMEOUT_MS: raw }).api.timeoutMs).toBe(expected)
+  })
+
+  it.each(['999', '60001', '0', '-1', '1.5', '1e4', ' 5000', 'abc'])(
+    'WORKER_API_TIMEOUT_MS가 1000~60000 정수가 아니면(%j) 기동 실패한다',
+    (raw) => {
+      expect(() => readWorkerConfig({ ...VALID, WORKER_API_TIMEOUT_MS: raw })).toThrow(
+        new WorkerConfigError('WORKER_API_TIMEOUT_MS는 1000~60000 사이의 정수여야 합니다.'),
+      )
+    },
+  )
 
   it.each(['http://127.0.0.1:6379', 'redis://', `redis://:${SYNTH_REDIS_PASSWORD}@127.0.0.1 :1`])(
     'REDIS_URL이 redis://·rediss:// URL이 아니면(%j) 비밀번호 없이 거절한다',

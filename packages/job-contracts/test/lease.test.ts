@@ -9,6 +9,7 @@ import {
   LEASE_REJECTIONS,
   leaseRejectionSchema,
   transcribeJobKey,
+  WORKER_TOKEN_PATTERN,
 } from '../src/index.js'
 
 const params = { videoId: 'Synth_vid-1', whisperModel: 'large-v3' }
@@ -79,5 +80,20 @@ describe('워커 lease 계약', () => {
       false,
     )
     expect(HEARTBEAT_INTERVAL_DIVISOR).toBe(3)
+  })
+
+  it('워커 토큰 형식(WORKER_TOKEN_PATTERN)은 43자 base64url만 받는다(패딩·공백·다른 길이 거절)', () => {
+    const token = `${'w'.repeat(41)}-_`
+    expect(WORKER_TOKEN_PATTERN.test(token)).toBe(true)
+    for (const invalid of [
+      token.slice(1),
+      `${token}A`,
+      `${token.slice(1)}=`,
+      `${token.slice(1)}+`,
+      ` ${token.slice(1)}`,
+      `${token.slice(1)}\n`,
+    ]) {
+      expect(WORKER_TOKEN_PATTERN.test(invalid)).toBe(false)
+    }
   })
 })

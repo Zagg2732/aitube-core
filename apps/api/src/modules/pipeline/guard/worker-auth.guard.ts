@@ -1,5 +1,6 @@
 // 워커 내부 API(/internal/jobs/…) 보호(pipeline 기능 소유 가드). 등록된 워커 토큰(`Authorization: Bearer <토큰>`)만 통과한다.
 // 토큰 검증은 PipelineWorkerService가 SHA-256 해시로 한다(원문 저장·로그 없음).
+import { WORKER_TOKEN_PATTERN } from '@aitube/job-contracts'
 import {
   type CanActivate,
   type ExecutionContext,
@@ -10,8 +11,13 @@ import { PipelineWorkerService } from '../pipeline.service.js'
 
 export const WORKER_UNAUTHORIZED_MESSAGE = '워커 인증이 필요합니다.'
 
-/** 워커 토큰: 32바이트 난수의 base64url(43자) */
-const WORKER_BEARER = /^Bearer ([A-Za-z0-9_-]{43})$/
+const BEARER = /^Bearer (\S+)$/
+
+/** Authorization 헤더의 워커 토큰. 형식이 아니면 null(저장소 조회 없음) */
+function bearerToken(header: string | string[] | undefined): string | null {
+  const token = typeof header === 'string' ? BEARER.exec(header)?.[1] : undefined
+  return token !== undefined && WORKER_TOKEN_PATTERN.test(token) ? token : null
+}
 
 /** 가드를 통과한 요청. workerId는 서버가 토큰으로 찾은 값이다 */
 export interface WorkerRequest {
@@ -38,8 +44,7 @@ export class WorkerAuthGuard implements CanActivate {
     response.setHeader('Cache-Control', 'no-store')
     const request = http.getRequest<WorkerRequest>()
     request.workerId = undefined
-    const header = request.headers.authorization
-    const token = typeof header === 'string' ? (WORKER_BEARER.exec(header)?.[1] ?? null) : null
+    const token = bearerToken(request.headers.authorization)
     const workerId = token === null ? null : await this.workerService.getWorkerId(token)
     if (workerId !== null) {
       request.workerId = workerId

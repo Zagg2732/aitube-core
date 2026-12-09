@@ -18,6 +18,12 @@ import { dispatchPayloadSchema } from './queue.js'
 /** lease 토큰: 32바이트 난수의 base64url(패딩 없음, 43자) */
 export const LEASE_TOKEN_PATTERN = /^[A-Za-z0-9_-]{43}$/
 
+/**
+ * 워커 토큰: 32바이트 난수의 base64url(패딩 없음, 43자). api `worker:register`가 발급하고(해시만 저장),
+ * 워커는 `Authorization: Bearer <토큰>`으로 보낸다. api WorkerAuthGuard와 워커 설정이 같은 상수로 검사한다.
+ */
+export const WORKER_TOKEN_PATTERN = /^[A-Za-z0-9_-]{43}$/
+
 /** heartbeat 권장 간격 = TTL / 3 */
 export const HEARTBEAT_INTERVAL_DIVISOR = 3
 

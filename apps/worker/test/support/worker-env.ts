@@ -15,6 +15,7 @@ export const WORKER_ENV_NAMES = [
   'WORKER_TOKEN',
   'REDIS_URL',
   'WORKER_SCRATCH_ROOT',
+  'WORKER_API_TIMEOUT_MS',
 ] as const
 
 /** 올바른 합성 설정(닿지 않는 루프백 주소만) */

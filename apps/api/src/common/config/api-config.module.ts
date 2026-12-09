@@ -3,12 +3,14 @@ import {
   type AdminAuthConfig,
   type DatabaseConfig,
   type HttpConfig,
+  type LeaseConfig,
   type MongoConfig,
   type RedisConfig,
   type RelayConfig,
   readAdminAuthConfig,
   readDatabaseConfig,
   readHttpConfig,
+  readLeaseConfig,
   readMongoConfig,
   readRedisConfig,
   readRelayConfig,
@@ -24,6 +26,7 @@ export const YOUTUBE_CONFIG = Symbol('YOUTUBE_CONFIG')
 export const ADMIN_AUTH_CONFIG = Symbol('ADMIN_AUTH_CONFIG')
 export const REDIS_CONFIG = Symbol('REDIS_CONFIG')
 export const RELAY_CONFIG = Symbol('RELAY_CONFIG')
+export const LEASE_CONFIG = Symbol('LEASE_CONFIG')
 
 const PROVIDERS = {
   http: { provide: HTTP_CONFIG, useFactory: (): HttpConfig => readHttpConfig() },
@@ -36,6 +39,7 @@ const PROVIDERS = {
   },
   redis: { provide: REDIS_CONFIG, useFactory: (): RedisConfig => readRedisConfig() },
   relay: { provide: RELAY_CONFIG, useFactory: (): RelayConfig => readRelayConfig() },
+  lease: { provide: LEASE_CONFIG, useFactory: (): LeaseConfig => readLeaseConfig() },
 } satisfies Record<string, FactoryProvider>
 
 export type ApiConfigFeature = keyof typeof PROVIDERS

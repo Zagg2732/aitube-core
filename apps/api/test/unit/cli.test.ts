@@ -6,13 +6,21 @@ import { describe, expect, it, vi } from 'vitest'
 import { CLOSE_FAILED_MESSAGE, COMMANDS, type CreateContext, runCli, USAGE } from '../../src/cli.js'
 import {
   HTTP_CONFIG,
+  LEASE_CONFIG,
   MONGO_CONFIG,
+  REDIS_CONFIG,
   YOUTUBE_CONFIG,
 } from '../../src/common/config/api-config.module.js'
 import { DatabaseModule, DB } from '../../src/common/database/database.module.js'
 import { MongoModule } from '../../src/common/mongo/mongo.module.js'
 import { DiscoveryModule } from '../../src/modules/discovery/discovery.module.js'
 import { DiscoveryService } from '../../src/modules/discovery/discovery.service.js'
+import { PipelineWorkerModule } from '../../src/modules/pipeline/pipeline.module.js'
+import {
+  PipelineLeaseService,
+  PipelineWorkerService,
+  WorkerRegistrationError,
+} from '../../src/modules/pipeline/pipeline.service.js'
 
 const output = () => {
   const lines = { log: [] as string[], error: [] as string[] }
@@ -25,8 +33,10 @@ const output = () => {
   }
 }
 
-/** 가짜 컨텍스트: get은 DiscoveryService 자리에 가짜 서비스를 돌려준다 */
-const fakeContext = (service: Partial<Record<keyof DiscoveryService, unknown>>) => {
+/** 가짜 컨텍스트: get은 DiscoveryService·PipelineWorkerService 자리에 가짜 서비스를 돌려준다 */
+const fakeContext = (
+  service: Partial<Record<keyof DiscoveryService | keyof PipelineWorkerService, unknown>>,
+) => {
   const close = vi.fn(async () => {})
   const app = { get: vi.fn(() => service), close } as unknown as INestApplicationContext
   const create = vi.fn<CreateContext>(async () => app)
@@ -34,8 +44,15 @@ const fakeContext = (service: Partial<Record<keyof DiscoveryService, unknown>>) 
 }
 
 describe('CLI 명령 분기', () => {
-  it.each([[[]], [['discovery:unknown']], [['toString']], [['db:migrate', 'extra']]])(
-    '모르는 명령·인자 없음·인자 초과(%j)면 사용법을 출력하고 컨텍스트 없이 exit 1',
+  it.each([
+    [[]],
+    [['discovery:unknown']],
+    [['toString']],
+    [['db:migrate', 'extra']],
+    [['worker:register']],
+    [['worker:revoke', 'worker-a', 'extra']],
+  ])(
+    '모르는 명령·인자 없음·인자 개수 불일치(%j)면 사용법을 출력하고 컨텍스트 없이 exit 1',
     async (args) => {
       const { lines, out } = output()
       const { create } = fakeContext({})
@@ -46,10 +63,18 @@ describe('CLI 명령 분기', () => {
     },
   )
 
-  it('네 명령을 인식하고 명령별 모듈 구성만으로 실제 배선이 완성된다(db:migrate는 DB만·HTTP·Mongo·YouTube 설정 불필요, discovery는 DB·Mongo·DiscoveryService)', async () => {
+  it('여섯 명령을 인식하고 명령별 모듈 구성만으로 실제 배선이 완성된다(db:migrate는 DB만·HTTP·Mongo·YouTube 설정 불필요, discovery는 DB·Mongo·DiscoveryService)', async () => {
     expect(new Set(Object.keys(COMMANDS))).toEqual(
-      new Set(['db:migrate', 'discovery:fetch', 'discovery:uploads', 'discovery:reevaluate']),
+      new Set([
+        'db:migrate',
+        'discovery:fetch',
+        'discovery:uploads',
+        'discovery:reevaluate',
+        'worker:register',
+        'worker:revoke',
+      ]),
     )
+    expect(USAGE).toContain('worker:register <워커ID>')
 
     expect(new Set(COMMANDS['db:migrate'].imports)).toEqual(new Set([DatabaseModule]))
     // db:migrate는 HTTP·Mongo·YouTube 설정을 만들지 않는다: 잘못된 PORT·MONGODB_URI, 키 없음과 무관하게 뜬다
@@ -84,6 +109,70 @@ describe('CLI 명령 분기', () => {
         await discovery.close()
       }
     }
+  })
+})
+
+describe('CLI 워커 명령(worker:register·worker:revoke)', () => {
+  it('DB와 워커 모듈만 쓰고, HTTP·Mongo·YouTube·Redis·lease 설정이 잘못되거나 없어도 실제 배선이 완성된다', async () => {
+    for (const name of ['worker:register', 'worker:revoke']) {
+      expect(new Set(COMMANDS[name].imports)).toEqual(
+        new Set([DatabaseModule, PipelineWorkerModule]),
+      )
+      expect(COMMANDS[name].params).toEqual(['<워커ID>'])
+    }
+    vi.stubEnv('PORT', 'not-a-port')
+    vi.stubEnv('LEASE_TTL_MS', 'not-a-number')
+    vi.stubEnv('REDIS_URL', '')
+    let worker: TestingModule | undefined
+    try {
+      worker = await Test.createTestingModule({
+        imports: COMMANDS['worker:register'].imports,
+      }).compile()
+      expect(worker.get(PipelineWorkerService)).toBeInstanceOf(PipelineWorkerService)
+      expect(() => worker?.get(PipelineLeaseService)).toThrow()
+      for (const token of [HTTP_CONFIG, MONGO_CONFIG, YOUTUBE_CONFIG, REDIS_CONFIG, LEASE_CONFIG]) {
+        expect(() => worker?.get(token)).toThrow()
+      }
+    } finally {
+      await worker?.close()
+      vi.unstubAllEnvs()
+    }
+  })
+
+  it('worker:register는 서비스가 만든 토큰을 한 번만 출력하고 exit 0', async () => {
+    const { lines, out } = output()
+    const registerWorker = vi.fn(async () => 'T'.repeat(43))
+    const { create, close } = fakeContext({ registerWorker })
+
+    expect(await runCli(['worker:register', 'worker-a'], out, create)).toBe(0)
+    expect(create).toHaveBeenCalledWith(COMMANDS['worker:register'].imports)
+    expect(registerWorker).toHaveBeenCalledWith('worker-a')
+    expect(lines.log.join('\n').split('T'.repeat(43))).toHaveLength(2)
+    expect(lines.log[1]).toBe(`토큰: ${'T'.repeat(43)}`)
+    expect(lines.error).toEqual([])
+    expect(close).toHaveBeenCalledOnce()
+  })
+
+  it('worker:revoke는 폐기 완료를 출력하고, 서비스 거절(미등록·이미 폐기)은 그 메시지 한 줄 + exit 1', async () => {
+    const ok = output()
+    const revokeWorker = vi.fn(async () => {})
+    expect(
+      await runCli(['worker:revoke', 'worker-a'], ok.out, fakeContext({ revokeWorker }).create),
+    ).toBe(0)
+    expect(revokeWorker).toHaveBeenCalledWith('worker-a')
+    expect(ok.lines.log).toEqual([
+      '워커 worker-a 폐기 완료. 이 워커의 내부 API 요청은 이제 401입니다.',
+    ])
+
+    const failed = output()
+    const message = '등록되지 않았거나 이미 폐기된 워커입니다: worker-b'
+    const { create } = fakeContext({
+      revokeWorker: async () => {
+        throw new WorkerRegistrationError(message)
+      },
+    })
+    expect(await runCli(['worker:revoke', 'worker-b'], failed.out, create)).toBe(1)
+    expect(failed.lines.error).toEqual([message])
   })
 })
 

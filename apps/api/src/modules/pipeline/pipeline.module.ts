@@ -1,19 +1,42 @@
 import { Module } from '@nestjs/common'
 import { ApiConfigModule } from '../../common/config/api-config.module.js'
 import { BullMqJobQueue, JOB_QUEUE } from './client/job-queue.client.js'
-import { PipelineController } from './pipeline.controller.js'
-import { PipelineRelayService, PipelineService } from './pipeline.service.js'
+import { LEASE_CLOCK, systemClock } from './domain/lease.js'
+import { PipelineController, PipelineInternalController } from './pipeline.controller.js'
+import {
+  PipelineLeaseService,
+  PipelineRelayService,
+  PipelineService,
+  PipelineWorkerService,
+} from './pipeline.service.js'
 import { PipelineRepository } from './repository/pipeline.repository.js'
 
+/** 판정 시각: api 프로세스 시스템 시계(시험에서 overrideProvider로 바꾼다) */
+const clockProvider = { provide: LEASE_CLOCK, useValue: systemClock }
+
 /**
- * api 역할: 잡 제출 HTTP. 큐(Redis)를 쓰지 않는다.
- * DB 토큰은 전역 DatabaseModule이, 관리자 세션 검증기는 전역 AdminAuthModule이 제공한다.
+ * api 역할: 잡 제출 HTTP(관리자)와 워커 내부 API(claim·heartbeat, 워커 토큰). 큐(Redis)를 쓰지 않는다.
+ * DB 토큰은 전역 DatabaseModule이, 관리자 세션 검증기는 전역 AdminAuthModule이 제공한다. lease 설정은 이 모듈이 만들어질 때 읽는다.
  */
 @Module({
-  controllers: [PipelineController],
-  providers: [PipelineService, PipelineRepository],
+  imports: [ApiConfigModule.forFeature('lease')],
+  controllers: [PipelineController, PipelineInternalController],
+  providers: [
+    PipelineService,
+    PipelineLeaseService,
+    PipelineWorkerService,
+    PipelineRepository,
+    clockProvider,
+  ],
 })
 export class PipelineModule {}
+
+/** CLI(worker:register·worker:revoke): 워커 등록·폐기만. HTTP·lease 설정·큐 없음 */
+@Module({
+  providers: [PipelineWorkerService, PipelineRepository, clockProvider],
+  exports: [PipelineWorkerService],
+})
+export class PipelineWorkerModule {}
 
 /**
  * jobs 역할: outbox → BullMQ relay. HTTP 없음. Redis·relay 설정은 이 모듈이 만들어질 때만 읽는다.

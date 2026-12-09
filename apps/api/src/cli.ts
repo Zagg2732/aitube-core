@@ -1,4 +1,4 @@
-// api 운영 명령 CLI 진입점(main.ts의 HTTP 서버와 나란히). 명령마다 필요한 모듈만 Nest 애플리케이션 컨텍스트로 띄운다.
+// api 운영 명령 CLI 진입점(main.ts의 HTTP 서버와 나란히): db:migrate·discovery:*·worker:register·worker:revoke. 명령마다 필요한 모듈만 Nest 애플리케이션 컨텍스트로 띄운다.
 // 실행: 루트에서 `npm run db:migrate` 등(api 빌드 후 node apps/api/dist/cli.js <명령>)
 import 'reflect-metadata'
 import { type INestApplicationContext, Module, type ModuleMetadata } from '@nestjs/common'
@@ -9,6 +9,8 @@ import { pgErrorCode } from './common/database/db-write.js'
 import { MongoModule } from './common/mongo/mongo.module.js'
 import { DiscoveryModule } from './modules/discovery/discovery.module.js'
 import { type DecisionCounts, DiscoveryService } from './modules/discovery/discovery.service.js'
+import { PipelineWorkerModule } from './modules/pipeline/pipeline.module.js'
+import { PipelineWorkerService } from './modules/pipeline/pipeline.service.js'
 
 /** 출력 대상(테스트에서 바꾼다) */
 export interface CliOutput {
@@ -23,10 +25,14 @@ export type CreateContext = (
 
 interface Command {
   imports: NonNullable<ModuleMetadata['imports']>
-  run(app: INestApplicationContext, out: CliOutput): Promise<number>
+  /** 명령 뒤에 받는 위치 인자 이름(개수가 정확히 맞아야 실행한다) */
+  params?: readonly string[]
+  run(app: INestApplicationContext, out: CliOutput, args: readonly string[]): Promise<number>
 }
 
 const DISCOVERY_IMPORTS = [DatabaseModule, MongoModule, DiscoveryModule]
+// 워커 등록·폐기: DB만(HTTP·Mongo·YouTube·Redis·lease 설정 불필요)
+const WORKER_IMPORTS = [DatabaseModule, PipelineWorkerModule]
 
 const tally = (counts: DecisionCounts) =>
   `pass ${counts.pass} · review ${counts.review} · reject ${counts.reject}`
@@ -87,9 +93,35 @@ export const COMMANDS: Record<string, Command> = {
       return 0
     },
   },
+  'worker:register': {
+    imports: WORKER_IMPORTS,
+    params: ['<워커ID>'],
+    async run(app, out, [workerId]) {
+      const token = await app.get(PipelineWorkerService).registerWorker(workerId)
+      // 토큰 원문은 여기서 한 번만 출력한다(DB에는 SHA-256 해시만 있다)
+      out.log(
+        `워커 ${workerId} 등록 완료. 토큰은 다시 표시되지 않으니 워커 설정에 바로 저장하세요.`,
+      )
+      out.log(`토큰: ${token}`)
+      return 0
+    },
+  },
+  'worker:revoke': {
+    imports: WORKER_IMPORTS,
+    params: ['<워커ID>'],
+    async run(app, out, [workerId]) {
+      await app.get(PipelineWorkerService).revokeWorker(workerId)
+      out.log(`워커 ${workerId} 폐기 완료. 이 워커의 내부 API 요청은 이제 401입니다.`)
+      return 0
+    },
+  },
 }
 
-export const USAGE = `사용법: node apps/api/dist/cli.js <명령>\n명령: ${Object.keys(COMMANDS).join(', ')}`
+export const USAGE = `사용법: node apps/api/dist/cli.js <명령> [인자]\n명령: ${Object.entries(
+  COMMANDS,
+)
+  .map(([name, command]) => [name, ...(command.params ?? [])].join(' '))
+  .join(', ')}`
 
 @Module({})
 class CliModule {}
@@ -125,8 +157,9 @@ export async function runCli(
   out: CliOutput = console,
   create: CreateContext = createContext,
 ): Promise<number> {
-  const command = args.length === 1 ? Object.hasOwn(COMMANDS, args[0]) && COMMANDS[args[0]] : null
-  if (!command) {
+  const [name, ...params] = args
+  const command = name !== undefined && Object.hasOwn(COMMANDS, name) ? COMMANDS[name] : null
+  if (!command || params.length !== (command.params?.length ?? 0)) {
     out.error(USAGE)
     return 1
   }
@@ -134,7 +167,7 @@ export async function runCli(
   let code: number
   try {
     app = await create(command.imports)
-    code = await command.run(app, out)
+    code = await command.run(app, out, params)
   } catch (error) {
     out.error(safeErrorMessage(error))
     code = 1

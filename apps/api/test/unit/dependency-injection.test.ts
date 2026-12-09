@@ -13,10 +13,16 @@ import { DiscoveryRepository } from '../../src/modules/discovery/repository/disc
 import { YouTubeRawLogRepository } from '../../src/modules/discovery/repository/youtube-raw-log.repository.js'
 import { HealthController } from '../../src/modules/health/health.controller.js'
 import { HealthService } from '../../src/modules/health/health.service.js'
-import { PipelineController } from '../../src/modules/pipeline/pipeline.controller.js'
+import { WorkerAuthGuard } from '../../src/modules/pipeline/guard/worker-auth.guard.js'
 import {
+  PipelineController,
+  PipelineInternalController,
+} from '../../src/modules/pipeline/pipeline.controller.js'
+import {
+  PipelineLeaseService,
   PipelineRelayService,
   PipelineService,
+  PipelineWorkerService,
 } from '../../src/modules/pipeline/pipeline.service.js'
 import { PipelineRepository } from '../../src/modules/pipeline/repository/pipeline.repository.js'
 import { StatusController } from '../../src/modules/status/status.controller.js'
@@ -31,6 +37,10 @@ const CLASS_INJECTIONS: ReadonlyArray<readonly [Class, number, Class]> = [
   [AdminAuthController, 0, AdminAuthService],
   [PipelineController, 0, PipelineService],
   [PipelineService, 0, PipelineRepository],
+  [PipelineInternalController, 0, PipelineLeaseService],
+  [PipelineLeaseService, 0, PipelineRepository],
+  [PipelineWorkerService, 0, PipelineRepository],
+  [WorkerAuthGuard, 0, PipelineWorkerService],
   [DiscoveryController, 0, DiscoveryService],
   [DiscoveryService, 0, DiscoveryRepository],
   [DiscoveryService, 1, YouTubeRawLogRepository],

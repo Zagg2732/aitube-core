@@ -8,6 +8,7 @@ import {
   readAdminAuthConfig,
   readDatabaseConfig,
   readHttpConfig,
+  readLeaseConfig,
   readMongoConfig,
   readRedisConfig,
   readRelayConfig,
@@ -18,6 +19,7 @@ import {
   ApiConfigModule,
   DATABASE_CONFIG,
   HTTP_CONFIG,
+  LEASE_CONFIG,
   MONGO_CONFIG,
   REDIS_CONFIG,
   RELAY_CONFIG,
@@ -265,6 +267,62 @@ describe('Redis·relay 설정', () => {
       expect(() => database.get(RELAY_CONFIG)).toThrow()
     } finally {
       await database.close()
+    }
+  })
+})
+
+describe('워커 lease 설정(LEASE_TTL_MS·JOB_DEADLINE_TRANSCRIBE_MS·JOB_DEADLINE_SUMMARIZE_MS)', () => {
+  it('비면 TTL 60초, 전사·요약 절대 기한 각 30분이다', () => {
+    expect(readLeaseConfig({})).toEqual({
+      ttlMs: 60_000,
+      deadlineMs: { transcribe: 1_800_000, summarize: 1_800_000 },
+    })
+  })
+
+  it('범위 안 값은 그대로 쓰고 종류별 기한을 따로 받는다', () => {
+    expect(
+      readLeaseConfig({
+        LEASE_TTL_MS: '10000',
+        JOB_DEADLINE_TRANSCRIBE_MS: '3600000',
+        JOB_DEADLINE_SUMMARIZE_MS: '60000',
+      }),
+    ).toEqual({ ttlMs: 10_000, deadlineMs: { transcribe: 3_600_000, summarize: 60_000 } })
+  })
+
+  it.each([
+    [{ LEASE_TTL_MS: '9999' }, 'LEASE_TTL_MS는 10000~600000 사이의 정수여야 합니다.'],
+    [{ LEASE_TTL_MS: '600001' }, 'LEASE_TTL_MS는 10000~600000 사이의 정수여야 합니다.'],
+    [{ LEASE_TTL_MS: '6e4' }, 'LEASE_TTL_MS는 10000~600000 사이의 정수여야 합니다.'],
+    [
+      { JOB_DEADLINE_TRANSCRIBE_MS: '59999' },
+      'JOB_DEADLINE_TRANSCRIBE_MS는 60000~86400000 사이의 정수여야 합니다.',
+    ],
+    [
+      { JOB_DEADLINE_SUMMARIZE_MS: '-1' },
+      'JOB_DEADLINE_SUMMARIZE_MS는 60000~86400000 사이의 정수여야 합니다.',
+    ],
+    [
+      { LEASE_TTL_MS: '120000', JOB_DEADLINE_SUMMARIZE_MS: '120000' },
+      'JOB_DEADLINE_SUMMARIZE_MS는 LEASE_TTL_MS보다 커야 합니다.',
+    ],
+  ])('범위 밖·형식 오류·기한 ≤ TTL이면 값 없이 기동 실패한다(fail-closed): %j', (env, message) => {
+    expect(() => readLeaseConfig(env)).toThrow(new ApiConfigError(message))
+  })
+
+  it("forFeature('lease')만 LEASE_CONFIG를 만들고, 잘못된 값이면 모듈 생성이 실패한다", async () => {
+    const moduleRef = await Test.createTestingModule({
+      imports: [ApiConfigModule.forFeature('lease')],
+    }).compile()
+    expect(moduleRef.get(LEASE_CONFIG)).toEqual(readLeaseConfig({}))
+    await moduleRef.close()
+
+    vi.stubEnv('LEASE_TTL_MS', '1')
+    try {
+      await expect(
+        Test.createTestingModule({ imports: [ApiConfigModule.forFeature('lease')] }).compile(),
+      ).rejects.toThrow('LEASE_TTL_MS는')
+    } finally {
+      vi.unstubAllEnvs()
     }
   })
 })

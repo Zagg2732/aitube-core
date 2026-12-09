@@ -3,6 +3,7 @@ import { JOB_KINDS, type JobKind, type JobParams } from '@aitube/job-contracts'
 import { sql } from 'drizzle-orm'
 import {
   bigint,
+  boolean,
   check,
   index,
   integer,
@@ -16,8 +17,8 @@ export const pipelineSchema = pgSchema('pipeline')
 
 const timestamptz = (name: string) => timestamp(name, { withTimezone: true })
 
-/** 잡 상태. */
-export const JOB_STATES = ['QUEUED'] as const
+/** 잡 상태. QUEUED = 실행 대기, RUNNING = 워커가 lease를 받아 실행 중(종료 상태는 15 이후) */
+export const JOB_STATES = ['QUEUED', 'RUNNING'] as const
 export type JobState = (typeof JOB_STATES)[number]
 
 /**
@@ -26,6 +27,26 @@ export type JobState = (typeof JOB_STATES)[number]
  */
 const inList = (values: readonly string[]) =>
   sql.raw(values.map((value) => `'${value}'`).join(', '))
+
+/**
+ * 등록된 워커(내부 API 인증). 토큰 원문은 저장하지 않고 SHA-256 해시(hex)만 둔다. 원문은 등록 CLI가 한 번만 출력한다.
+ * 폐기는 행을 지우지 않고 enabled = FALSE·revoked_at을 기록한다(lease_owner 참조 유지).
+ */
+export const workers = pipelineSchema.table(
+  'workers',
+  {
+    workerId: text('worker_id').primaryKey(),
+    tokenHash: text('token_hash').notNull().unique('workers_token_hash_unique'),
+    enabled: boolean('enabled').notNull().default(true),
+    createdAt: timestamptz('created_at').notNull().defaultNow(),
+    revokedAt: timestamptz('revoked_at'),
+  },
+  (table) => [
+    check('workers_worker_id_check', sql`${table.workerId} ~ '^[a-z0-9][a-z0-9-]{0,62}$'`),
+    check('workers_token_hash_check', sql`${table.tokenHash} ~ '^[0-9a-f]{64}$'`),
+    check('workers_revoked_check', sql`${table.enabled} = (${table.revokedAt} IS NULL)`),
+  ],
+)
 
 /**
  * 파이프라인 잡(상태의 원천). job_key는 결정적(같은 영상·모델이면 같은 키)이고 BullMQ jobId로 쓰므로 콜론이 없다.
@@ -41,6 +62,16 @@ export const jobs = pipelineSchema.table(
     state: text('state').$type<JobState>().notNull().default('QUEUED'),
     generation: integer('generation').notNull().default(1),
     attempt: integer('attempt').notNull().default(0),
+    /** claim(200)마다 1씩 오르는 fencing 번호. 늦은 워커의 요청을 거절하는 기준 */
+    leaseEpoch: integer('lease_epoch').notNull().default(0),
+    /** 현재 lease 토큰의 SHA-256(hex). 원문은 claim 응답에서 한 번만 준다 */
+    leaseTokenHash: text('lease_token_hash'),
+    leaseOwner: text('lease_owner').references(() => workers.workerId),
+    /** heartbeat로 연장되는 lease 만료 시각(절대 기한을 넘지 않음) */
+    leaseExpiresAt: timestamptz('lease_expires_at'),
+    /** claim 때 정하는 절대 기한(연장 불가) */
+    deadlineAt: timestamptz('deadline_at'),
+    claimedAt: timestamptz('claimed_at'),
     createdAt: timestamptz('created_at').notNull().defaultNow(),
     updatedAt: timestamptz('updated_at').notNull().defaultNow(),
   },
@@ -51,6 +82,16 @@ export const jobs = pipelineSchema.table(
     check('jobs_state_check', sql`${table.state} IN (${inList(JOB_STATES)})`),
     check('jobs_generation_check', sql`${table.generation} >= 1`),
     check('jobs_attempt_check', sql`${table.attempt} >= 0`),
+    check('jobs_lease_epoch_check', sql`${table.leaseEpoch} >= 0`),
+    check(
+      'jobs_lease_token_hash_check',
+      sql`${table.leaseTokenHash} IS NULL OR ${table.leaseTokenHash} ~ '^[0-9a-f]{64}$'`,
+    ),
+    // RUNNING이면 lease 정보가 모두 있어야 한다(소유자·토큰 없는 실행 상태 금지)
+    check(
+      'jobs_running_lease_check',
+      sql`${table.state} <> 'RUNNING' OR (${table.leaseTokenHash} IS NOT NULL AND ${table.leaseOwner} IS NOT NULL AND ${table.leaseExpiresAt} IS NOT NULL AND ${table.deadlineAt} IS NOT NULL AND ${table.claimedAt} IS NOT NULL)`,
+    ),
   ],
 )
 

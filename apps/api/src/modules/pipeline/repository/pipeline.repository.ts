@@ -1,12 +1,56 @@
 import type { DispatchPayload } from '@aitube/job-contracts'
 import { Inject, Injectable } from '@nestjs/common'
-import { asc, eq, getTableName, isNull, sql } from 'drizzle-orm'
+import { and, asc, eq, getTableName, isNull, sql } from 'drizzle-orm'
 import { type Database, DB } from '../../../common/database/database.module.js'
 import { DbWriteError, dbWrite, pgErrorCode } from '../../../common/database/db-write.js'
-import { dispatchOutbox, jobs } from '../schema/pipeline.schema.js'
+import type { LeaseState } from '../domain/lease.js'
+import { dispatchOutbox, jobs, workers } from '../schema/pipeline.schema.js'
 
-/** 새로 넣을 잡 1건(계약으로 검증된 파라미터와 그로부터 만든 결정적 job_key) */
 export type NewJob = Pick<typeof jobs.$inferInsert, 'jobKey' | 'kind' | 'videoId' | 'params'>
+
+type JobRow = typeof jobs.$inferSelect
+
+/** claim·heartbeat가 `FOR UPDATE`로 잠근 잡 행: lease 판정 값과 응답에 필요한 값 */
+export type LockedJob = LeaseState & Pick<JobRow, 'jobKey' | 'kind' | 'videoId' | 'params'>
+
+/** 잠근 행에 대한 판정: write면 그 값을 쓰고 커밋, reject면 아무것도 쓰지 않는다 */
+export type LockedDecision<W, R> = { write: W } | { reject: R }
+
+/** claim 성공 때 쓰는 값(시각은 판정에 쓴 서버 시계 값) */
+export interface ClaimWrite {
+  leaseTokenHash: string
+  leaseOwner: string
+  claimedAt: Date
+  leaseExpiresAt: Date
+  deadlineAt: Date
+}
+
+/** claim 성공 뒤의 잡(epoch·attempt는 증가 후 값) */
+export type ClaimedJob = Pick<
+  JobRow,
+  'jobKey' | 'kind' | 'videoId' | 'params' | 'generation' | 'attempt' | 'leaseEpoch'
+> & { leaseExpiresAt: Date; deadlineAt: Date }
+
+/** heartbeat 성공 때 쓰는 값 */
+export interface LeaseExtension {
+  leaseExpiresAt: Date
+  deadlineAt: Date
+  at: Date
+}
+
+const lockedJobColumns = {
+  jobKey: jobs.jobKey,
+  kind: jobs.kind,
+  videoId: jobs.videoId,
+  params: jobs.params,
+  state: jobs.state,
+  generation: jobs.generation,
+  leaseEpoch: jobs.leaseEpoch,
+  leaseTokenHash: jobs.leaseTokenHash,
+  leaseOwner: jobs.leaseOwner,
+  leaseExpiresAt: jobs.leaseExpiresAt,
+  deadlineAt: jobs.deadlineAt,
+}
 
 /** 트랜잭션 콜백 안의 publish 실패 표시(DB 오류와 구분해 원래 오류를 그대로 다시 던진다) */
 class PublishFailure {
@@ -38,6 +82,124 @@ export class PipelineRepository {
         return true
       }),
     )
+  }
+
+  /**
+   * 잡 행을 `SELECT … FOR UPDATE`로 잠그고 decide(행 또는 null)의 판정대로 claim한다.
+   * 잠금은 커밋까지 유지되므로 같은 잡의 동시 claim·heartbeat는 차례로 판정된다.
+   * write면 `state = RUNNING, lease_epoch += 1, attempt += 1`과 새 토큰 해시·소유자·시각을 쓰고 증가 후 값을 돌려준다.
+   * reject면 아무것도 쓰지 않고 reject를 돌려준다.
+   */
+  async claimJob<R>(
+    jobKey: string,
+    decide: (
+      job: LockedJob | null,
+    ) => LockedDecision<ClaimWrite, R> | Promise<LockedDecision<ClaimWrite, R>>,
+  ): Promise<{ claimed: ClaimedJob } | { reject: R }> {
+    return dbWrite(getTableName(jobs), 'claim', () =>
+      this.#db.transaction(async (tx) => {
+        const [job] = await tx
+          .select(lockedJobColumns)
+          .from(jobs)
+          .where(eq(jobs.jobKey, jobKey))
+          .for('update')
+        const decision = await decide(job ?? null)
+        if ('reject' in decision) return { reject: decision.reject }
+        const { write } = decision
+        const [claimed] = await tx
+          .update(jobs)
+          .set({
+            state: 'RUNNING',
+            leaseEpoch: sql`${jobs.leaseEpoch} + 1`,
+            attempt: sql`${jobs.attempt} + 1`,
+            leaseTokenHash: write.leaseTokenHash,
+            leaseOwner: write.leaseOwner,
+            claimedAt: write.claimedAt,
+            leaseExpiresAt: write.leaseExpiresAt,
+            deadlineAt: write.deadlineAt,
+            updatedAt: write.claimedAt,
+          })
+          .where(eq(jobs.jobKey, jobKey))
+          .returning({
+            jobKey: jobs.jobKey,
+            kind: jobs.kind,
+            videoId: jobs.videoId,
+            params: jobs.params,
+            generation: jobs.generation,
+            attempt: jobs.attempt,
+            leaseEpoch: jobs.leaseEpoch,
+          })
+        return {
+          claimed: {
+            ...(claimed as NonNullable<typeof claimed>),
+            leaseExpiresAt: write.leaseExpiresAt,
+            deadlineAt: write.deadlineAt,
+          },
+        }
+      }),
+    )
+  }
+
+  /**
+   * 잡 행을 `SELECT … FOR UPDATE`로 잠그고 decide의 판정대로 lease 만료 시각만 연장한다(heartbeat).
+   * claim과 같은 행 잠금을 쓰므로 재claim과 heartbeat가 겹쳐도 한쪽이 끝난 상태를 보고 판정한다.
+   */
+  async extendLease<R>(
+    jobKey: string,
+    decide: (job: LockedJob | null) => LockedDecision<LeaseExtension, R>,
+  ): Promise<{ extended: LeaseExtension } | { reject: R }> {
+    return dbWrite(getTableName(jobs), 'heartbeat', () =>
+      this.#db.transaction(async (tx) => {
+        const [job] = await tx
+          .select(lockedJobColumns)
+          .from(jobs)
+          .where(eq(jobs.jobKey, jobKey))
+          .for('update')
+        const decision = decide(job ?? null)
+        if ('reject' in decision) return { reject: decision.reject }
+        await tx
+          .update(jobs)
+          .set({ leaseExpiresAt: decision.write.leaseExpiresAt, updatedAt: decision.write.at })
+          .where(eq(jobs.jobKey, jobKey))
+        return { extended: decision.write }
+      }),
+    )
+  }
+
+  /** 토큰 해시가 일치하고 폐기되지 않은(enabled) 워커의 ID. 없으면 null */
+  async findEnabledWorkerId(tokenHash: string): Promise<string | null> {
+    const [worker] = await dbWrite(getTableName(workers), '인증 조회', () =>
+      this.#db
+        .select({ workerId: workers.workerId })
+        .from(workers)
+        .where(and(eq(workers.tokenHash, tokenHash), eq(workers.enabled, true)))
+        .limit(1),
+    )
+    return worker?.workerId ?? null
+  }
+
+  /** 워커를 등록한다(토큰 해시만 저장). 같은 ID가 이미 있으면(폐기 포함) false */
+  async insertWorker(workerId: string, tokenHash: string): Promise<boolean> {
+    const inserted = await dbWrite(getTableName(workers), '등록', () =>
+      this.#db
+        .insert(workers)
+        .values({ workerId, tokenHash })
+        .onConflictDoNothing({ target: workers.workerId })
+        .returning({ workerId: workers.workerId }),
+    )
+    return inserted.length === 1
+  }
+
+  /** 활성 워커를 폐기한다(행은 남긴다). 없거나 이미 폐기됐으면 false */
+  async revokeWorker(workerId: string, at: Date): Promise<boolean> {
+    const revoked = await dbWrite(getTableName(workers), '폐기', () =>
+      this.#db
+        .update(workers)
+        .set({ enabled: false, revokedAt: at })
+        .where(and(eq(workers.workerId, workerId), eq(workers.enabled, true)))
+        .returning({ workerId: workers.workerId }),
+    )
+    return revoked.length === 1
   }
 
   /**

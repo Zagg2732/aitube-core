@@ -1,4 +1,4 @@
-// 격리 Compose 검증 공용 실행기(verify-db.mjs·verify-queue.mjs). 개발 스택(aitube)과 분리된, 실행마다 고유한 Compose 프로젝트로
+// 격리 Compose 검증 공용 실행기(verify-db.mjs·verify-queue.mjs·verify-lease.mjs). 개발 스택(aitube)과 분리된, 실행마다 고유한 Compose 프로젝트로
 // 필요한 서비스만 띄우고 단계를 순서대로 실행한 뒤 정리한다.
 // 정리(down -v)는 성공·실패·중단 신호(SIGINT·SIGTERM)와 무관하게 실행하고, 정리 실패나 잔여 리소스(컨테이너·볼륨·네트워크)는 exit 1로 반영한다.
 // 신호를 받으면 진행 중인 자식(compose up 등 execFile, 단계가 띄운 spawn 프로세스 모두)에 신호를 전달해 종료를 기다린 뒤에 정리한다.
@@ -96,7 +96,9 @@ export async function runIsolatedVerify({ kind, env: overrides, steps: buildStep
   const docker = (...args) => exec('docker', args)
   const compose = (...args) => docker('compose', '-f', composeFile, '-p', projectName, ...args)
   const npm = (...args) => exec('npm', ['run', '--silent', ...args])
-  const migrate = () => exec(process.execPath, ['apps/api/dist/cli.js', 'db:migrate'])
+  /** 빌드된 api CLI(dist/cli.js)를 이 실행 전용 환경으로 실행한다(.env.local 미사용). 실패(exit ≠ 0)면 throw */
+  const cli = (...args) => exec(process.execPath, ['apps/api/dist/cli.js', ...args])
+  const migrate = () => cli('db:migrate')
   const psql = (sql) =>
     compose('exec', '-T', 'postgres', 'psql', '-U', 'aitube', '-d', 'aitube', '-tAc', sql)
   const appliedCount = async () =>
@@ -176,6 +178,7 @@ export async function runIsolatedVerify({ kind, env: overrides, steps: buildStep
     compose,
     npm,
     migrate,
+    cli,
     appliedCount,
     psql,
     spawnTracked,

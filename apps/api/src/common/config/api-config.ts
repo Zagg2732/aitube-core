@@ -54,6 +54,18 @@ export const DEFAULT_RELAY_BATCH_SIZE = 50
 const RELAY_INTERVAL_RANGE = [100, 60_000] as const
 const RELAY_BATCH_SIZE_RANGE = [1, 1000] as const
 
+export interface LeaseConfig {
+  /** lease 수명(ms). claim·heartbeat가 now + ttlMs(절대 기한 이내)로 정한다 */
+  readonly ttlMs: number
+  /** 잡 종류별 절대 기한(ms). claim 때 now + 값으로 정하고 연장하지 않는다 */
+  readonly deadlineMs: Readonly<{ transcribe: number; summarize: number }>
+}
+
+export const DEFAULT_LEASE_TTL_MS = 60_000
+export const DEFAULT_JOB_DEADLINE_MS = 30 * 60_000
+const LEASE_TTL_RANGE = [10_000, 10 * 60_000] as const
+const JOB_DEADLINE_RANGE = [60_000, 24 * 60 * 60_000] as const
+
 export interface MongoConfig {
   /** 드라이버(mongodb)에 그대로 넘기는 URI */
   readonly uri: string
@@ -162,6 +174,26 @@ export function readRelayConfig(env: Env = process.env): RelayConfig {
       DEFAULT_RELAY_BATCH_SIZE,
       RELAY_BATCH_SIZE_RANGE,
     ),
+  }
+}
+
+/**
+ * LEASE_TTL_MS·JOB_DEADLINE_TRANSCRIBE_MS·JOB_DEADLINE_SUMMARIZE_MS(워커 claim·heartbeat, ROLE=api).
+ * 절대 기한은 lease 수명보다 길어야 한다(아니면 claim 직후 연장할 수 없는 lease가 된다).
+ */
+export function readLeaseConfig(env: Env = process.env): LeaseConfig {
+  const ttlMs = readIntInRange(env, 'LEASE_TTL_MS', DEFAULT_LEASE_TTL_MS, LEASE_TTL_RANGE)
+  const deadline = (name: string) => {
+    const value = readIntInRange(env, name, DEFAULT_JOB_DEADLINE_MS, JOB_DEADLINE_RANGE)
+    if (value <= ttlMs) throw new ApiConfigError(`${name}는 LEASE_TTL_MS보다 커야 합니다.`)
+    return value
+  }
+  return {
+    ttlMs,
+    deadlineMs: {
+      transcribe: deadline('JOB_DEADLINE_TRANSCRIBE_MS'),
+      summarize: deadline('JOB_DEADLINE_SUMMARIZE_MS'),
+    },
   }
 }
 

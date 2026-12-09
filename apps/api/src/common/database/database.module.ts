@@ -12,7 +12,7 @@ const POOL = Symbol('PG_POOL')
 
 /**
  * 앱 전체가 공유하는 pg.Pool 1개와 Drizzle 인스턴스.
- * Pool은 첫 쿼리 때 연결함
+ * Pool은 첫 쿼리 때 연결함. 최대 연결 수는 역할(ROLE)별 설정을 따른다
  */
 @Global()
 @Module({
@@ -21,7 +21,8 @@ const POOL = Symbol('PG_POOL')
     {
       provide: POOL,
       inject: [DATABASE_CONFIG],
-      useFactory: (config: DatabaseConfig) => new pg.Pool({ connectionString: config.url }),
+      useFactory: (config: DatabaseConfig) =>
+        new pg.Pool({ connectionString: config.url, max: config.poolMax }),
     },
     { provide: DB, inject: [POOL], useFactory: (pool: pg.Pool): Database => drizzle(pool) },
   ],

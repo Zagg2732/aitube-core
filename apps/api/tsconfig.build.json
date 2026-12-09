@@ -9,6 +9,7 @@
     "dist",
     "vitest.config.ts",
     "vitest.db.config.ts",
+    "vitest.queue.config.ts",
     "drizzle.config.ts",
     "drizzle",
     "**/*spec.ts"

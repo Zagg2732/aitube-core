@@ -4,10 +4,14 @@ import {
   type DatabaseConfig,
   type HttpConfig,
   type MongoConfig,
+  type RedisConfig,
+  type RelayConfig,
   readAdminAuthConfig,
   readDatabaseConfig,
   readHttpConfig,
   readMongoConfig,
+  readRedisConfig,
+  readRelayConfig,
   readYouTubeConfig,
   type YouTubeConfig,
 } from './api-config.js'
@@ -18,6 +22,8 @@ export const DATABASE_CONFIG = Symbol('DATABASE_CONFIG')
 export const MONGO_CONFIG = Symbol('MONGO_CONFIG')
 export const YOUTUBE_CONFIG = Symbol('YOUTUBE_CONFIG')
 export const ADMIN_AUTH_CONFIG = Symbol('ADMIN_AUTH_CONFIG')
+export const REDIS_CONFIG = Symbol('REDIS_CONFIG')
+export const RELAY_CONFIG = Symbol('RELAY_CONFIG')
 
 const PROVIDERS = {
   http: { provide: HTTP_CONFIG, useFactory: (): HttpConfig => readHttpConfig() },
@@ -28,6 +34,8 @@ const PROVIDERS = {
     provide: ADMIN_AUTH_CONFIG,
     useFactory: (): AdminAuthConfig => readAdminAuthConfig(),
   },
+  redis: { provide: REDIS_CONFIG, useFactory: (): RedisConfig => readRedisConfig() },
+  relay: { provide: RELAY_CONFIG, useFactory: (): RelayConfig => readRelayConfig() },
 } satisfies Record<string, FactoryProvider>
 
 export type ApiConfigFeature = keyof typeof PROVIDERS

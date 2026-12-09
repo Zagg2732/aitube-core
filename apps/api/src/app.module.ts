@@ -7,10 +7,10 @@ import { MongoModule } from './common/mongo/mongo.module.js'
 import { AdminAuthModule } from './modules/admin-auth/admin-auth.module.js'
 import { DiscoveryModule } from './modules/discovery/discovery.module.js'
 import { HealthModule } from './modules/health/health.module.js'
-import { PipelineModule } from './modules/pipeline/pipeline.module.js'
+import { PipelineModule, PipelineRelayModule } from './modules/pipeline/pipeline.module.js'
 import { StatusModule } from './modules/status/status.module.js'
 
-/** HTTP 앱 조립: 인프라·기능 모듈과 전역 provider만 등록한다(라우트·업무 로직 없음). */
+/** ROLE=api(기본) HTTP 앱 조립: 인프라·기능 모듈과 전역 provider만 등록한다(라우트·업무 로직 없음). */
 @Module({
   imports: [
     // HTTP 설정(HOST·PORT)은 main.ts가 app.get(HTTP_CONFIG)로 읽는다
@@ -36,3 +36,12 @@ import { StatusModule } from './modules/status/status.module.js'
   ],
 })
 export class AppModule {}
+
+/**
+ * ROLE=jobs 조립: HTTP 없이 애플리케이션 컨텍스트로 띄워 outbox relay만 실행한다.
+ * HTTP·Mongo·YouTube·관리자 설정을 만들지 않고, DB 풀은 jobs 크기(DATABASE_POOL_MAX_JOBS)를 쓴다.
+ */
+@Module({
+  imports: [DatabaseModule, PipelineRelayModule],
+})
+export class JobsAppModule {}

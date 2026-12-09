@@ -20,7 +20,39 @@ export interface HttpConfig {
 export interface DatabaseConfig {
   /** 드라이버(pg)에 그대로 넘기는 연결 문자열 */
   readonly url: string
+  /** pg.Pool 최대 연결 수(역할별: DATABASE_POOL_MAX_API·DATABASE_POOL_MAX_JOBS) */
+  readonly poolMax: number
 }
+
+/** 프로세스 역할: api(HTTP 서버, relay 없음) · jobs(HTTP 없음, outbox relay 실행) */
+export const ROLES = ['api', 'jobs'] as const
+export type Role = (typeof ROLES)[number]
+
+/** 역할별 DB 풀 기본 크기. jobs는 relay 한 배치가 연결 1개를 쓴다 */
+export const DEFAULT_DATABASE_POOL_MAX: Readonly<Record<Role, number>> = { api: 10, jobs: 2 }
+const DATABASE_POOL_MAX_RANGE = [1, 100] as const
+
+export interface RedisConfig {
+  /** ioredis에 넘기는 redis:// 또는 rediss:// URL(비밀번호 포함 가능: 로그·오류에 싣지 않는다) */
+  readonly url: string
+  /** 명령 응답·발행 대기 상한(ms). 넘기면 발행 실패로 보고 배치를 롤백한다 */
+  readonly commandTimeoutMs: number
+}
+
+export const DEFAULT_REDIS_COMMAND_TIMEOUT_MS = 5000
+const REDIS_COMMAND_TIMEOUT_RANGE = [100, 60_000] as const
+
+export interface RelayConfig {
+  /** outbox 폴링 주기(ms) */
+  readonly intervalMs: number
+  /** 한 트랜잭션에서 잠그고 발행하는 최대 행 수 */
+  readonly batchSize: number
+}
+
+export const DEFAULT_RELAY_INTERVAL_MS = 1000
+export const DEFAULT_RELAY_BATCH_SIZE = 50
+const RELAY_INTERVAL_RANGE = [100, 60_000] as const
+const RELAY_BATCH_SIZE_RANGE = [1, 1000] as const
 
 export interface MongoConfig {
   /** 드라이버(mongodb)에 그대로 넘기는 URI */
@@ -60,9 +92,77 @@ export function readHttpConfig(env: Env = process.env): HttpConfig {
   return { host: env.HOST || DEFAULT_HOST, port }
 }
 
-/** DATABASE_URL. 형식은 드라이버가 판단한다 */
+/** 비면 기본값, 아니면 범위 안 정수만 받는다. 오류 메시지에 값을 싣지 않는다 */
+function readIntInRange(
+  env: Env,
+  name: string,
+  fallback: number,
+  [min, max]: readonly [number, number],
+): number {
+  const raw = env[name] || String(fallback)
+  const value = /^\d+$/.test(raw) ? Number(raw) : Number.NaN
+  if (!Number.isInteger(value) || value < min || value > max) {
+    throw new ApiConfigError(`${name}는 ${min}~${max} 사이의 정수여야 합니다.`)
+  }
+  return value
+}
+
+/** ROLE. 비면 api, api·jobs 외의 값은 기동 실패(값은 메시지에 싣지 않는다) */
+export function readRole(env: Env = process.env): Role {
+  const raw = env.ROLE || 'api'
+  if (!(ROLES as readonly string[]).includes(raw)) {
+    throw new ApiConfigError(`ROLE은 ${ROLES.join('·')} 중 하나여야 합니다.`)
+  }
+  return raw as Role
+}
+
+/** DATABASE_URL(형식은 드라이버가 판단)과 현재 역할(ROLE)의 풀 크기 */
 export function readDatabaseConfig(env: Env = process.env): DatabaseConfig {
-  return { url: env.DATABASE_URL || DEFAULT_DATABASE_URL }
+  const role = readRole(env)
+  const poolMax = readIntInRange(
+    env,
+    role === 'jobs' ? 'DATABASE_POOL_MAX_JOBS' : 'DATABASE_POOL_MAX_API',
+    DEFAULT_DATABASE_POOL_MAX[role],
+    DATABASE_POOL_MAX_RANGE,
+  )
+  return { url: env.DATABASE_URL || DEFAULT_DATABASE_URL, poolMax }
+}
+
+/**
+ * REDIS_URL(필수, fail-closed: 로컬 기본값으로 붙지 않는다)과 REDIS_COMMAND_TIMEOUT_MS.
+ * jobs 역할(relay)만 읽는다. 오류 메시지에 URL·비밀번호를 싣지 않는다.
+ */
+export function readRedisConfig(env: Env = process.env): RedisConfig {
+  const url = env.REDIS_URL?.trim()
+  if (!url) throw new ApiConfigError('REDIS_URL이 없습니다(jobs 역할은 Redis 설정이 필수).')
+  if (!/^rediss?:\/\/\S+$/.test(url)) {
+    throw new ApiConfigError('REDIS_URL은 redis:// 또는 rediss:// URL이어야 합니다.')
+  }
+  const commandTimeoutMs = readIntInRange(
+    env,
+    'REDIS_COMMAND_TIMEOUT_MS',
+    DEFAULT_REDIS_COMMAND_TIMEOUT_MS,
+    REDIS_COMMAND_TIMEOUT_RANGE,
+  )
+  return { url, commandTimeoutMs }
+}
+
+/** RELAY_INTERVAL_MS·RELAY_BATCH_SIZE */
+export function readRelayConfig(env: Env = process.env): RelayConfig {
+  return {
+    intervalMs: readIntInRange(
+      env,
+      'RELAY_INTERVAL_MS',
+      DEFAULT_RELAY_INTERVAL_MS,
+      RELAY_INTERVAL_RANGE,
+    ),
+    batchSize: readIntInRange(
+      env,
+      'RELAY_BATCH_SIZE',
+      DEFAULT_RELAY_BATCH_SIZE,
+      RELAY_BATCH_SIZE_RANGE,
+    ),
+  }
 }
 
 /** MONGODB_URI. 형식은 드라이버가 판단한다 */

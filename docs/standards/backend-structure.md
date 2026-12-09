@@ -24,9 +24,9 @@
 ```text
 apps/api/
 ├── src/
-│   ├── main.ts                 # HTTP 부트스트랩: AppModule 생성, HTTP 설정(DI)으로 listen
+│   ├── main.ts                 # 서버 진입점(ROLE 분기): ROLE=api(기본) → AppModule HTTP 앱 listen, ROLE=jobs → JobsAppModule 앱 컨텍스트(HTTP 없음, outbox relay)
 │   ├── cli.ts                  # 운영 명령(db:migrate·discovery:*): 명령별 최소 모듈로 애플리케이션 컨텍스트
-│   ├── app.module.ts           # 모듈·전역 provider(APP_PIPE 등) 조립만
+│   ├── app.module.ts           # 조립만: AppModule(ROLE=api, 모듈·전역 provider APP_PIPE 등)과 JobsAppModule(ROLE=jobs, DatabaseModule + 기능의 relay 모듈)
 │   ├── common/                 # 횡단 인프라(도메인 지식 없음)
 │   │   ├── config/             # 환경 설정: process.env를 읽는 유일한 위치, 타입 지정 설정 provider
 │   │   ├── database/           # Postgres Pool·Drizzle 토큰, 마이그레이션 실행, DB 쓰기 오류
@@ -50,6 +50,7 @@ apps/api/
 ```
 
 - `src` 루트에는 `main.ts`, `cli.ts`, `app.module.ts`만 둔다. 루트 폴더는 `common/`과 `modules/`뿐이다.
+- **역할(ROLE)**: 같은 빌드를 `ROLE=api`(기본, HTTP 서버, relay 없음)와 `ROLE=jobs`(HTTP 없이 애플리케이션 컨텍스트, outbox relay 실행)로 띄운다. 역할별 루트 모듈은 새 루트 파일 없이 `app.module.ts`에 두고(`AppModule`·`JobsAppModule`), 기능은 역할별 모듈을 `<기능>.module.ts` 안에 나눠 export한다(예: `PipelineModule`(api)·`PipelineRelayModule`(jobs)). 알 수 없는 ROLE은 모듈을 만들기 전에 기동 실패한다.
 - 전역 기술 계층 폴더(`controllers/`, `services/`, `repositories/`, `entities/`, `utils/`, `helpers/`, `shared/` 등)는 만들지 않는다.
 - 기능 폴더 하위에는 `dto/`·`domain/`·`repository/`·`schema/`·`client/`·`guard/`·`pipe/`만 쓴다(모두 단수형). 필요할 때만 만들고 한 단계까지만 둔다(`modules/<기능>/<역할>/x.ts`). 빈 폴더는 두지 않는다.
 - 기능 루트에는 `<기능>.{module,controller,service}.ts`만 둔다. 모듈 파일은 필수이고 Controller·Service는 필요할 때만 둔다. 수집처럼 큰 흐름도 별도 루트 서비스 파일이 아니라 `<기능>.service.ts` 안에 둔다.
@@ -94,31 +95,39 @@ apps/api/
 ## 5. 설정 (`src/common/config/`)
 
 - `api-config.ts`: 환경 읽기 함수와 설정 타입을 둔다. 함수는 `env` 인자(기본 `process.env`)로 순수 테스트가 가능하다.
-- `api-config.module.ts`: `ApiConfigModule.forFeature('http' | 'database' | 'mongo' | 'youtube' | 'adminAuth')`로 **필요한 설정 provider만** 등록한다. 토큰은 `HTTP_CONFIG`·`DATABASE_CONFIG`·`MONGO_CONFIG`·`YOUTUBE_CONFIG`·`ADMIN_AUTH_CONFIG`이다.
-- 소비 위치: `DatabaseModule`(database), `MongoModule`(mongo), `DiscoveryModule`(youtube), `AdminAuthModule`(adminAuth), `AppModule`(http, `main.ts`가 `app.get(HTTP_CONFIG)`로 읽음).
-- 환경 전체를 한 번에 검증하지 않는다. 각 설정은 그 설정을 쓰는 컨텍스트에서만 읽는다. `db:migrate` 컨텍스트는 HTTP·Mongo·YouTube 설정을 만들지 않고, HTTP 서버·재평가는 YouTube 키를 요구하지 않는다.
+- `api-config.module.ts`: `ApiConfigModule.forFeature('http' | 'database' | 'mongo' | 'youtube' | 'adminAuth' | 'redis' | 'relay')`로 **필요한 설정 provider만** 등록한다. 토큰은 `HTTP_CONFIG`·`DATABASE_CONFIG`·`MONGO_CONFIG`·`YOUTUBE_CONFIG`·`ADMIN_AUTH_CONFIG`·`REDIS_CONFIG`·`RELAY_CONFIG`이다.
+- 소비 위치: `DatabaseModule`(database), `MongoModule`(mongo), `DiscoveryModule`(youtube), `AdminAuthModule`(adminAuth), `PipelineRelayModule`(redis·relay, ROLE=jobs만), `AppModule`(http, `main.ts`가 `app.get(HTTP_CONFIG)`로 읽음). `main.ts`는 `readRole()`로 ROLE을 읽는다.
+- 환경 전체를 한 번에 검증하지 않는다. 각 설정은 그 설정을 쓰는 컨텍스트에서만 읽는다. `db:migrate` 컨텍스트는 HTTP·Mongo·YouTube·Redis 설정을 만들지 않고, HTTP 서버(ROLE=api)·재평가는 YouTube 키·Redis 설정을 요구하지 않는다.
 - 값 규칙:
 
-| 설정              | 기본값·규칙                                                                           |
-| ----------------- | ------------------------------------------------------------------------------------- |
-| `HOST`            | 비면 `127.0.0.1`                                                                      |
-| `PORT`            | 비면 `3001`. 0~65535 정수만(0은 임의 포트), 그 밖은 부팅 실패                         |
-| `DATABASE_URL`    | 비면 로컬 Compose 값. 드라이버가 받는 형식을 그대로 넘긴다(새 파서로 제한하지 않음)   |
-| `MONGODB_URI`     | 비면 로컬 Compose 값. 드라이버에 그대로 넘긴다                                        |
-| `YOUTUBE_API_KEY` | 앞뒤 공백 제거, 비면 `null`. 수집 명령만 실행 시점에 요구하고 없으면 기존 안내로 실패 |
+| 설정                       | 기본값·규칙                                                                           |
+| -------------------------- | ------------------------------------------------------------------------------------- |
+| `HOST`                     | 비면 `127.0.0.1`                                                                      |
+| `PORT`                     | 비면 `3001`. 0~65535 정수만(0은 임의 포트), 그 밖은 부팅 실패                         |
+| `DATABASE_URL`             | 비면 로컬 Compose 값. 드라이버가 받는 형식을 그대로 넘긴다(새 파서로 제한하지 않음)   |
+| `MONGODB_URI`              | 비면 로컬 Compose 값. 드라이버에 그대로 넘긴다                                        |
+| `YOUTUBE_API_KEY`          | 앞뒤 공백 제거, 비면 `null`. 수집 명령만 실행 시점에 요구하고 없으면 기존 안내로 실패 |
+| `ROLE`                     | 비면 `api`. `api`·`jobs` 외의 값은 기동 실패                                          |
+| `DATABASE_POOL_MAX_API`    | ROLE=api(와 ROLE 없는 CLI)의 pg 풀 최대 연결 수. 비면 10, 1~100 정수                  |
+| `DATABASE_POOL_MAX_JOBS`   | ROLE=jobs의 pg 풀 최대 연결 수. 비면 2, 1~100 정수                                    |
+| `REDIS_URL`                | ROLE=jobs 필수(기본값 없음, 없으면 기동 실패: fail-closed). `redis://`·`rediss://`만  |
+| `REDIS_COMMAND_TIMEOUT_MS` | Redis 명령·큐 발행 대기 상한. 비면 5000, 100~60000 정수                               |
+| `RELAY_INTERVAL_MS`        | outbox relay 폴링 주기. 비면 1000, 100~60000 정수                                     |
+| `RELAY_BATCH_SIZE`         | relay 한 트랜잭션의 최대 행 수. 비면 50, 1~1000 정수                                  |
 
 - 설정 오류 메시지에 비밀 원문(URI·비밀번호·키)을 싣지 않는다.
 
 ## 6. 인프라 라이프사이클
 
-- Postgres Pool·MongoClient는 부팅 때 연결하지 않는다. 각 쓰는 쪽이 첫 사용 때 연결하고, 모듈의 `onApplicationShutdown`이 닫는다.
+- Postgres Pool·MongoClient·Redis(BullMQ 큐)는 부팅 때 연결하지 않는다. 각 쓰는 쪽이 첫 사용 때 연결하고(Redis는 첫 발행 때), 모듈·provider의 `onApplicationShutdown`이 닫는다. relay 루프는 `beforeApplicationShutdown`에서 먼저 멈춰 진행 중 배치를 끝낸 뒤 큐 연결이 닫힌다.
 - 수집 순서는 키 확인 → Postgres 사전 점검 → Mongo 연결·인덱스 확인 → 외부 API이다. 원본 저장에 실패하면 가공 데이터를 쓰지 않는다(fail-closed).
 - Mongo·DB 오류는 `common/`의 정제 함수(`common/mongo/mongo-error.ts` 등)로 자격 증명을 지운 메시지만 내보내고, 원본 예외를 `cause`로 붙이지 않는다.
 - CLI 명령은 그 명령에 필요한 모듈만 import한 애플리케이션 컨텍스트로 실행한다.
 
 ## 7. 큐·Outbox (ADR 0004)
 
-- 작업 상태의 원천은 Postgres다. 큐 투입은 트랜잭션 안에서 직접 하지 않는다. 같은 트랜잭션에 Outbox 행을 쓰고, 커밋 뒤 디스패처가 넣는다.
+- 작업 상태의 원천은 Postgres다. **업무 트랜잭션**(잡 생성·상태 변경)은 큐에 직접 넣지 않고 같은 트랜잭션에 Outbox 행만 쓴다(이중 쓰기 금지).
+- 큐 발행은 이미 커밋된 Outbox 행을 처리하는 **relay(디스패처)의 잠금 트랜잭션** 안에서만 허용한다: `SELECT … WHERE relayed_at IS NULL ORDER BY id LIMIT n FOR UPDATE SKIP LOCKED` → 행마다 발행 → 발행이 성공한 행만 `relayed_at = NOW()` → 커밋. 실패하면 배치를 롤백하고 다음 주기에 같은 jobId(`<job_key>-g<generation>`)로 다시 발행해 큐가 중복을 흡수한다(at-least-once). relay는 ROLE=jobs에서만 돈다(`modules/pipeline`의 `PipelineRelayService`·`client/job-queue.client.ts`).
 - 작업 payload에는 식별자와 최소 파라미터만 넣는다. 엔티티 전체 객체, 비밀 값, 개인정보를 넣지 않는다.
 
 ## 8. 명명
@@ -129,7 +138,7 @@ apps/api/
   - 예외(허용 목록 `SQL_KEYWORD_CASE_EXCEPTIONS`): `modules/discovery/schema/discovery.schema.ts`의 기존 CHECK 식. CHECK 식 문자열은 drizzle-kit 스냅샷과 같아야 해서 대문자로 바꾸면 마이그레이션이 생긴다. **다음 스키마 변경 때 함께 대문자화**하고 허용 목록에서 뺀다. 새 sql 조각은 스키마 파일에서도 대문자로 쓴다.
 - **`sql.raw`**: `modules/<기능>/schema/*.schema.ts`에서 **코드 상수로만** 쓴다(요청·DB·외부 값 금지, 인젝션 방지). 그 밖의 동적 값은 `` sql`…${값}…` `` 바인딩 파라미터로 넘긴다.
 - ESM 상대 import에는 `.js` 확장자를 붙인다.
-- **DI 생성자 주입**: 클래스 provider(Service·Repository 등)는 `@Inject` 없이 매개변수 타입으로만 받는다(`constructor(private readonly repository: PipelineRepository)`). Nest는 `emitDecoratorMetadata`가 내보낸 `design:paramtypes`로 클래스를 찾으며, Nest CLI 빌드(tsc)와 Vitest 기본 변환기(Oxc)가 모두 이 메타데이터를 낸다. `@Inject(토큰)`은 클래스가 아닌 토큰(symbol·string·설정 토큰: `DB`·`POOL`·`MONGO_CLIENT`·`MONGO_URI`·`*_CONFIG`·`YOUTUBE_CLIENT_FACTORY`·`ADMIN_SESSION_VERIFIER`)에만 쓴다. 주입 클래스는 값 import로 가져오고 `import type`·`type` 지정자로 가져오지 않는다(메타데이터가 `Object`가 되어 주입이 깨진다). 아키텍처 테스트(클래스 `@Inject`·주입 클래스 `import type` 금지)와 `test/unit/dependency-injection.test.ts`(실제 모듈 주입)가 강제한다.
+- **DI 생성자 주입**: 클래스 provider(Service·Repository 등)는 `@Inject` 없이 매개변수 타입으로만 받는다(`constructor(private readonly repository: PipelineRepository)`). Nest는 `emitDecoratorMetadata`가 내보낸 `design:paramtypes`로 클래스를 찾으며, Nest CLI 빌드(tsc)와 Vitest 기본 변환기(Oxc)가 모두 이 메타데이터를 낸다. `@Inject(토큰)`은 클래스가 아닌 토큰(symbol·string·설정 토큰: `DB`·`POOL`·`MONGO_CLIENT`·`MONGO_URI`·`*_CONFIG`·`YOUTUBE_CLIENT_FACTORY`·`ADMIN_SESSION_VERIFIER`·`JOB_QUEUE`)에만 쓴다. 주입 클래스는 값 import로 가져오고 `import type`·`type` 지정자로 가져오지 않는다(메타데이터가 `Object`가 되어 주입이 깨진다). 아키텍처 테스트(클래스 `@Inject`·주입 클래스 `import type` 금지)와 `test/unit/dependency-injection.test.ts`(실제 모듈 주입)가 강제한다.
   - 배경: 07d에서 "Vitest(esbuild)가 데코레이터 메타데이터를 내지 않는다"고 보고 클래스에도 `@Inject`를 강제했다. 07s에서 Vitest 기본 변환기가 Oxc이고 메타데이터를 낸다는 것을 확인해(class-validator 동작이 증거) 이 규칙으로 정정했다.
 
 ## 9. 테스트

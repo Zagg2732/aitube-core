@@ -3,8 +3,8 @@
 // 실제 AppModule을 그대로 조립한다(DB·Mongo는 부팅 때 연결하지 않으므로 접속 없음).
 import 'reflect-metadata'
 import { Test, type TestingModule } from '@nestjs/testing'
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { AppModule } from '../../src/app.module.js'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
+import { AppModule, JobsAppModule } from '../../src/app.module.js'
 import { AdminAuthController } from '../../src/modules/admin-auth/admin-auth.controller.js'
 import { AdminAuthService } from '../../src/modules/admin-auth/admin-auth.service.js'
 import { DiscoveryController } from '../../src/modules/discovery/discovery.controller.js'
@@ -14,7 +14,10 @@ import { YouTubeRawLogRepository } from '../../src/modules/discovery/repository/
 import { HealthController } from '../../src/modules/health/health.controller.js'
 import { HealthService } from '../../src/modules/health/health.service.js'
 import { PipelineController } from '../../src/modules/pipeline/pipeline.controller.js'
-import { PipelineService } from '../../src/modules/pipeline/pipeline.service.js'
+import {
+  PipelineRelayService,
+  PipelineService,
+} from '../../src/modules/pipeline/pipeline.service.js'
 import { PipelineRepository } from '../../src/modules/pipeline/repository/pipeline.repository.js'
 import { StatusController } from '../../src/modules/status/status.controller.js'
 import { StatusService } from '../../src/modules/status/status.service.js'
@@ -33,11 +36,18 @@ const CLASS_INJECTIONS: ReadonlyArray<readonly [Class, number, Class]> = [
   [DiscoveryService, 1, YouTubeRawLogRepository],
 ]
 
+/** ROLE=jobs(JobsAppModule)에서만 등록되는 클래스 주입 */
+const JOBS_CLASS_INJECTIONS: ReadonlyArray<readonly [Class, number, Class]> = [
+  [PipelineRelayService, 0, PipelineRepository],
+]
+
 const label = ([consumer, index, dependency]: readonly [Class, number, Class]) =>
   `${consumer.name}[${index}] ← ${dependency.name}`
 
 describe('생성자 타입 메타데이터(design:paramtypes)', () => {
-  it.each(CLASS_INJECTIONS.map((entry) => [label(entry), entry] as const))(
+  it.each(
+    [...CLASS_INJECTIONS, ...JOBS_CLASS_INJECTIONS].map((entry) => [label(entry), entry] as const),
+  )(
     '변환기가 생성자 타입 메타데이터를 실제 클래스로 남긴다: %s',
     (_name, [consumer, index, dependency]) => {
       const paramTypes: unknown[] = Reflect.getMetadata('design:paramtypes', consumer) ?? []
@@ -59,6 +69,31 @@ describe('실제 AppModule 클래스 주입(@Inject 없음)', () => {
 
   it.each(CLASS_INJECTIONS.map((entry) => [label(entry), entry] as const))(
     '실제 AppModule에서 같은 provider 인스턴스가 주입된다: %s',
+    (_name, [consumer, , dependency]) => {
+      const instance = moduleRef.get(consumer, { strict: false })
+      expect(Object.values(instance as object)).toContain(
+        moduleRef.get(dependency, { strict: false }),
+      )
+    },
+  )
+})
+
+describe('실제 JobsAppModule 클래스 주입(@Inject 없음)', () => {
+  let moduleRef: TestingModule
+
+  beforeAll(async () => {
+    // 컴파일만 한다(onApplicationBootstrap 미호출 → relay 미시작, Redis 미연결)
+    vi.stubEnv('REDIS_URL', 'redis://127.0.0.1:1')
+    moduleRef = await Test.createTestingModule({ imports: [JobsAppModule] }).compile()
+  })
+
+  afterAll(async () => {
+    await moduleRef?.close()
+    vi.unstubAllEnvs()
+  })
+
+  it.each(JOBS_CLASS_INJECTIONS.map((entry) => [label(entry), entry] as const))(
+    '실제 JobsAppModule에서 같은 provider 인스턴스가 주입된다: %s',
     (_name, [consumer, , dependency]) => {
       const instance = moduleRef.get(consumer, { strict: false })
       expect(Object.values(instance as object)).toContain(

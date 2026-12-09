@@ -1,7 +1,16 @@
 // Postgres `pipeline` 스키마 테이블 정의(Drizzle). 마이그레이션 SQL은 drizzle-kit generate로 apps/api/drizzle/에 만든다.
 import { JOB_KINDS, type JobKind, type JobParams } from '@aitube/job-contracts'
 import { sql } from 'drizzle-orm'
-import { bigint, check, integer, jsonb, pgSchema, text, timestamp } from 'drizzle-orm/pg-core'
+import {
+  bigint,
+  check,
+  index,
+  integer,
+  jsonb,
+  pgSchema,
+  text,
+  timestamp,
+} from 'drizzle-orm/pg-core'
 
 export const pipelineSchema = pgSchema('pipeline')
 
@@ -11,7 +20,7 @@ const timestamptz = (name: string) => timestamp(name, { withTimezone: true })
 export const JOB_STATES = ['QUEUED'] as const
 export type JobState = (typeof JOB_STATES)[number]
 
-/** 
+/**
  * 배열을 SQL의 IN 리스트로 바꾼다.
  * ex) ['transcribe', 'summarize'] => IN ('transcribe', 'summarize')
  */
@@ -48,13 +57,20 @@ export const jobs = pipelineSchema.table(
 /**
  * 큐 발행 대기열(Outbox). 잡을 새로 만든 트랜잭션에서 함께 1행을 쓰고, 커밋 뒤 relay가 읽어 발행한 다음 relayed_at을 채운다.
  * 행에는 식별자(job_key·generation)만 둔다.
+ * 미발행 행 부분 인덱스: relay 폴링(`WHERE relayed_at IS NULL ORDER BY id`)이 발행된 행이 쌓여도 미발행 행만 읽는다.
  */
-export const dispatchOutbox = pipelineSchema.table('dispatch_outbox', {
-  id: bigint('id', { mode: 'number' }).primaryKey().generatedAlwaysAsIdentity(),
-  jobKey: text('job_key')
-    .notNull()
-    .references(() => jobs.jobKey),
-  generation: integer('generation').notNull(),
-  createdAt: timestamptz('created_at').notNull().defaultNow(),
-  relayedAt: timestamptz('relayed_at'),
-})
+export const dispatchOutbox = pipelineSchema.table(
+  'dispatch_outbox',
+  {
+    id: bigint('id', { mode: 'number' }).primaryKey().generatedAlwaysAsIdentity(),
+    jobKey: text('job_key')
+      .notNull()
+      .references(() => jobs.jobKey),
+    generation: integer('generation').notNull(),
+    createdAt: timestamptz('created_at').notNull().defaultNow(),
+    relayedAt: timestamptz('relayed_at'),
+  },
+  (table) => [
+    index('dispatch_outbox_pending_idx').on(table.id).where(sql`${table.relayedAt} IS NULL`),
+  ],
+)

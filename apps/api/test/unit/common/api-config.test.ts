@@ -9,6 +9,9 @@ import {
   readDatabaseConfig,
   readHttpConfig,
   readMongoConfig,
+  readRedisConfig,
+  readRelayConfig,
+  readRole,
   readYouTubeConfig,
 } from '../../../src/common/config/api-config.js'
 import {
@@ -16,6 +19,8 @@ import {
   DATABASE_CONFIG,
   HTTP_CONFIG,
   MONGO_CONFIG,
+  REDIS_CONFIG,
+  RELAY_CONFIG,
 } from '../../../src/common/config/api-config.module.js'
 
 describe('HTTP 설정(HOST·PORT)', () => {
@@ -44,12 +49,12 @@ describe('HTTP 설정(HOST·PORT)', () => {
 
 describe('DB·Mongo·YouTube 설정', () => {
   it('DB·Mongo URI는 비면 로컬 기본값, 있으면 드라이버가 받는 형식을 바꾸지 않고 그대로 넘긴다', () => {
-    expect(readDatabaseConfig({})).toEqual({ url: DEFAULT_DATABASE_URL })
+    expect(readDatabaseConfig({})).toEqual({ url: DEFAULT_DATABASE_URL, poolMax: 10 })
     expect(readMongoConfig({ MONGODB_URI: '' })).toEqual({ uri: DEFAULT_MONGODB_URI })
     const socketDsn = 'postgresql://synth@/aitube?host=/var/run/postgresql'
     const multiHost =
       'mongodb://synth:p%40ss@h1.invalid:27017,h2.invalid:27018/aitube?replicaSet=rs0'
-    expect(readDatabaseConfig({ DATABASE_URL: socketDsn })).toEqual({ url: socketDsn })
+    expect(readDatabaseConfig({ DATABASE_URL: socketDsn }).url).toBe(socketDsn)
     expect(readMongoConfig({ MONGODB_URI: multiHost })).toEqual({ uri: multiHost })
     expect(readMongoConfig({ MONGODB_URI: 'mongodb+srv://synth@c.invalid/' }).uri).toBe(
       'mongodb+srv://synth@c.invalid/',
@@ -79,6 +84,7 @@ describe('설정 모듈(ApiConfigModule.forFeature)', () => {
     try {
       expect(database.get(DATABASE_CONFIG)).toEqual({
         url: 'postgres://synth:synth@127.0.0.1:1/aitube',
+        poolMax: 10,
       })
       expect(() => database.get(HTTP_CONFIG)).toThrow()
       expect(() => database.get(MONGO_CONFIG)).toThrow()
@@ -145,4 +151,120 @@ describe('관리자 인증 설정(ADMIN_USERNAME·ADMIN_PASSWORD·ADMIN_SESSION_
       expect(() => readAdminAuthConfig(env)).toThrow(new ApiConfigError(message))
     },
   )
+})
+
+describe('역할(ROLE)과 역할별 DB 풀', () => {
+  it('ROLE은 비면 api이고 api·jobs만 받는다', () => {
+    expect(readRole({})).toBe('api')
+    expect(readRole({ ROLE: '' })).toBe('api')
+    expect(readRole({ ROLE: 'api' })).toBe('api')
+    expect(readRole({ ROLE: 'jobs' })).toBe('jobs')
+  })
+
+  it.each(['worker', 'JOBS', ' jobs', 'api,jobs'])(
+    '알 수 없는 ROLE(%j)은 값 없이 설정 오류로 실패한다',
+    (role) => {
+      expect(() => readRole({ ROLE: role })).toThrow(
+        new ApiConfigError('ROLE은 api·jobs 중 하나여야 합니다.'),
+      )
+    },
+  )
+
+  it('DB 풀 크기는 역할별 변수를 따르고 기본값은 api 10·jobs 2다', () => {
+    expect(readDatabaseConfig({}).poolMax).toBe(10)
+    expect(readDatabaseConfig({ ROLE: 'jobs' }).poolMax).toBe(2)
+    const both = { DATABASE_POOL_MAX_API: '20', DATABASE_POOL_MAX_JOBS: '3' }
+    expect(readDatabaseConfig(both).poolMax).toBe(20)
+    expect(readDatabaseConfig({ ...both, ROLE: 'jobs' }).poolMax).toBe(3)
+  })
+
+  it.each([
+    [{ DATABASE_POOL_MAX_API: '0' }, 'DATABASE_POOL_MAX_API는 1~100 사이의 정수여야 합니다.'],
+    [{ DATABASE_POOL_MAX_API: '101' }, 'DATABASE_POOL_MAX_API는 1~100 사이의 정수여야 합니다.'],
+    [
+      { ROLE: 'jobs', DATABASE_POOL_MAX_JOBS: 'x' },
+      'DATABASE_POOL_MAX_JOBS는 1~100 사이의 정수여야 합니다.',
+    ],
+    [{ ROLE: 'nope' }, 'ROLE은 api·jobs 중 하나여야 합니다.'],
+  ] as [Record<string, string>, string][])(
+    '범위 밖 풀 크기·잘못된 ROLE(%j)은 DB 설정 오류다',
+    (env, message) => {
+      expect(() => readDatabaseConfig(env)).toThrow(new ApiConfigError(message))
+    },
+  )
+})
+
+describe('Redis·relay 설정', () => {
+  afterEach(() => {
+    vi.unstubAllEnvs()
+  })
+
+  const secretUrl = 'redis://:synthetic-secret@127.0.0.1:1/0'
+
+  it('REDIS_URL은 그대로 쓰고 명령 시간 제한 기본값은 5000ms다', () => {
+    expect(readRedisConfig({ REDIS_URL: secretUrl })).toEqual({
+      url: secretUrl,
+      commandTimeoutMs: 5000,
+    })
+    expect(
+      readRedisConfig({ REDIS_URL: 'rediss://h.invalid:6380', REDIS_COMMAND_TIMEOUT_MS: '100' }),
+    ).toEqual({ url: 'rediss://h.invalid:6380', commandTimeoutMs: 100 })
+  })
+
+  it.each([
+    [{}, 'REDIS_URL이 없습니다(jobs 역할은 Redis 설정이 필수).'],
+    [{ REDIS_URL: '   ' }, 'REDIS_URL이 없습니다(jobs 역할은 Redis 설정이 필수).'],
+    [
+      { REDIS_URL: 'http://:synthetic-secret@h.invalid' },
+      'REDIS_URL은 redis:// 또는 rediss:// URL이어야 합니다.',
+    ],
+    [
+      { REDIS_URL: secretUrl, REDIS_COMMAND_TIMEOUT_MS: '99' },
+      'REDIS_COMMAND_TIMEOUT_MS는 100~60000 사이의 정수여야 합니다.',
+    ],
+  ] as [Record<string, string>, string][])(
+    'Redis 설정 누락·형식 오류(%j)는 기본값으로 붙지 않고 실패하며 메시지에 비밀번호를 싣지 않는다',
+    (env, message) => {
+      const error = (() => {
+        try {
+          readRedisConfig(env)
+        } catch (caught) {
+          return caught as Error
+        }
+      })()
+      expect(error).toEqual(new ApiConfigError(message))
+      expect(error?.message).not.toContain('synthetic-secret')
+    },
+  )
+
+  it('relay 주기·배치 크기는 기본 1000ms·50건이고 범위 밖은 실패한다', () => {
+    expect(readRelayConfig({})).toEqual({ intervalMs: 1000, batchSize: 50 })
+    expect(readRelayConfig({ RELAY_INTERVAL_MS: '100', RELAY_BATCH_SIZE: '1000' })).toEqual({
+      intervalMs: 100,
+      batchSize: 1000,
+    })
+    expect(() => readRelayConfig({ RELAY_INTERVAL_MS: '99' })).toThrow(
+      new ApiConfigError('RELAY_INTERVAL_MS는 100~60000 사이의 정수여야 합니다.'),
+    )
+    expect(() => readRelayConfig({ RELAY_BATCH_SIZE: '0' })).toThrow(
+      new ApiConfigError('RELAY_BATCH_SIZE는 1~1000 사이의 정수여야 합니다.'),
+    )
+  })
+
+  it('redis·relay 설정은 요청한 컨텍스트에서만 만들고, 누락이면 컨텍스트 생성이 실패한다', async () => {
+    vi.stubEnv('REDIS_URL', '')
+    await expect(
+      Test.createTestingModule({ imports: [ApiConfigModule.forFeature('redis')] }).compile(),
+    ).rejects.toThrow('REDIS_URL이 없습니다')
+
+    const database = await Test.createTestingModule({
+      imports: [ApiConfigModule.forFeature('database')],
+    }).compile()
+    try {
+      expect(() => database.get(REDIS_CONFIG)).toThrow()
+      expect(() => database.get(RELAY_CONFIG)).toThrow()
+    } finally {
+      await database.close()
+    }
+  })
 })

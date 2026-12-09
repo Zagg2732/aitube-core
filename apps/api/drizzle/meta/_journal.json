@@ -29,6 +29,13 @@
       "when": 1796747417071,
       "tag": "0003_flippant_gladiator",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1796789533865,
+      "tag": "0004_chief_starfox",
+      "breakpoints": true
     }
   ]
 }

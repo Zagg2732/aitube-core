@@ -1,0 +1,1 @@
+CREATE INDEX "dispatch_outbox_pending_idx" ON "pipeline"."dispatch_outbox" USING btree ("id") WHERE "pipeline"."dispatch_outbox"."relayed_at" IS NULL;

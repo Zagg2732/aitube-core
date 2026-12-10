@@ -14,6 +14,11 @@ export interface LeaseState {
   deadlineAt: Date | null
 }
 
+/** claim 판정에 필요한 잠긴 잡 행: lease 상태와 지금까지의 claim 횟수 */
+export interface ClaimState extends LeaseState {
+  attempt: number
+}
+
 /** lease 수명과 이 잡 종류의 절대 기한(ms) */
 export interface LeaseDurations {
   ttlMs: number
@@ -25,6 +30,10 @@ export type ClaimDecision =
   | { outcome: 'not-found' }
   | { outcome: 'superseded'; detail: string }
   | { outcome: 'lease-active'; retryAt: Date }
+  /** 이미 FAILED인 잡(쓰기 없음) */
+  | { outcome: 'failed' }
+  /** claim 시도 상한에 닿음: 잡을 FAILED로 바꾸고 failed로 거절한다 */
+  | { outcome: 'exhausted'; attempt: number }
 
 /** heartbeat 요청(토큰은 해시로만 다룬다)과 인증된 워커 */
 export interface HeartbeatClaim {
@@ -45,17 +54,21 @@ export const LEASE_CLOCK = Symbol('LEASE_CLOCK')
 /** api 프로세스의 시스템 시계 */
 export const systemClock: Clock = { now: () => new Date() }
 
+/** 잡당 claim(200) 상한. lease 만료 뒤 재claim도 한 번으로 센다. 이 횟수를 다 쓴 잡의 다음 claim은 잡을 FAILED로 끝낸다 */
+export const MAX_JOB_ATTEMPTS = 3
+
 /** 워커 ID: 소문자·숫자로 시작하고 소문자·숫자·하이픈, 최대 63자(DB CHECK와 같다) */
 export const WORKER_ID_PATTERN = /^[a-z0-9][a-z0-9-]{0,62}$/
 
 /**
  * claim 판정.
- * - 세대가 다르거나 QUEUED·RUNNING이 아닌 잡 → superseded
- * - QUEUED, 또는 RUNNING이지만 lease 만료·절대 기한 경과 → granted(lease 새로 발급)
- * - RUNNING이고 lease가 유효 → lease-active, retryAt = MIN(lease 만료, 절대 기한)
+ * - 세대가 다르면 superseded, 같은 세대의 FAILED는 failed, 그 밖의 종료 상태(COMPLETED)는 superseded
+ * - RUNNING이고 lease가 유효 → lease-active, retryAt = MIN(lease 만료, 절대 기한)(시도를 쓰지 않는다)
+ * - claim을 이미 MAX_JOB_ATTEMPTS번 받은 잡 → exhausted(FAILED로 끝낸다)
+ * - 그 밖(QUEUED, 또는 RUNNING이지만 lease 만료·절대 기한 경과) → granted(lease 새로 발급)
  */
 export function decideClaim(
-  job: LeaseState | null,
+  job: ClaimState | null,
   generation: number,
   now: Date,
   durations: LeaseDurations,
@@ -67,6 +80,7 @@ export function decideClaim(
       detail: `세대 불일치(요청 ${generation}, 현재 ${job.generation})`,
     }
   }
+  if (job.state === 'FAILED') return { outcome: 'failed' }
   if (job.state !== 'QUEUED' && job.state !== 'RUNNING') {
     return { outcome: 'superseded', detail: `종료 상태(${job.state})` }
   }
@@ -76,6 +90,7 @@ export function decideClaim(
       retryAt: pickEarlier(job.leaseExpiresAt as Date, job.deadlineAt as Date),
     }
   }
+  if (job.attempt >= MAX_JOB_ATTEMPTS) return { outcome: 'exhausted', attempt: job.attempt }
   const deadlineAt = new Date(now.getTime() + durations.deadlineMs)
   return {
     outcome: 'granted',

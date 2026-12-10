@@ -1,24 +1,31 @@
-// 워커 내부 API(POST /internal/jobs/:jobKey/claim·heartbeat) HTTP 배선 테스트. 실제 AppModule 배선에서 PipelineRepository와
+// 워커 내부 API(POST /internal/jobs/:jobKey/claim·heartbeat·fail) HTTP 배선 테스트. 실제 AppModule 배선에서 PipelineRepository와
 // 판정 시계(LEASE_CLOCK)만 바꾼다(overrideProvider). 가짜 저장소는 테스트가 정한 잡 행으로 판정 콜백을 부를 뿐 상태를 바꾸지 않는다.
-// 판정 분기는 test/unit/pipeline/lease.test.ts, 행 잠금·동시성·저장은 test/db/pipeline-lease.db.test.ts.
+// 판정 분기는 test/unit/pipeline/lease.test.ts·failure.test.ts, 행 잠금·동시성·저장은 test/db/pipeline-lease.db.test.ts·
+// pipeline-failure.db.test.ts.
 import { createHash } from 'node:crypto'
-import { claimGrantedSchema, heartbeatResponseSchema } from '@aitube/job-contracts'
+import {
+  claimGrantedSchema,
+  failReceiptSchema,
+  heartbeatResponseSchema,
+} from '@aitube/job-contracts'
 import type { INestApplication } from '@nestjs/common'
 import { Test } from '@nestjs/testing'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { AppModule } from '../../src/app.module.js'
 import { LEASE_CLOCK } from '../../src/modules/pipeline/domain/lease.js'
 import type {
+  ClaimDecision,
   ClaimWrite,
+  FailDecision,
+  FailureLockedJob,
+  JobFailureWrite,
   LeaseExtension,
   LockedDecision,
   LockedJob,
 } from '../../src/modules/pipeline/repository/pipeline.repository.js'
 import { PipelineRepository } from '../../src/modules/pipeline/repository/pipeline.repository.js'
 
-type Decider<W> = (
-  job: LockedJob | null,
-) => LockedDecision<W, unknown> | Promise<LockedDecision<W, unknown>>
+type Decider<D> = (job: LockedJob | null) => D | Promise<D>
 
 const tokenA = 'A'.repeat(43)
 const tokenB = 'B'.repeat(43)
@@ -30,14 +37,20 @@ const t0 = Date.parse('2026-12-09T00:00:00.000Z')
 let lockedRow: LockedJob | null
 /** 마지막 claim 승인 때 서비스가 쓰려던 값 */
 let claimWrite: ClaimWrite | undefined
+/** 마지막으로 서비스가 잡을 FAILED로 끝내려던 값(claim 상한·fail) */
+let failureWrite: JobFailureWrite | undefined
 
 const repository = {
   findEnabledWorkerId: vi.fn(async (hash: string) => {
     if (hash === sha256(tokenA)) return 'worker-a'
     return hash === sha256(tokenB) ? 'worker-b' : null
   }),
-  claimJob: vi.fn(async (_key: string, decide: Decider<ClaimWrite>) => {
+  claimJob: vi.fn(async (_key: string, decide: Decider<ClaimDecision<unknown>>) => {
     const decision = await decide(lockedRow)
+    if ('fail' in decision) {
+      failureWrite = decision.fail
+      return { reject: decision.reject }
+    }
     if ('reject' in decision) return decision
     claimWrite = decision.write
     const job = lockedRow as LockedJob
@@ -51,10 +64,35 @@ const repository = {
       },
     }
   }),
-  extendLease: vi.fn(async (_key: string, decide: Decider<LeaseExtension>) => {
-    const decision = await decide(lockedRow)
-    return 'reject' in decision ? decision : { extended: decision.write }
-  }),
+  extendLease: vi.fn(
+    async (_key: string, decide: Decider<LockedDecision<LeaseExtension, unknown>>) => {
+      const decision = await decide(lockedRow)
+      return 'reject' in decision ? decision : { extended: decision.write }
+    },
+  ),
+  failJob: vi.fn(
+    async (_key: string, decide: (job: FailureLockedJob | null) => FailDecision<unknown>) => {
+      const job = lockedRow && {
+        ...lockedRow,
+        failureKind: null,
+        failureStage: null,
+        failedAt: null,
+      }
+      const decision = decide(job)
+      if (!('write' in decision)) return decision
+      failureWrite = decision.write
+      const { write } = decision
+      const failed = {
+        jobKey,
+        generation: 1,
+        leaseEpoch: 1,
+        failureKind: write.failureKind,
+        failureStage: write.failureStage,
+        failedAt: write.at,
+      }
+      return { failed, created: true }
+    },
+  ),
 }
 
 let app: INestApplication
@@ -75,6 +113,7 @@ beforeAll(async () => {
 beforeEach(() => {
   lockedRow = queuedRow()
   claimWrite = undefined
+  failureWrite = undefined
   vi.clearAllMocks()
 })
 
@@ -91,6 +130,7 @@ describe('워커 인증 가드(WorkerAuthGuard)', () => {
     for (const response of [
       await claim({ generation: 1 }, token),
       await heartbeat({ generation: 1, leaseEpoch: 1, leaseToken }, token),
+      await fail(failBody(), token),
     ]) {
       expect(response.status).toBe(401)
       expect(response.headers.get('www-authenticate')).toBe('Bearer')
@@ -98,6 +138,7 @@ describe('워커 인증 가드(WorkerAuthGuard)', () => {
     }
     expect(repository.claimJob).not.toHaveBeenCalled()
     expect(repository.extendLease).not.toHaveBeenCalled()
+    expect(repository.failJob).not.toHaveBeenCalled()
   })
 
   it('Bearer 외 형식(Basic·소문자 bearer·뒤에 덧붙은 값)은 토큰을 조회하지 않고 401', async () => {
@@ -151,6 +192,18 @@ describe('POST /internal/jobs/:jobKey/claim', () => {
     })
   })
 
+  it('claim 시도 상한이면 잡을 FAILED(attempts-exhausted)로 끝내고 410 {reason: failed}만 준다', async () => {
+    lockedRow = { ...runningRow(), attempt: 3, leaseExpiresAt: new Date(t0) }
+    const response = await claim()
+    expect(response.status).toBe(410)
+    expect(await response.json()).toEqual({ reason: 'failed' })
+    expect(failureWrite).toEqual({
+      failureKind: 'attempts-exhausted',
+      failureStage: null,
+      at: new Date(t0),
+    })
+  })
+
   it.each([
     [{ generation: 0 }],
     [{ generation: 2_147_483_648 }],
@@ -186,6 +239,45 @@ describe('POST /internal/jobs/:jobKey/heartbeat', () => {
   })
 })
 
+describe('POST /internal/jobs/:jobKey/fail', () => {
+  it('lease 보유자의 영구 실패는 200 기록 응답(계약 형태, no-store)이고 kind·단계·서버 시각을 쓴다', async () => {
+    lockedRow = runningRow()
+    const response = await fail(failBody())
+    expect(response.status).toBe(200)
+    expect(response.headers.get('cache-control')).toBe('no-store')
+    expect(failReceiptSchema.parse(await response.json())).toEqual({
+      jobKey,
+      generation: 1,
+      leaseEpoch: 1,
+      kind: 'video-unavailable',
+      stage: 'fetch-video-info',
+      failedAt: '2026-12-09T00:00:00.000Z',
+    })
+    expect(failureWrite).toEqual({
+      failureKind: 'video-unavailable',
+      failureStage: 'fetch-video-info',
+      at: new Date(t0),
+    })
+  })
+
+  it('lease를 잃으면 409 {reason: lease-lost}만 준다', async () => {
+    lockedRow = runningRow()
+    const response = await fail(failBody(), tokenB)
+    expect(response.status).toBe(409)
+    expect(await response.json()).toEqual({ reason: 'lease-lost' })
+    expect(failureWrite).toBeUndefined()
+  })
+
+  it.each([
+    ['재시도 대상 kind', { ...failBody(), kind: 'transcription-failed' }],
+    ['단계 생략(없음은 null)', { ...failBody(), stage: undefined }],
+    ['오류 원문 필드', { ...failBody(), message: '도구 stderr' }],
+  ])('본문이 계약과 다르면(%s) 400이고 저장소를 부르지 않는다', async (_name, body) => {
+    expect((await fail(body)).status).toBe(400)
+    expect(repository.failJob).not.toHaveBeenCalled()
+  })
+})
+
 function queuedRow(): LockedJob {
   return {
     jobKey,
@@ -194,6 +286,7 @@ function queuedRow(): LockedJob {
     params: { videoId: 'Synth_vid-1', whisperModel: 'large-v3' },
     state: 'QUEUED',
     generation: 1,
+    attempt: 0,
     leaseEpoch: 0,
     leaseTokenHash: null,
     leaseOwner: null,
@@ -237,6 +330,20 @@ function claim(
 
 function heartbeat(body: unknown, token: string | null = tokenA) {
   return post(`/internal/jobs/${jobKey}/heartbeat`, body, token)
+}
+
+function fail(body: unknown, token: string | null = tokenA) {
+  return post(`/internal/jobs/${jobKey}/fail`, body, token)
+}
+
+function failBody() {
+  return {
+    generation: 1,
+    leaseEpoch: 1,
+    leaseToken,
+    kind: 'video-unavailable',
+    stage: 'fetch-video-info',
+  }
 }
 
 function sha256(value: string): string {

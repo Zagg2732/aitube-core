@@ -1,4 +1,9 @@
-import type { ClaimGranted, CompleteReceipt, HeartbeatResponse } from '@aitube/job-contracts'
+import type {
+  ClaimGranted,
+  CompleteReceipt,
+  FailReceipt,
+  HeartbeatResponse,
+} from '@aitube/job-contracts'
 import {
   Body,
   Controller,
@@ -12,11 +17,13 @@ import {
 } from '@nestjs/common'
 import { AdminAuthGuard } from '../admin-auth/guard/admin-auth.guard.js'
 import { CompleteJobBody } from './dto/complete.dto.js'
+import { FailJobBody } from './dto/fail.dto.js'
 import { ClaimJobBody, HeartbeatBody } from './dto/lease.dto.js'
 import { SubmitJobBody, type SubmitJobResponse } from './dto/submit-job.dto.js'
 import { WorkerAuthGuard } from './guard/worker-auth.guard.js'
 import {
   PipelineCompletionService,
+  PipelineFailureService,
   PipelineLeaseService,
   PipelineService,
 } from './pipeline.service.js'
@@ -50,7 +57,7 @@ export class PipelineController {
 
 /**
  * 워커 내부 API(ROLE=api). 등록된 워커 토큰만 통과한다(WorkerAuthGuard).
- * 거절은 서비스가 계약의 상태 코드·사유(409·423·422·404)로 던진다.
+ * 거절은 서비스가 계약의 상태 코드·사유(409·410·423·422·404)로 던진다.
  * complete 경로만 본문 한도가 16MB다(main.ts configureBodyParsers). 나머지는 전역 기본 한도.
  */
 @Controller('internal/jobs')
@@ -59,9 +66,10 @@ export class PipelineInternalController {
   constructor(
     private readonly leaseService: PipelineLeaseService,
     private readonly completionService: PipelineCompletionService,
+    private readonly failureService: PipelineFailureService,
   ) {}
 
-  /** 실행 권한(lease) 받기. 200 granted · 409 superseded · 423 lease-active · 404 */
+  /** 실행 권한(lease) 받기. 200 granted · 409 superseded · 410 failed · 423 lease-active · 404 */
   @Post(':jobKey/claim')
   @HttpCode(HttpStatus.OK)
   claimJob(
@@ -92,5 +100,16 @@ export class PipelineInternalController {
     @Body() body: CompleteJobBody,
   ): Promise<CompleteReceipt> {
     return this.completionService.completeJob(request.workerId, jobKey, body)
+  }
+
+  /** 영구 실패 기록(fail). 200(재전송도 같은 응답) · 409 lease-lost · 404 */
+  @Post(':jobKey/fail')
+  @HttpCode(HttpStatus.OK)
+  failJob(
+    @Req() request: AuthenticatedWorker,
+    @Param('jobKey') jobKey: string,
+    @Body() body: FailJobBody,
+  ): Promise<FailReceipt> {
+    return this.failureService.failJob(request.workerId, jobKey, body)
   }
 }

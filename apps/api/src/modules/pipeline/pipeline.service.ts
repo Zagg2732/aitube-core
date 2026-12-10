@@ -1,9 +1,13 @@
 import { createHash, randomBytes } from 'node:crypto'
 import {
+  ATTEMPTS_EXHAUSTED_FAILURE_KIND,
   type ClaimGranted,
   COMPLETE_REJECTION_STATUS,
   type CompleteReceipt,
   type CompleteRejection,
+  FAIL_REJECTION_STATUS,
+  type FailReceipt,
+  type FailRejection,
   type HeartbeatResponse,
   type JobKind,
   LEASE_REJECTION_STATUS,
@@ -39,6 +43,7 @@ import { DbWriteError } from '../../common/database/db-write.js'
 import { DiscoveryVideoService } from '../discovery/discovery.service.js'
 import { JOB_QUEUE, JobQueueError, type JobQueuePort } from './client/job-queue.client.js'
 import { type CompleteDecision, decideComplete } from './domain/completion.js'
+import { decideFail, type FailDecision } from './domain/failure.js'
 import {
   type ClaimDecision,
   type Clock,
@@ -49,17 +54,23 @@ import {
   WORKER_ID_PATTERN,
 } from './domain/lease.js'
 import type { CompleteJobBody } from './dto/complete.dto.js'
+import type { FailJobBody } from './dto/fail.dto.js'
 import type { ClaimJobBody, HeartbeatBody } from './dto/lease.dto.js'
 import type { SubmitJobBody, SubmitJobResponse } from './dto/submit-job.dto.js'
 import {
   type CompletionDecision,
   JobCompletionRepository,
 } from './repository/job-completion.repository.js'
-import { type LockedJob, PipelineRepository } from './repository/pipeline.repository.js'
+import {
+  type FailedJobSummary,
+  type LockedJob,
+  PipelineRepository,
+} from './repository/pipeline.repository.js'
 import { PipelineSettingsRepository } from './repository/pipeline-settings.repository.js'
 
 type ClaimRejection = Exclude<ClaimDecision, { outcome: 'granted' }>
 type HeartbeatRejection = Exclude<HeartbeatDecision, { outcome: 'extended' }>
+type FailRejectionDecision = Exclude<FailDecision, { outcome: 'accepted' | 'replay' }>
 
 type CompletionRejection =
   | Exclude<CompleteDecision, { outcome: 'accepted' | 'replay' }>
@@ -247,7 +258,9 @@ export class PipelineLeaseService {
 
   /**
    * 실행 권한(lease)을 받는다. 200이면 state=RUNNING, lease_epoch·attempt가 1씩 오르고 새 토큰을 한 번만 준다.
-   * 409 superseded(세대 불일치·종료), 423 lease-active(다른 lease 유효, retryAt), 404(잡 없음)는 아무것도 쓰지 않는다.
+   * claim을 이미 MAX_JOB_ATTEMPTS번 받은 잡은 같은 잠금 트랜잭션에서 FAILED(attempts-exhausted)로 끝내고 410 failed다.
+   * 409 superseded(세대 불일치·종료), 410 failed(이미 FAILED), 423 lease-active(다른 lease 유효, retryAt), 404(잡 없음)는
+   * 아무것도 쓰지 않는다.
    */
   async claimJob(workerId: string, jobKey: string, body: ClaimJobBody): Promise<ClaimGranted> {
     const leaseToken = generateSecretToken()
@@ -257,6 +270,12 @@ export class PipelineLeaseService {
         ttlMs: this.config.ttlMs,
         deadlineMs: job === null ? 0 : this.config.deadlineMs[job.kind],
       })
+      if (decision.outcome === 'exhausted') {
+        return {
+          fail: { failureKind: ATTEMPTS_EXHAUSTED_FAILURE_KIND, failureStage: null, at: now },
+          reject: decision,
+        }
+      }
       if (decision.outcome !== 'granted') return { reject: decision }
       return {
         write: {
@@ -273,11 +292,7 @@ export class PipelineLeaseService {
       this.#logger.log(
         `claim 거절(${decision.outcome}): job=${jobKey} worker=${workerId}${describeClaimRejection(decision)}`,
       )
-      throw createLeaseRejectionError(
-        decision.outcome === 'lease-active'
-          ? { reason: LEASE_REJECTIONS.leaseActive, retryAt: decision.retryAt.toISOString() }
-          : { reason: decision.outcome },
-      )
+      throw createLeaseRejectionError(toLeaseRejectionBody(decision))
     }
     const { claimed } = result
     this.#logger.log(
@@ -438,6 +453,79 @@ export class PipelineCompletionService {
   }
 }
 
+/** 재시도 입력 오류(출력해도 안전한 메시지만) */
+export class JobRetryError extends Error {}
+
+/**
+ * 잡 실패 종료: 워커 fail(ROLE=api 내부 API, complete와 같은 lease fencing)과 운영자 CLI(jobs:failed·jobs:retry).
+ * 실패는 kind·단계만 기록한다(오류 원문 없음). 로그에는 jobKey·workerId·epoch·kind·단계·사유만 남긴다.
+ */
+@Injectable()
+export class PipelineFailureService {
+  readonly #logger = new Logger('PipelineFailure')
+
+  constructor(
+    private readonly repository: PipelineRepository,
+    @Inject(LEASE_CLOCK) private readonly clock: Clock,
+  ) {}
+
+  /**
+   * 영구 실패를 기록하고 잡을 FAILED로 끝낸다. 200(같은 lease의 재전송이면 기존 기록), 409 lease-lost, 404 not-found.
+   * 거절은 아무것도 쓰지 않는다.
+   */
+  async failJob(workerId: string, jobKey: string, body: FailJobBody): Promise<FailReceipt> {
+    const context = `job=${jobKey} worker=${workerId} epoch=${body.leaseEpoch}`
+    const claim = {
+      generation: body.generation,
+      leaseEpoch: body.leaseEpoch,
+      leaseTokenHash: hashToken(body.leaseToken),
+      workerId,
+      kind: body.kind,
+      stage: body.stage,
+    }
+    const result = await this.repository.failJob<FailRejectionDecision>(jobKey, (job) => {
+      const now = this.clock.now()
+      const decision = decideFail(job, claim, now)
+      if (decision.outcome === 'replay') return { replay: true }
+      if (decision.outcome !== 'accepted') return { reject: decision }
+      return { write: { failureKind: body.kind, failureStage: body.stage, at: now } }
+    })
+    if ('reject' in result) {
+      const decision = result.reject
+      const detail = decision.outcome === 'lease-lost' ? ` 불일치=${decision.failed.join(',')}` : ''
+      this.#logger.warn(`fail 거절(${decision.outcome}): ${context}${detail}`)
+      throw createFailRejectionError(decision.outcome)
+    }
+    const { failed } = result
+    this.#logger.warn(
+      `${result.created ? 'fail 기록' : 'fail 재응답(같은 lease)'}: ${context} kind=${failed.failureKind} stage=${failed.failureStage ?? '없음'}`,
+    )
+    return {
+      jobKey: failed.jobKey,
+      generation: failed.generation,
+      leaseEpoch: failed.leaseEpoch,
+      // fail로 기록된 kind는 요청의 영구 실패 kind다(replay도 요청 kind와 같을 때만)
+      kind: body.kind,
+      stage: failed.failureStage,
+      failedAt: failed.failedAt.toISOString(),
+    }
+  }
+
+  /** FAILED 잡 목록(최근 실패 순) */
+  listFailedJobs(): Promise<FailedJobSummary[]> {
+    return this.repository.listFailedJobs()
+  }
+
+  /** FAILED 잡을 새 세대(attempt 0)로 다시 대기시키고 그 세대를 돌려준다. FAILED가 아니면 거절 */
+  async retryFailedJob(jobKey: string): Promise<number> {
+    const retried = await this.repository.retryFailedJob(jobKey, this.clock.now())
+    if (retried === null) {
+      throw new JobRetryError(`FAILED 상태의 잡이 아닙니다(없거나 다른 상태): ${jobKey}`)
+    }
+    return retried.generation
+  }
+}
+
 /** 설정 변경 입력 오류(출력해도 안전한 메시지만) */
 export class PipelineSettingsError extends Error {}
 
@@ -489,8 +577,23 @@ function describeClaimRejection(decision: ClaimRejection): string {
       return ` ${decision.detail}`
     case 'lease-active':
       return ` retryAt=${decision.retryAt.toISOString()}`
+    case 'exhausted':
+      return ` 시도 상한(attempt ${decision.attempt}) → FAILED(${ATTEMPTS_EXHAUSTED_FAILURE_KIND})`
     default:
       return ''
+  }
+}
+
+/** claim 거절 판정 → 계약의 거절 본문. 시도 상한(exhausted)과 이미 FAILED는 같은 failed다 */
+function toLeaseRejectionBody(decision: ClaimRejection): LeaseRejectionBody {
+  switch (decision.outcome) {
+    case 'lease-active':
+      return { reason: LEASE_REJECTIONS.leaseActive, retryAt: decision.retryAt.toISOString() }
+    case 'exhausted':
+    case 'failed':
+      return { reason: LEASE_REJECTIONS.failed }
+    default:
+      return { reason: decision.outcome }
   }
 }
 
@@ -608,6 +711,11 @@ function createCompletionError(decision: CompletionRejection): HttpException {
 /** 계약 사유의 거절 응답(본문은 사유만) */
 function createCompleteRejectionError(reason: CompleteRejection): HttpException {
   return new HttpException({ reason }, COMPLETE_REJECTION_STATUS[reason])
+}
+
+/** fail 거절 응답(본문은 사유만) */
+function createFailRejectionError(reason: FailRejection): HttpException {
+  return new HttpException({ reason }, FAIL_REJECTION_STATUS[reason])
 }
 
 /** 승인 로그의 후속 잡 표시(transcribe만 후속 summarize 잡을 만든다) */

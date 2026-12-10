@@ -1,0 +1,9 @@
+ALTER TABLE "pipeline"."jobs" DROP CONSTRAINT "jobs_state_check";--> statement-breakpoint
+ALTER TABLE "pipeline"."jobs" ADD COLUMN "failure_kind" text;--> statement-breakpoint
+ALTER TABLE "pipeline"."jobs" ADD COLUMN "failure_stage" text;--> statement-breakpoint
+ALTER TABLE "pipeline"."jobs" ADD COLUMN "failed_at" timestamp with time zone;--> statement-breakpoint
+ALTER TABLE "pipeline"."jobs" ADD CONSTRAINT "jobs_failed_check" CHECK ("pipeline"."jobs"."state" <> 'FAILED' OR ("pipeline"."jobs"."lease_token_hash" IS NULL AND "pipeline"."jobs"."lease_owner" IS NULL AND "pipeline"."jobs"."lease_expires_at" IS NULL AND "pipeline"."jobs"."deadline_at" IS NULL AND "pipeline"."jobs"."failure_kind" IS NOT NULL AND "pipeline"."jobs"."failed_at" IS NOT NULL));--> statement-breakpoint
+ALTER TABLE "pipeline"."jobs" ADD CONSTRAINT "jobs_failure_cleared_check" CHECK ("pipeline"."jobs"."state" = 'FAILED' OR ("pipeline"."jobs"."failure_kind" IS NULL AND "pipeline"."jobs"."failure_stage" IS NULL AND "pipeline"."jobs"."failed_at" IS NULL));--> statement-breakpoint
+ALTER TABLE "pipeline"."jobs" ADD CONSTRAINT "jobs_failure_kind_check" CHECK ("pipeline"."jobs"."failure_kind" IN ('video-unavailable', 'live-stream', 'invalid-input', 'unsupported-job', 'attempts-exhausted'));--> statement-breakpoint
+ALTER TABLE "pipeline"."jobs" ADD CONSTRAINT "jobs_failure_stage_check" CHECK ("pipeline"."jobs"."failure_stage" IN ('check-model', 'fetch-video-info', 'download-audio', 'convert-audio', 'transcribe', 'summarize', 'save-result'));--> statement-breakpoint
+ALTER TABLE "pipeline"."jobs" ADD CONSTRAINT "jobs_state_check" CHECK ("pipeline"."jobs"."state" IN ('QUEUED', 'RUNNING', 'COMPLETED', 'FAILED'));

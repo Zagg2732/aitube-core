@@ -26,6 +26,7 @@ import {
 import { PipelineSettingsModule } from '../../src/modules/pipeline/pipeline.module.js'
 import {
   PipelineCompletionService,
+  PipelineFailureService,
   PipelineLeaseService,
   PipelineRelayService,
   PipelineService,
@@ -50,6 +51,8 @@ const CLASS_INJECTIONS: readonly ClassInjection[] = [
   [PipelineService, 0, PipelineRepository],
   [PipelineInternalController, 0, PipelineLeaseService],
   [PipelineInternalController, 1, PipelineCompletionService],
+  [PipelineInternalController, 2, PipelineFailureService],
+  [PipelineFailureService, 0, PipelineRepository],
   [PipelineCompletionService, 0, JobCompletionRepository],
   [PipelineLeaseService, 0, PipelineRepository],
   [PipelineLeaseService, 1, DiscoveryVideoService],

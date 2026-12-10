@@ -1,5 +1,5 @@
-// 잡 실행기(JobRunner): 잡마다 자식 프로세스를 별도 프로세스 그룹으로 띄우고 감독한 뒤, 자식의 결과를 complete로 제출한다.
-// 감독·제출 규칙(IPC·heartbeat·deadline·그룹 종료·complete)은 docs/standards/backend-structure.md §12가 정본이다.
+// 잡 실행기(JobRunner): 잡마다 자식 프로세스를 별도 프로세스 그룹으로 띄우고 감독한 뒤, 자식의 결과를 complete로,
+// 영구 실패를 fail로 제출한다. 감독·제출 규칙(IPC·heartbeat·deadline·그룹 종료·complete·fail)은 docs/standards/backend-structure.md §12가 정본이다.
 import { fork } from 'node:child_process'
 import { once } from 'node:events'
 import { rm } from 'node:fs/promises'
@@ -8,6 +8,9 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import {
   type ClaimGranted,
   HEARTBEAT_INTERVAL_DIVISOR,
+  type JobFailureStage,
+  PERMANENT_FAILURE_KINDS,
+  type PermanentFailureKind,
   resultDigest,
   type SummarizeJobInput,
   type SummarizeJobParams,
@@ -16,8 +19,8 @@ import {
 import { Inject, Injectable, Logger, type OnModuleInit } from '@nestjs/common'
 import type { WorkerConfig } from '../../../common/config/worker-config.js'
 import { WORKER_CONFIG } from '../../../common/config/worker-config.module.js'
-import type { JobRunner } from '../job.service.js'
-import { type CompleteResult, JobApiClient } from './job-api.client.js'
+import type { JobRunner, JobRunOutcome } from '../job.service.js'
+import { type CompleteResult, type FailResult, JobApiClient } from './job-api.client.js'
 import { createJobScratchDir, prepareJobScratchRoot } from './job-scratch-dir.js'
 
 type ChildExit = [code: number | null, signal: NodeJS.Signals | null]
@@ -37,11 +40,31 @@ export type JobChildRequest = (
   summaryContextLength: number
 }
 
-/** 자식 → 부모 IPC 메시지: 잡 종류의 결과 계약 형태 객체 하나 */
+/** 자식 → 부모 IPC 메시지(성공, 코드 0): 잡 종류의 결과 계약 형태 객체 하나 */
 type JobChildResult = Record<string, unknown>
+
+/**
+ * 자식 → 부모 IPC 메시지(실패, 0이 아닌 코드): 실패 kind(yt2script 실패 kind 또는 unsupported-job)와 단계만.
+ * 오류 메시지·도구 args·stderr·경로는 싣지 않는다. 분류할 수 없는 오류는 이 메시지 없이 끝난다
+ */
+export interface JobChildFailure {
+  failure: { kind: string; stage: JobFailureStage | null }
+}
+
+/** fail로 기록할 영구 실패 */
+interface PermanentFailure {
+  kind: PermanentFailureKind
+  stage: JobFailureStage | null
+}
+
+/** 자식 실행 결과: 결과 객체 또는 영구 실패(그 밖의 실패는 던진다) */
+type ChildOutcome = { result: JobChildResult } | { failure: PermanentFailure }
 
 /** complete가 영수증(200)이 아닌 결과 */
 type CompleteFailure = Exclude<CompleteResult, { outcome: 'completed' }>
+
+/** fail이 기록(200)이 아닌 결과 */
+type FailFailure = Exclude<FailResult, { outcome: 'recorded' }>
 
 /** 자식 진입점(절대 경로) DI 토큰: 시험은 fixture로 바꾼다 */
 export const JOB_CHILD_ENTRY = Symbol('JOB_CHILD_ENTRY')
@@ -78,15 +101,21 @@ export class ChildProcessJobRunner implements JobRunner, OnModuleInit {
   }
 
   /**
-   * 잡 작업 폴더를 만들어 자식에 주고, 자식이 코드 0으로 끝나 결과를 돌려주고 complete가 200이면 반환한다.
-   * 그 밖(비0·신호·deadline·종료 신호·complete 비200)은 던진다. 작업 폴더는 어느 쪽이든 끝에 지운다.
+   * 잡 작업 폴더를 만들어 자식에 주고, 자식이 코드 0으로 끝나 결과를 돌려주고 complete가 200이면 completed를,
+   * 자식이 영구 실패를 알리고 끝나 fail이 200이면 failed를 반환한다.
+   * 그 밖(영구가 아닌 실패·신호·deadline·종료 신호·complete·fail 비200)은 던진다. 작업 폴더는 어느 쪽이든 끝에 지운다.
    */
-  async run(lease: ClaimGranted, signal: AbortSignal): Promise<void> {
+  async run(lease: ClaimGranted, signal: AbortSignal): Promise<JobRunOutcome> {
     const label = `job=${lease.jobKey} g${lease.generation}`
     const outputDir = await createJobScratchDir(this.#scratchRoot, lease)
     try {
-      const result = await this.#runChild(lease, label, outputDir, signal)
-      await this.#submitResult(lease, label, result)
+      const outcome = await this.#runChild(lease, label, outputDir, signal)
+      if ('failure' in outcome) {
+        await this.#submitFailure(lease, label, outcome.failure)
+        return 'failed'
+      }
+      await this.#submitResult(lease, label, outcome.result)
+      return 'completed'
     } finally {
       await rm(outputDir, { recursive: true, force: true }).catch((error) =>
         this.#logger.warn(
@@ -96,13 +125,13 @@ export class ChildProcessJobRunner implements JobRunner, OnModuleInit {
     }
   }
 
-  /** 자식을 감독해 결과를 돌려준다. deadline·종료 신호면 프로세스 그룹을 끝내고 던진다 */
+  /** 자식을 감독해 결과나 영구 실패를 돌려준다. deadline·종료 신호면 프로세스 그룹을 끝내고 던진다 */
   async #runChild(
     lease: ClaimGranted,
     label: string,
     outputDir: string,
     signal: AbortSignal,
-  ): Promise<JobChildResult> {
+  ): Promise<ChildOutcome> {
     const { whisperModelsDir, summaryContextLength, env } = this.config.child
     // detached: 자식이 새 프로세스 그룹의 리더가 되어 손자까지 kill(-pid) 한 번으로 끝낼 수 있다
     // execArgv: []: 부모의 Node 시작 옵션(--env-file 등)이 자식에서 비밀을 다시 읽지 않게 물려주지 않는다
@@ -112,9 +141,9 @@ export class ChildProcessJobRunner implements JobRunner, OnModuleInit {
       env,
       execArgv: [],
     })
-    let result: JobChildResult | undefined
-    child.once('message', (message: JobChildResult) => {
-      result = message
+    let message: JobChildResult | JobChildFailure | undefined
+    child.once('message', (received: JobChildResult | JobChildFailure) => {
+      message = received
     })
     // 기동 실패(EAGAIN 등)는 'error'로 와서 여기서 던진다
     await once(child, 'spawn')
@@ -174,11 +203,17 @@ export class ChildProcessJobRunner implements JobRunner, OnModuleInit {
 
     if (stopCause) throw new Error(`${label}: ${stopCause}로 종료`)
     if (code !== 0) {
-      this.#logger.warn(`${label}: 자식 종료(코드 ${code}, 신호 ${exitSignal})`)
+      // 0이 아닌 종료의 메시지는 자식이 보낸 실패 kind·단계다(코드 0일 때만 결과 객체)
+      const failure = (message as JobChildFailure | undefined)?.failure
+      if (failure && isPermanentFailureKind(failure.kind)) {
+        return { failure: { kind: failure.kind, stage: failure.stage } }
+      }
+      const detail = failure ? ` kind=${failure.kind} stage=${failure.stage ?? '없음'}` : ''
+      this.#logger.warn(`${label}: 자식 종료(코드 ${code}, 신호 ${exitSignal})${detail}`)
       throw new Error(`${label}: 자식이 코드 ${code}, 신호 ${exitSignal}로 끝남`)
     }
-    if (!result) throw new Error(`${label}: 자식이 결과 없이 끝남`)
-    return result
+    if (!message) throw new Error(`${label}: 자식이 결과 없이 끝남`)
+    return { result: message as JobChildResult }
   }
 
   /** digest를 계산해 complete를 보낸다. 200(영수증)만 정상이고 그 밖은 던져 잡을 미룬다(다음 claim이 판정) */
@@ -193,6 +228,28 @@ export class ChildProcessJobRunner implements JobRunner, OnModuleInit {
     if (completion.outcome === 'completed') return
     this.#logger.warn(`${label}: complete ${describeCompletion(completion)}`)
     throw new Error(`${label}: complete ${completion.outcome}`)
+  }
+
+  /** 영구 실패를 fail로 기록한다. 200만 정상이고 그 밖은 던져 잡을 미룬다(다음 claim이 판정, 시도 상한에서 끝난다) */
+  async #submitFailure(
+    lease: ClaimGranted,
+    label: string,
+    failure: PermanentFailure,
+  ): Promise<void> {
+    const recorded = await this.api.fail(lease.jobKey, {
+      generation: lease.generation,
+      leaseEpoch: lease.leaseEpoch,
+      leaseToken: lease.leaseToken,
+      kind: failure.kind,
+      stage: failure.stage,
+    })
+    const detail = `kind=${failure.kind} stage=${failure.stage ?? '없음'}`
+    if (recorded.outcome === 'recorded') {
+      this.#logger.warn(`${label}: 영구 실패 기록(${detail})`)
+      return
+    }
+    this.#logger.warn(`${label}: fail ${describeFailResult(recorded)}(${detail})`)
+    throw new Error(`${label}: fail ${recorded.outcome}`)
   }
 
   /** 계약 권장 간격(claim 때 lease 남은 시간 / 3)마다 heartbeat. 앞 요청이 끝난 뒤 다음 간격을 센다 */
@@ -222,6 +279,18 @@ function describeCompletion(completion: CompleteFailure): string {
   if (completion.outcome === 'rejected') return `rejected(${completion.reason})`
   if (completion.outcome === 'unavailable') return `unavailable(${completion.cause})`
   return completion.outcome
+}
+
+/** 로그용 fail 결과: 결과 종류와 사유·원인만(토큰 없음) */
+function describeFailResult(result: FailFailure): string {
+  if (result.outcome === 'rejected') return `rejected(${result.reason})`
+  if (result.outcome === 'unavailable') return `unavailable(${result.cause})`
+  return result.outcome
+}
+
+/** 다시 실행해도 같은 결과인 실패인지(계약의 영구 실패 kind) */
+function isPermanentFailureKind(kind: string): kind is PermanentFailureKind {
+  return (PERMANENT_FAILURE_KINDS as readonly string[]).includes(kind)
 }
 
 /**

@@ -1,0 +1,1311 @@
+{
+  "id": "b954a39c-b6c9-45da-979d-963b9a490fe2",
+  "prevId": "87972670-d22c-479b-b5f7-830ba84aef57",
+  "version": "7",
+  "dialect": "postgresql",
+  "tables": {
+    "discovery.channel_candidates": {
+      "name": "channel_candidates",
+      "schema": "discovery",
+      "columns": {
+        "channel_id": {
+          "name": "channel_id",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "title": {
+          "name": "title",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "custom_url": {
+          "name": "custom_url",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "thumbnail_url": {
+          "name": "thumbnail_url",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "description": {
+          "name": "description",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "published_at": {
+          "name": "published_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "country": {
+          "name": "country",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "default_language": {
+          "name": "default_language",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "subscriber_count": {
+          "name": "subscriber_count",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "hidden_subscriber_count": {
+          "name": "hidden_subscriber_count",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "video_count": {
+          "name": "video_count",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "view_count": {
+          "name": "view_count",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "uploads_playlist_id": {
+          "name": "uploads_playlist_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "decision": {
+          "name": "decision",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "reasons": {
+          "name": "reasons",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "signals": {
+          "name": "signals",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "rule_version": {
+          "name": "rule_version",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "evaluated_at": {
+          "name": "evaluated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "first_seen_at": {
+          "name": "first_seen_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "last_fetched_at": {
+          "name": "last_fetched_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "channel_candidates_decision_check": {
+          "name": "channel_candidates_decision_check",
+          "value": "\"discovery\".\"channel_candidates\".\"decision\" in ('pass', 'review', 'reject')"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "discovery.channel_videos": {
+      "name": "channel_videos",
+      "schema": "discovery",
+      "columns": {
+        "video_id": {
+          "name": "video_id",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "channel_id": {
+          "name": "channel_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "title": {
+          "name": "title",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "description": {
+          "name": "description",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "published_at": {
+          "name": "published_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "thumbnail_url": {
+          "name": "thumbnail_url",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "last_fetched_at": {
+          "name": "last_fetched_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "channel_videos_channel_published_idx": {
+          "name": "channel_videos_channel_published_idx",
+          "columns": [
+            {
+              "expression": "channel_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "published_at",
+              "isExpression": false,
+              "asc": false,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "channel_videos_channel_id_channel_candidates_channel_id_fk": {
+          "name": "channel_videos_channel_id_channel_candidates_channel_id_fk",
+          "tableFrom": "channel_videos",
+          "tableTo": "channel_candidates",
+          "schemaTo": "discovery",
+          "columnsFrom": ["channel_id"],
+          "columnsTo": ["channel_id"],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
+    "discovery.human_labels": {
+      "name": "human_labels",
+      "schema": "discovery",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "bigint",
+          "primaryKey": true,
+          "notNull": true,
+          "identity": {
+            "type": "always",
+            "name": "human_labels_id_seq",
+            "schema": "discovery",
+            "increment": "1",
+            "startWith": "1",
+            "minValue": "1",
+            "maxValue": "9223372036854775807",
+            "cache": "1",
+            "cycle": false
+          }
+        },
+        "channel_id": {
+          "name": "channel_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "status": {
+          "name": "status",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "reason_code": {
+          "name": "reason_code",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "reason_text": {
+          "name": "reason_text",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "reviewed_by": {
+          "name": "reviewed_by",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "request_key": {
+          "name": "request_key",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "human_labels_request_key_idx": {
+          "name": "human_labels_request_key_idx",
+          "columns": [
+            {
+              "expression": "request_key",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "human_labels_channel_latest_idx": {
+          "name": "human_labels_channel_latest_idx",
+          "columns": [
+            {
+              "expression": "channel_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "created_at",
+              "isExpression": false,
+              "asc": false,
+              "nulls": "last"
+            },
+            {
+              "expression": "id",
+              "isExpression": false,
+              "asc": false,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "human_labels_channel_id_channel_candidates_channel_id_fk": {
+          "name": "human_labels_channel_id_channel_candidates_channel_id_fk",
+          "tableFrom": "human_labels",
+          "tableTo": "channel_candidates",
+          "schemaTo": "discovery",
+          "columnsFrom": ["channel_id"],
+          "columnsTo": ["channel_id"],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "human_labels_status_check": {
+          "name": "human_labels_status_check",
+          "value": "\"discovery\".\"human_labels\".\"status\" in ('approved', 'on_hold', 'rejected')"
+        },
+        "human_labels_reason_code_check": {
+          "name": "human_labels_reason_code_check",
+          "value": "\"discovery\".\"human_labels\".\"reason_code\" is null or \"discovery\".\"human_labels\".\"reason_code\" in ('TOPIC_FIT', 'NEEDS_MORE_CHECK', 'TOPIC_MISMATCH')"
+        },
+        "human_labels_reason_check": {
+          "name": "human_labels_reason_check",
+          "value": "(\"discovery\".\"human_labels\".\"reason_code\" is not null or \"discovery\".\"human_labels\".\"reason_text\" is not null)\n        and (\"discovery\".\"human_labels\".\"reason_text\" is null or btrim(\"discovery\".\"human_labels\".\"reason_text\") <> '')\n        and (\"discovery\".\"human_labels\".\"reason_code\" is null or (status = 'approved' and reason_code in ('TOPIC_FIT')) or (status = 'on_hold' and reason_code in ('NEEDS_MORE_CHECK')) or (status = 'rejected' and reason_code in ('TOPIC_MISMATCH')))"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "discovery.runs": {
+      "name": "runs",
+      "schema": "discovery",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "query": {
+          "name": "query",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "status": {
+          "name": "status",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'started'"
+        },
+        "started_at": {
+          "name": "started_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "finished_at": {
+          "name": "finished_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "search_count": {
+          "name": "search_count",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "unique_channel_count": {
+          "name": "unique_channel_count",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "evaluated_count": {
+          "name": "evaluated_count",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "inserted_count": {
+          "name": "inserted_count",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "updated_count": {
+          "name": "updated_count",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "skipped_count": {
+          "name": "skipped_count",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "estimated_quota_units": {
+          "name": "estimated_quota_units",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "failure_stage": {
+          "name": "failure_stage",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "failure_code": {
+          "name": "failure_code",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "runs_status_check": {
+          "name": "runs_status_check",
+          "value": "\"discovery\".\"runs\".\"status\" in ('started', 'succeeded', 'failed')"
+        },
+        "runs_failure_stage_check": {
+          "name": "runs_failure_stage_check",
+          "value": "\"discovery\".\"runs\".\"failure_stage\" is null or \"discovery\".\"runs\".\"failure_stage\" in ('search', 'channels', 'evaluate', 'save')"
+        },
+        "runs_failure_code_check": {
+          "name": "runs_failure_code_check",
+          "value": "\"discovery\".\"runs\".\"failure_code\" is null or \"discovery\".\"runs\".\"failure_code\" in ('raw_log_save_failed', 'quota_exceeded', 'youtube_api_error', 'db_write_failed', 'unexpected')"
+        },
+        "runs_counts_check": {
+          "name": "runs_counts_check",
+          "value": "\"discovery\".\"runs\".\"search_count\" >= 0 and \"discovery\".\"runs\".\"unique_channel_count\" >= 0 and \"discovery\".\"runs\".\"evaluated_count\" >= 0\n        and \"discovery\".\"runs\".\"inserted_count\" >= 0 and \"discovery\".\"runs\".\"updated_count\" >= 0 and \"discovery\".\"runs\".\"skipped_count\" >= 0\n        and \"discovery\".\"runs\".\"estimated_quota_units\" >= 0"
+        },
+        "runs_state_check": {
+          "name": "runs_state_check",
+          "value": "(\"discovery\".\"runs\".\"status\" = 'started' and \"discovery\".\"runs\".\"finished_at\" is null\n          and \"discovery\".\"runs\".\"failure_stage\" is null and \"discovery\".\"runs\".\"failure_code\" is null)\n        or (\"discovery\".\"runs\".\"status\" = 'succeeded' and \"discovery\".\"runs\".\"finished_at\" is not null\n          and \"discovery\".\"runs\".\"failure_stage\" is null and \"discovery\".\"runs\".\"failure_code\" is null\n          and \"discovery\".\"runs\".\"search_count\" is not null and \"discovery\".\"runs\".\"unique_channel_count\" is not null\n          and \"discovery\".\"runs\".\"evaluated_count\" is not null and \"discovery\".\"runs\".\"inserted_count\" is not null\n          and \"discovery\".\"runs\".\"updated_count\" is not null and \"discovery\".\"runs\".\"skipped_count\" is not null\n          and \"discovery\".\"runs\".\"estimated_quota_units\" is not null)\n        or (\"discovery\".\"runs\".\"status\" = 'failed' and \"discovery\".\"runs\".\"finished_at\" is not null\n          and \"discovery\".\"runs\".\"failure_stage\" is not null and \"discovery\".\"runs\".\"failure_code\" is not null\n          and \"discovery\".\"runs\".\"inserted_count\" is null and \"discovery\".\"runs\".\"updated_count\" is null\n          and \"discovery\".\"runs\".\"skipped_count\" is null and \"discovery\".\"runs\".\"estimated_quota_units\" is null)"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "pipeline.completion_receipts": {
+      "name": "completion_receipts",
+      "schema": "pipeline",
+      "columns": {
+        "job_key": {
+          "name": "job_key",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "generation": {
+          "name": "generation",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "lease_epoch": {
+          "name": "lease_epoch",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "lease_token_hash": {
+          "name": "lease_token_hash",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "digest": {
+          "name": "digest",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "revision_id": {
+          "name": "revision_id",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "summary_revision_id": {
+          "name": "summary_revision_id",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "completed_at": {
+          "name": "completed_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "completion_receipts_job_key_jobs_job_key_fk": {
+          "name": "completion_receipts_job_key_jobs_job_key_fk",
+          "tableFrom": "completion_receipts",
+          "tableTo": "jobs",
+          "schemaTo": "pipeline",
+          "columnsFrom": ["job_key"],
+          "columnsTo": ["job_key"],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "completion_receipts_revision_id_transcript_revisions_id_fk": {
+          "name": "completion_receipts_revision_id_transcript_revisions_id_fk",
+          "tableFrom": "completion_receipts",
+          "tableTo": "transcript_revisions",
+          "schemaTo": "pipeline",
+          "columnsFrom": ["revision_id"],
+          "columnsTo": ["id"],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "completion_receipts_summary_revision_id_summary_revisions_id_fk": {
+          "name": "completion_receipts_summary_revision_id_summary_revisions_id_fk",
+          "tableFrom": "completion_receipts",
+          "tableTo": "summary_revisions",
+          "schemaTo": "pipeline",
+          "columnsFrom": ["summary_revision_id"],
+          "columnsTo": ["id"],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {
+        "completion_receipts_pkey": {
+          "name": "completion_receipts_pkey",
+          "columns": ["job_key", "generation"]
+        }
+      },
+      "uniqueConstraints": {
+        "completion_receipts_revision_id_unique": {
+          "name": "completion_receipts_revision_id_unique",
+          "nullsNotDistinct": false,
+          "columns": ["revision_id"]
+        },
+        "completion_receipts_summary_revision_id_unique": {
+          "name": "completion_receipts_summary_revision_id_unique",
+          "nullsNotDistinct": false,
+          "columns": ["summary_revision_id"]
+        }
+      },
+      "policies": {},
+      "checkConstraints": {
+        "completion_receipts_lease_token_hash_check": {
+          "name": "completion_receipts_lease_token_hash_check",
+          "value": "\"pipeline\".\"completion_receipts\".\"lease_token_hash\" ~ '^[0-9a-f]{64}$'"
+        },
+        "completion_receipts_digest_check": {
+          "name": "completion_receipts_digest_check",
+          "value": "\"pipeline\".\"completion_receipts\".\"digest\" ~ '^[0-9a-f]{64}$'"
+        },
+        "completion_receipts_revision_xor_check": {
+          "name": "completion_receipts_revision_xor_check",
+          "value": "(\"pipeline\".\"completion_receipts\".\"revision_id\" IS NOT NULL) <> (\"pipeline\".\"completion_receipts\".\"summary_revision_id\" IS NOT NULL)"
+        },
+        "completion_receipts_generation_check": {
+          "name": "completion_receipts_generation_check",
+          "value": "\"pipeline\".\"completion_receipts\".\"generation\" >= 1"
+        },
+        "completion_receipts_lease_epoch_check": {
+          "name": "completion_receipts_lease_epoch_check",
+          "value": "\"pipeline\".\"completion_receipts\".\"lease_epoch\" >= 1"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "pipeline.dispatch_outbox": {
+      "name": "dispatch_outbox",
+      "schema": "pipeline",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "bigint",
+          "primaryKey": true,
+          "notNull": true,
+          "identity": {
+            "type": "always",
+            "name": "dispatch_outbox_id_seq",
+            "schema": "pipeline",
+            "increment": "1",
+            "startWith": "1",
+            "minValue": "1",
+            "maxValue": "9223372036854775807",
+            "cache": "1",
+            "cycle": false
+          }
+        },
+        "job_key": {
+          "name": "job_key",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "generation": {
+          "name": "generation",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "relayed_at": {
+          "name": "relayed_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        }
+      },
+      "indexes": {
+        "dispatch_outbox_pending_idx": {
+          "name": "dispatch_outbox_pending_idx",
+          "columns": [
+            {
+              "expression": "id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"pipeline\".\"dispatch_outbox\".\"relayed_at\" IS NULL",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "dispatch_outbox_job_key_jobs_job_key_fk": {
+          "name": "dispatch_outbox_job_key_jobs_job_key_fk",
+          "tableFrom": "dispatch_outbox",
+          "tableTo": "jobs",
+          "schemaTo": "pipeline",
+          "columnsFrom": ["job_key"],
+          "columnsTo": ["job_key"],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "dispatch_outbox_generation_check": {
+          "name": "dispatch_outbox_generation_check",
+          "value": "\"pipeline\".\"dispatch_outbox\".\"generation\" >= 1"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "pipeline.jobs": {
+      "name": "jobs",
+      "schema": "pipeline",
+      "columns": {
+        "job_key": {
+          "name": "job_key",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "kind": {
+          "name": "kind",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "video_id": {
+          "name": "video_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "params": {
+          "name": "params",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "state": {
+          "name": "state",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'QUEUED'"
+        },
+        "generation": {
+          "name": "generation",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 1
+        },
+        "attempt": {
+          "name": "attempt",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        },
+        "lease_epoch": {
+          "name": "lease_epoch",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        },
+        "lease_token_hash": {
+          "name": "lease_token_hash",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "lease_owner": {
+          "name": "lease_owner",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "lease_expires_at": {
+          "name": "lease_expires_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "deadline_at": {
+          "name": "deadline_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "claimed_at": {
+          "name": "claimed_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "failure_kind": {
+          "name": "failure_kind",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "failure_stage": {
+          "name": "failure_stage",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "failed_at": {
+          "name": "failed_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "jobs_lease_owner_workers_worker_id_fk": {
+          "name": "jobs_lease_owner_workers_worker_id_fk",
+          "tableFrom": "jobs",
+          "tableTo": "workers",
+          "schemaTo": "pipeline",
+          "columnsFrom": ["lease_owner"],
+          "columnsTo": ["worker_id"],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "jobs_job_key_check": {
+          "name": "jobs_job_key_check",
+          "value": "\"pipeline\".\"jobs\".\"job_key\" ~ '^[A-Za-z0-9._%-]+$' AND CHAR_LENGTH(\"pipeline\".\"jobs\".\"job_key\") <= 200"
+        },
+        "jobs_kind_check": {
+          "name": "jobs_kind_check",
+          "value": "\"pipeline\".\"jobs\".\"kind\" IN ('transcribe', 'summarize')"
+        },
+        "jobs_video_id_check": {
+          "name": "jobs_video_id_check",
+          "value": "\"pipeline\".\"jobs\".\"video_id\" ~ '^[A-Za-z0-9_-]{11}$'"
+        },
+        "jobs_params_check": {
+          "name": "jobs_params_check",
+          "value": "CASE WHEN JSONB_TYPEOF(\"pipeline\".\"jobs\".\"params\") <> 'object' THEN FALSE WHEN \"pipeline\".\"jobs\".\"kind\" = 'transcribe' THEN (\"pipeline\".\"jobs\".\"params\" ?& ARRAY['videoId', 'whisperModel'] AND \"pipeline\".\"jobs\".\"params\" - ARRAY['videoId', 'whisperModel'] = '{}'::JSONB AND \"pipeline\".\"jobs\".\"params\" -> 'videoId' = TO_JSONB(\"pipeline\".\"jobs\".\"video_id\") AND JSONB_TYPEOF(\"pipeline\".\"jobs\".\"params\" -> 'whisperModel') = 'string' AND (\"pipeline\".\"jobs\".\"params\" ->> 'whisperModel') ~ '^[a-z0-9]+([._-][a-z0-9]+)*$' AND CHAR_LENGTH(\"pipeline\".\"jobs\".\"params\" ->> 'whisperModel') <= 64 AND STRPOS(\"pipeline\".\"jobs\".\"job_key\", 'transcribe-') = 1) WHEN \"pipeline\".\"jobs\".\"kind\" = 'summarize' THEN (\"pipeline\".\"jobs\".\"params\" ?& ARRAY['videoId', 'transcriptJobKey', 'summaryModel'] AND \"pipeline\".\"jobs\".\"params\" - ARRAY['videoId', 'transcriptJobKey', 'summaryModel'] = '{}'::JSONB AND \"pipeline\".\"jobs\".\"params\" -> 'videoId' = TO_JSONB(\"pipeline\".\"jobs\".\"video_id\") AND JSONB_TYPEOF(\"pipeline\".\"jobs\".\"params\" -> 'transcriptJobKey') = 'string' AND (\"pipeline\".\"jobs\".\"params\" ->> 'transcriptJobKey') ~ '^transcribe-[A-Za-z0-9_-]{11}-[a-z0-9]+([._-][a-z0-9]+)*$' AND CHAR_LENGTH(\"pipeline\".\"jobs\".\"params\" ->> 'transcriptJobKey') <= 200 AND STRPOS(\"pipeline\".\"jobs\".\"params\" ->> 'transcriptJobKey', 'transcribe-' || \"pipeline\".\"jobs\".\"video_id\" || '-') = 1 AND JSONB_TYPEOF(\"pipeline\".\"jobs\".\"params\" -> 'summaryModel') = 'string' AND (\"pipeline\".\"jobs\".\"params\" ->> 'summaryModel') ~ '^[A-Za-z0-9]+([._:/-][A-Za-z0-9]+)*$' AND CHAR_LENGTH((\"pipeline\".\"jobs\".\"params\" ->> 'summaryModel')) <= 64 AND CHAR_LENGTH(REPLACE(REPLACE((\"pipeline\".\"jobs\".\"params\" ->> 'summaryModel'), ':', '%3A'), '/', '%2F')) <= 112 AND STRPOS(\"pipeline\".\"jobs\".\"job_key\", 'summarize-') = 1) ELSE FALSE END"
+        },
+        "jobs_state_check": {
+          "name": "jobs_state_check",
+          "value": "\"pipeline\".\"jobs\".\"state\" IN ('QUEUED', 'RUNNING', 'COMPLETED', 'FAILED')"
+        },
+        "jobs_generation_check": {
+          "name": "jobs_generation_check",
+          "value": "\"pipeline\".\"jobs\".\"generation\" >= 1"
+        },
+        "jobs_attempt_check": {
+          "name": "jobs_attempt_check",
+          "value": "\"pipeline\".\"jobs\".\"attempt\" >= 0"
+        },
+        "jobs_lease_epoch_check": {
+          "name": "jobs_lease_epoch_check",
+          "value": "\"pipeline\".\"jobs\".\"lease_epoch\" >= 0"
+        },
+        "jobs_lease_token_hash_check": {
+          "name": "jobs_lease_token_hash_check",
+          "value": "\"pipeline\".\"jobs\".\"lease_token_hash\" IS NULL OR \"pipeline\".\"jobs\".\"lease_token_hash\" ~ '^[0-9a-f]{64}$'"
+        },
+        "jobs_running_lease_check": {
+          "name": "jobs_running_lease_check",
+          "value": "\"pipeline\".\"jobs\".\"state\" <> 'RUNNING' OR (\"pipeline\".\"jobs\".\"lease_token_hash\" IS NOT NULL AND \"pipeline\".\"jobs\".\"lease_owner\" IS NOT NULL AND \"pipeline\".\"jobs\".\"lease_expires_at\" IS NOT NULL AND \"pipeline\".\"jobs\".\"deadline_at\" IS NOT NULL AND \"pipeline\".\"jobs\".\"claimed_at\" IS NOT NULL)"
+        },
+        "jobs_completed_lease_check": {
+          "name": "jobs_completed_lease_check",
+          "value": "\"pipeline\".\"jobs\".\"state\" <> 'COMPLETED' OR (\"pipeline\".\"jobs\".\"lease_token_hash\" IS NULL AND \"pipeline\".\"jobs\".\"lease_owner\" IS NULL AND \"pipeline\".\"jobs\".\"lease_expires_at\" IS NULL AND \"pipeline\".\"jobs\".\"deadline_at\" IS NULL)"
+        },
+        "jobs_failed_check": {
+          "name": "jobs_failed_check",
+          "value": "\"pipeline\".\"jobs\".\"state\" <> 'FAILED' OR (\"pipeline\".\"jobs\".\"lease_token_hash\" IS NULL AND \"pipeline\".\"jobs\".\"lease_owner\" IS NULL AND \"pipeline\".\"jobs\".\"lease_expires_at\" IS NULL AND \"pipeline\".\"jobs\".\"deadline_at\" IS NULL AND \"pipeline\".\"jobs\".\"failure_kind\" IS NOT NULL AND \"pipeline\".\"jobs\".\"failed_at\" IS NOT NULL)"
+        },
+        "jobs_failure_cleared_check": {
+          "name": "jobs_failure_cleared_check",
+          "value": "\"pipeline\".\"jobs\".\"state\" = 'FAILED' OR (\"pipeline\".\"jobs\".\"failure_kind\" IS NULL AND \"pipeline\".\"jobs\".\"failure_stage\" IS NULL AND \"pipeline\".\"jobs\".\"failed_at\" IS NULL)"
+        },
+        "jobs_failure_kind_check": {
+          "name": "jobs_failure_kind_check",
+          "value": "\"pipeline\".\"jobs\".\"failure_kind\" IN ('video-unavailable', 'live-stream', 'invalid-input', 'unsupported-job', 'attempts-exhausted')"
+        },
+        "jobs_failure_stage_check": {
+          "name": "jobs_failure_stage_check",
+          "value": "\"pipeline\".\"jobs\".\"failure_stage\" IN ('check-model', 'fetch-video-info', 'download-audio', 'convert-audio', 'transcribe', 'summarize', 'save-result')"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "pipeline.pipeline_settings": {
+      "name": "pipeline_settings",
+      "schema": "pipeline",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "smallint",
+          "primaryKey": true,
+          "notNull": true,
+          "default": 1
+        },
+        "summary_model": {
+          "name": "summary_model",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "pipeline_settings_singleton_check": {
+          "name": "pipeline_settings_singleton_check",
+          "value": "\"pipeline\".\"pipeline_settings\".\"id\" = 1"
+        },
+        "pipeline_settings_summary_model_check": {
+          "name": "pipeline_settings_summary_model_check",
+          "value": "\"pipeline\".\"pipeline_settings\".\"summary_model\" ~ '^[A-Za-z0-9]+([._:/-][A-Za-z0-9]+)*$' AND CHAR_LENGTH(\"pipeline\".\"pipeline_settings\".\"summary_model\") <= 64 AND CHAR_LENGTH(REPLACE(REPLACE(\"pipeline\".\"pipeline_settings\".\"summary_model\", ':', '%3A'), '/', '%2F')) <= 112"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "pipeline.summary_revisions": {
+      "name": "summary_revisions",
+      "schema": "pipeline",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "bigint",
+          "primaryKey": true,
+          "notNull": true,
+          "identity": {
+            "type": "always",
+            "name": "summary_revisions_id_seq",
+            "schema": "pipeline",
+            "increment": "1",
+            "startWith": "1",
+            "minValue": "1",
+            "maxValue": "9223372036854775807",
+            "cache": "1",
+            "cycle": false
+          }
+        },
+        "job_key": {
+          "name": "job_key",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "generation": {
+          "name": "generation",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "lease_epoch": {
+          "name": "lease_epoch",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "video_id": {
+          "name": "video_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "summary_model": {
+          "name": "summary_model",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "summary": {
+          "name": "summary",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "digest": {
+          "name": "digest",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "worker_id": {
+          "name": "worker_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        }
+      },
+      "indexes": {
+        "summary_revisions_video_id_idx": {
+          "name": "summary_revisions_video_id_idx",
+          "columns": [
+            {
+              "expression": "video_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "summary_revisions_job_key_jobs_job_key_fk": {
+          "name": "summary_revisions_job_key_jobs_job_key_fk",
+          "tableFrom": "summary_revisions",
+          "tableTo": "jobs",
+          "schemaTo": "pipeline",
+          "columnsFrom": ["job_key"],
+          "columnsTo": ["job_key"],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "summary_revisions_worker_id_workers_worker_id_fk": {
+          "name": "summary_revisions_worker_id_workers_worker_id_fk",
+          "tableFrom": "summary_revisions",
+          "tableTo": "workers",
+          "schemaTo": "pipeline",
+          "columnsFrom": ["worker_id"],
+          "columnsTo": ["worker_id"],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "summary_revisions_job_generation_unique": {
+          "name": "summary_revisions_job_generation_unique",
+          "nullsNotDistinct": false,
+          "columns": ["job_key", "generation"]
+        }
+      },
+      "policies": {},
+      "checkConstraints": {
+        "summary_revisions_digest_check": {
+          "name": "summary_revisions_digest_check",
+          "value": "\"pipeline\".\"summary_revisions\".\"digest\" ~ '^[0-9a-f]{64}$'"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "pipeline.transcript_revisions": {
+      "name": "transcript_revisions",
+      "schema": "pipeline",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "bigint",
+          "primaryKey": true,
+          "notNull": true,
+          "identity": {
+            "type": "always",
+            "name": "transcript_revisions_id_seq",
+            "schema": "pipeline",
+            "increment": "1",
+            "startWith": "1",
+            "minValue": "1",
+            "maxValue": "9223372036854775807",
+            "cache": "1",
+            "cycle": false
+          }
+        },
+        "job_key": {
+          "name": "job_key",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "generation": {
+          "name": "generation",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "lease_epoch": {
+          "name": "lease_epoch",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "video_id": {
+          "name": "video_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "whisper_model": {
+          "name": "whisper_model",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "language": {
+          "name": "language",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "transcript": {
+          "name": "transcript",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "digest": {
+          "name": "digest",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "worker_id": {
+          "name": "worker_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        }
+      },
+      "indexes": {
+        "transcript_revisions_video_id_idx": {
+          "name": "transcript_revisions_video_id_idx",
+          "columns": [
+            {
+              "expression": "video_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "transcript_revisions_job_key_jobs_job_key_fk": {
+          "name": "transcript_revisions_job_key_jobs_job_key_fk",
+          "tableFrom": "transcript_revisions",
+          "tableTo": "jobs",
+          "schemaTo": "pipeline",
+          "columnsFrom": ["job_key"],
+          "columnsTo": ["job_key"],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "transcript_revisions_worker_id_workers_worker_id_fk": {
+          "name": "transcript_revisions_worker_id_workers_worker_id_fk",
+          "tableFrom": "transcript_revisions",
+          "tableTo": "workers",
+          "schemaTo": "pipeline",
+          "columnsFrom": ["worker_id"],
+          "columnsTo": ["worker_id"],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "transcript_revisions_job_generation_unique": {
+          "name": "transcript_revisions_job_generation_unique",
+          "nullsNotDistinct": false,
+          "columns": ["job_key", "generation"]
+        }
+      },
+      "policies": {},
+      "checkConstraints": {
+        "transcript_revisions_digest_check": {
+          "name": "transcript_revisions_digest_check",
+          "value": "\"pipeline\".\"transcript_revisions\".\"digest\" ~ '^[0-9a-f]{64}$'"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "pipeline.workers": {
+      "name": "workers",
+      "schema": "pipeline",
+      "columns": {
+        "worker_id": {
+          "name": "worker_id",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "token_hash": {
+          "name": "token_hash",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "enabled": {
+          "name": "enabled",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": true
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "revoked_at": {
+          "name": "revoked_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "workers_token_hash_unique": {
+          "name": "workers_token_hash_unique",
+          "nullsNotDistinct": false,
+          "columns": ["token_hash"]
+        }
+      },
+      "policies": {},
+      "checkConstraints": {
+        "workers_worker_id_check": {
+          "name": "workers_worker_id_check",
+          "value": "\"pipeline\".\"workers\".\"worker_id\" ~ '^[a-z0-9][a-z0-9-]{0,62}$'"
+        },
+        "workers_token_hash_check": {
+          "name": "workers_token_hash_check",
+          "value": "\"pipeline\".\"workers\".\"token_hash\" ~ '^[0-9a-f]{64}$'"
+        },
+        "workers_revoked_check": {
+          "name": "workers_revoked_check",
+          "value": "\"pipeline\".\"workers\".\"enabled\" = (\"pipeline\".\"workers\".\"revoked_at\" IS NULL)"
+        }
+      },
+      "isRLSEnabled": false
+    }
+  },
+  "enums": {},
+  "schemas": {
+    "discovery": "discovery",
+    "pipeline": "pipeline"
+  },
+  "sequences": {},
+  "roles": {},
+  "policies": {},
+  "views": {},
+  "_meta": {
+    "columns": {},
+    "schemas": {},
+    "tables": {}
+  }
+}

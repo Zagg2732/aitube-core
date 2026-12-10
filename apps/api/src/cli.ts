@@ -1,4 +1,4 @@
-// api 운영 명령 CLI 진입점(main.ts의 HTTP 서버와 나란히): db:migrate·discovery:*·worker:register·worker:revoke·settings:summary-model. 명령마다 필요한 모듈만 Nest 애플리케이션 컨텍스트로 띄운다.
+// api 운영 명령 CLI 진입점(main.ts의 HTTP 서버와 나란히): db:migrate·discovery:*·worker:register·worker:revoke·settings:summary-model·jobs:failed·jobs:retry. 명령마다 필요한 모듈만 Nest 애플리케이션 컨텍스트로 띄운다.
 // 실행: 루트에서 `npm run db:migrate` 등(api 빌드 후 node apps/api/dist/cli.js <명령>)
 import 'reflect-metadata'
 import { type INestApplicationContext, Module, type ModuleMetadata } from '@nestjs/common'
@@ -9,8 +9,13 @@ import { pgErrorCode } from './common/database/db-write.js'
 import { MongoModule } from './common/mongo/mongo.module.js'
 import { DiscoveryModule } from './modules/discovery/discovery.module.js'
 import { type DecisionCounts, DiscoveryService } from './modules/discovery/discovery.service.js'
-import { PipelineSettingsModule, PipelineWorkerModule } from './modules/pipeline/pipeline.module.js'
 import {
+  PipelineFailureModule,
+  PipelineSettingsModule,
+  PipelineWorkerModule,
+} from './modules/pipeline/pipeline.module.js'
+import {
+  PipelineFailureService,
   PipelineSettingsService,
   PipelineWorkerService,
 } from './modules/pipeline/pipeline.service.js'
@@ -22,6 +27,9 @@ export interface CliOutput {
 }
 
 type ContextImports = NonNullable<ModuleMetadata['imports']>
+
+/** jobs:failed 목록의 잡 한 건(서비스 공개 반환형) */
+type FailedJob = Awaited<ReturnType<PipelineFailureService['listFailedJobs']>>[number]
 
 /** 모듈 목록으로 애플리케이션 컨텍스트를 만든다(테스트에서 바꾼다) */
 export type CreateContext = (imports: ContextImports) => Promise<INestApplicationContext>
@@ -38,6 +46,8 @@ const DISCOVERY_IMPORTS = [DatabaseModule, MongoModule, DiscoveryModule]
 const WORKER_IMPORTS = [DatabaseModule, PipelineWorkerModule]
 // pipeline 설정 변경: DB만
 const SETTINGS_IMPORTS = [DatabaseModule, PipelineSettingsModule]
+// FAILED 잡 조회·재시도: DB만(재발행은 outbox 행을 relay가 처리한다)
+const JOBS_IMPORTS = [DatabaseModule, PipelineFailureModule]
 
 /** 명령 이름 → 필요한 모듈 + 실행 함수. 반환값은 종료 코드. */
 export const COMMANDS: Record<string, Command> = {
@@ -129,6 +139,30 @@ export const COMMANDS: Record<string, Command> = {
       return 0
     },
   },
+  'jobs:failed': {
+    imports: JOBS_IMPORTS,
+    async run(app, out) {
+      const failed = await app.get(PipelineFailureService).listFailedJobs()
+      if (failed.length === 0) {
+        out.log('FAILED 잡이 없습니다.')
+        return 0
+      }
+      for (const job of failed) out.log(formatFailedJob(job))
+      out.log(`FAILED 잡 ${failed.length}개. 다시 돌리려면 jobs:retry <jobKey>`)
+      return 0
+    },
+  },
+  'jobs:retry': {
+    imports: JOBS_IMPORTS,
+    params: ['<jobKey>'],
+    async run(app, out, [jobKey]) {
+      const generation = await app.get(PipelineFailureService).retryFailedJob(jobKey)
+      out.log(
+        `잡 ${jobKey}: 세대 ${generation}(attempt 0)으로 다시 대기시켰습니다. relay(ROLE=jobs)가 큐에 발행합니다.`,
+      )
+      return 0
+    },
+  },
 }
 
 export const USAGE = `사용법: node apps/api/dist/cli.js <명령> [인자]\n명령: ${Object.entries(
@@ -195,6 +229,12 @@ function formatErrorMessage(error: unknown): string {
     return `Postgres 쿼리 실패(코드 ${pgErrorCode(error)})`
   }
   return String((error as Error | null)?.message ?? error)
+}
+
+/** 목록 한 줄: jobKey·종류·세대·시도 수·실패 kind(단계)·실패 시각 */
+function formatFailedJob(job: FailedJob): string {
+  const stage = job.failureStage === null ? '' : `@${job.failureStage}`
+  return `${job.jobKey} ${job.kind} g${job.generation} attempt=${job.attempt} ${job.failureKind}${stage} ${job.failedAt.toISOString()}`
 }
 
 function formatDecisionCounts(counts: DecisionCounts): string {

@@ -1,9 +1,15 @@
-import type { DispatchPayload, NormalizedTranscript } from '@aitube/job-contracts'
+import type {
+  DispatchPayload,
+  JobFailureKind,
+  JobFailureStage,
+  NormalizedTranscript,
+} from '@aitube/job-contracts'
 import { Inject, Injectable } from '@nestjs/common'
 import { and, asc, desc, eq, getTableName, isNull, sql } from 'drizzle-orm'
 import { type Database, DB } from '../../../common/database/database.module.js'
 import { DbWriteError, dbWrite, pgErrorCode } from '../../../common/database/db-write.js'
-import type { LeaseState } from '../domain/lease.js'
+import type { FailureState } from '../domain/failure.js'
+import type { ClaimState } from '../domain/lease.js'
 import { dispatchOutbox, jobs, transcriptRevisions, workers } from '../schema/pipeline.schema.js'
 
 export type NewJob = Pick<typeof jobs.$inferInsert, 'jobKey' | 'kind' | 'videoId' | 'params'>
@@ -11,10 +17,43 @@ export type NewJob = Pick<typeof jobs.$inferInsert, 'jobKey' | 'kind' | 'videoId
 type JobRow = typeof jobs.$inferSelect
 
 /** claim·heartbeat·complete가 `FOR UPDATE`로 잠근 잡 행: lease 판정 값과 응답·결과 저장에 필요한 값 */
-export type LockedJob = LeaseState & Pick<JobRow, 'jobKey' | 'kind' | 'videoId' | 'params'>
+export type LockedJob = ClaimState & Pick<JobRow, 'jobKey' | 'kind' | 'videoId' | 'params'>
+
+/** fail이 잠근 잡 행: lease 판정 값과 기록된 실패(재전송 대조) */
+export type FailureLockedJob = FailureState & Pick<JobRow, 'jobKey' | 'failedAt'>
 
 /** 잠근 행에 대한 판정: write면 그 값을 쓰고 커밋, reject면 아무것도 쓰지 않는다 */
 export type LockedDecision<W, R> = { write: W } | { reject: R }
+
+/** 잡을 FAILED로 끝낼 때 쓰는 값(시각은 판정에 쓴 서버 시계 값). lease는 함께 정리한다 */
+export interface JobFailureWrite {
+  failureKind: JobFailureKind
+  failureStage: JobFailureStage | null
+  at: Date
+}
+
+/** claim 판정: 승인(write), 거절(reject), 또는 잡을 FAILED로 끝낸 뒤 거절(fail + reject) */
+export type ClaimDecision<R> = LockedDecision<ClaimWrite, R> | { fail: JobFailureWrite; reject: R }
+
+/** fail 판정: write면 FAILED로 끝내고, replay면 기존 기록을 그대로, reject면 아무것도 쓰지 않는다 */
+export type FailDecision<R> = { write: JobFailureWrite } | { replay: true } | { reject: R }
+
+/** FAILED로 기록된 잡(fail 응답용) */
+export interface FailedJob {
+  jobKey: string
+  generation: number
+  leaseEpoch: number
+  failureKind: JobFailureKind
+  failureStage: JobFailureStage | null
+  failedAt: Date
+}
+
+/** 운영자 목록(jobs:failed)의 FAILED 잡 */
+export type FailedJobSummary = Pick<JobRow, 'jobKey' | 'kind' | 'generation' | 'attempt'> & {
+  failureKind: JobFailureKind
+  failureStage: JobFailureStage | null
+  failedAt: Date
+}
 
 /** claim 성공 때 쓰는 값(시각은 판정에 쓴 서버 시계 값) */
 export interface ClaimWrite {
@@ -38,9 +77,9 @@ export interface LeaseExtension {
   at: Date
 }
 
-type ClaimDecider<R> = (
-  job: LockedJob | null,
-) => LockedDecision<ClaimWrite, R> | Promise<LockedDecision<ClaimWrite, R>>
+type ClaimDecider<R> = (job: LockedJob | null) => ClaimDecision<R> | Promise<ClaimDecision<R>>
+
+type FailDecider<R> = (job: FailureLockedJob | null) => FailDecision<R>
 
 type LeaseDecider<R> = (job: LockedJob | null) => LockedDecision<LeaseExtension, R>
 
@@ -54,6 +93,7 @@ export const lockedJobColumns = {
   params: jobs.params,
   state: jobs.state,
   generation: jobs.generation,
+  attempt: jobs.attempt,
   leaseEpoch: jobs.leaseEpoch,
   leaseTokenHash: jobs.leaseTokenHash,
   leaseOwner: jobs.leaseOwner,
@@ -92,6 +132,7 @@ export class PipelineRepository {
    * 잡 행을 `SELECT … FOR UPDATE`로 잠그고 decide(행 또는 null)의 판정대로 claim한다.
    * 잠금은 커밋까지 유지되므로 같은 잡의 동시 claim·heartbeat는 차례로 판정된다.
    * write면 `state = RUNNING, lease_epoch += 1, attempt += 1`과 새 토큰 해시·소유자·시각을 쓰고 증가 후 값을 돌려준다.
+   * fail이면 같은 트랜잭션에서 잡을 FAILED로 끝내고(lease 정리, 실패 kind·시각) reject를 돌려준다.
    * reject면 아무것도 쓰지 않고 reject를 돌려준다.
    */
   claimJob<R>(
@@ -106,6 +147,10 @@ export class PipelineRepository {
           .where(eq(jobs.jobKey, jobKey))
           .for('update')
         const decision = await decide(job ?? null)
+        if ('fail' in decision) {
+          await tx.update(jobs).set(failedJobValues(decision.fail)).where(eq(jobs.jobKey, jobKey))
+          return { reject: decision.reject }
+        }
         if ('reject' in decision) return { reject: decision.reject }
         const { write } = decision
         const [claimed] = await tx
@@ -164,6 +209,109 @@ export class PipelineRepository {
           .set({ leaseExpiresAt: decision.write.leaseExpiresAt, updatedAt: decision.write.at })
           .where(eq(jobs.jobKey, jobKey))
         return { extended: decision.write }
+      }),
+    )
+  }
+
+  /**
+   * 잡 행을 `SELECT … FOR UPDATE`로 잠그고 decide의 판정대로 잡을 FAILED로 끝낸다(fail). claim·heartbeat·complete와 같은 잠금이다.
+   * write면 lease를 정리하고 실패 kind·단계·시각을 쓴다. replay면 기존 기록을, reject면 아무것도 쓰지 않는다.
+   */
+  failJob<R>(
+    jobKey: string,
+    decide: FailDecider<R>,
+  ): Promise<{ failed: FailedJob; created: boolean } | { reject: R }> {
+    return dbWrite(getTableName(jobs), 'fail', () =>
+      this.#db.transaction(async (tx) => {
+        const [job] = await tx
+          .select({
+            ...lockedJobColumns,
+            failureKind: jobs.failureKind,
+            failureStage: jobs.failureStage,
+            failedAt: jobs.failedAt,
+          })
+          .from(jobs)
+          .where(eq(jobs.jobKey, jobKey))
+          .for('update')
+        const decision = decide(job ?? null)
+        if ('reject' in decision) return { reject: decision.reject }
+        // write·replay면 잡이 있고, replay면 jobs_failed_check가 실패 kind·시각을 보장한다
+        const locked = job as NonNullable<typeof job>
+        if ('replay' in decision) {
+          return {
+            failed: {
+              jobKey,
+              generation: locked.generation,
+              leaseEpoch: locked.leaseEpoch,
+              failureKind: locked.failureKind as JobFailureKind,
+              failureStage: locked.failureStage,
+              failedAt: locked.failedAt as Date,
+            },
+            created: false,
+          }
+        }
+        const { write } = decision
+        await tx.update(jobs).set(failedJobValues(write)).where(eq(jobs.jobKey, jobKey))
+        return {
+          failed: {
+            jobKey,
+            generation: locked.generation,
+            leaseEpoch: locked.leaseEpoch,
+            failureKind: write.failureKind,
+            failureStage: write.failureStage,
+            failedAt: write.at,
+          },
+          created: true,
+        }
+      }),
+    )
+  }
+
+  /** FAILED 잡 목록(최근 실패 순). 운영자 CLI jobs:failed */
+  async listFailedJobs(): Promise<FailedJobSummary[]> {
+    const rows = await dbWrite(getTableName(jobs), '실패 목록 조회', () =>
+      this.#db
+        .select({
+          jobKey: jobs.jobKey,
+          kind: jobs.kind,
+          generation: jobs.generation,
+          attempt: jobs.attempt,
+          failureKind: jobs.failureKind,
+          failureStage: jobs.failureStage,
+          failedAt: jobs.failedAt,
+        })
+        .from(jobs)
+        .where(eq(jobs.state, 'FAILED'))
+        .orderBy(desc(jobs.failedAt), asc(jobs.jobKey)),
+    )
+    // FAILED 행은 jobs_failed_check가 실패 kind·시각을 보장한다
+    return rows as FailedJobSummary[]
+  }
+
+  /**
+   * FAILED 잡을 새 세대로 다시 대기시킨다(운영자 CLI jobs:retry). 한 트랜잭션에서
+   * `state = QUEUED, attempt = 0, generation += 1`, 실패 기록 삭제와 새 세대의 outbox 1행을 쓴다.
+   * 조건부 UPDATE(`WHERE state = 'FAILED'`)가 행을 잠그므로 동시 재시도는 한 번만 성공한다. FAILED가 아니면(없음 포함) null
+   */
+  retryFailedJob(jobKey: string, at: Date): Promise<DispatchPayload | null> {
+    return dbWrite(getTableName(jobs), '재시도', () =>
+      this.#db.transaction(async (tx) => {
+        const [retried] = await tx
+          .update(jobs)
+          .set({
+            state: 'QUEUED',
+            attempt: 0,
+            generation: sql`${jobs.generation} + 1`,
+            failureKind: null,
+            failureStage: null,
+            failedAt: null,
+            updatedAt: at,
+          })
+          .where(and(eq(jobs.jobKey, jobKey), eq(jobs.state, 'FAILED')))
+          .returning({ jobKey: jobs.jobKey, generation: jobs.generation })
+        if (!retried) return null
+        await tx.insert(dispatchOutbox).values(retried)
+        return retried
       }),
     )
   }
@@ -259,6 +407,21 @@ export class PipelineRepository {
       if (error instanceof PublishFailure) throw error.error
       throw new DbWriteError(getTableName(dispatchOutbox), '발행 기록', pgErrorCode(error))
     }
+  }
+}
+
+/** 잡을 FAILED로 끝내는 열 값: lease 정리와 실패 기록(jobs_failed_check) */
+function failedJobValues(write: JobFailureWrite) {
+  return {
+    state: 'FAILED' as const,
+    leaseTokenHash: null,
+    leaseOwner: null,
+    leaseExpiresAt: null,
+    deadlineAt: null,
+    failureKind: write.failureKind,
+    failureStage: write.failureStage,
+    failedAt: write.at,
+    updatedAt: write.at,
   }
 }
 

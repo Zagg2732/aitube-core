@@ -154,11 +154,19 @@ describe('fresh 큐 소비: claim 결과별 BullMQ 처리(실제 Redis)', () => 
 
   it('granted면 실행기가 claim의 lease를 받고, 정상 반환하면 잡을 ACK한다', async () => {
     reply = { status: 200, body: granted }
-    const runner = { run: vi.fn<JobRunner['run']>().mockResolvedValue(undefined) }
+    const runner = { run: vi.fn<JobRunner['run']>().mockResolvedValue('completed') }
     await startConsumer(runner)
     await addJob()
     expect(await waitForSettledState()).toBe('completed')
     expect(runner.run).toHaveBeenCalledWith(granted, expect.any(AbortSignal))
+  })
+
+  it('410 failed(시도 상한·이미 FAILED)면 ACK해 completed로 끝내고 그 잡의 경고 로그를 남긴다', async () => {
+    reply = { status: 410, body: { reason: 'failed' } }
+    await startConsumer()
+    await addJob()
+    expect(await waitForSettledState()).toBe('completed')
+    expect(hasJobLog('warn')).toBe(true)
   })
 
   it('423 lease-active면 응답의 retryAt까지 미룬다', async () => {
@@ -191,7 +199,7 @@ describe('fresh 큐 소비: claim 결과별 BullMQ 처리(실제 Redis)', () => 
 
   it('종료(close)는 새 잡을 받지 않고 진행 중 잡이 끝나기를 기다린 뒤 ACK하고 닫는다', async () => {
     reply = { status: 200, body: granted }
-    const release = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<'completed'>()
     const started = Promise.withResolvers<void>()
     const runner: JobRunner = {
       run: () => {
@@ -211,7 +219,7 @@ describe('fresh 큐 소비: claim 결과별 BullMQ 처리(실제 Redis)', () => 
     await new Promise((resolve) => setTimeout(resolve, HOLD_MS))
     expect(isClosed).toBe(false)
 
-    release.resolve()
+    release.resolve('completed')
     await closing
     expect(await readState()).toBe('completed')
     expect(claims).toHaveLength(1)

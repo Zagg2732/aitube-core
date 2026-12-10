@@ -1,8 +1,13 @@
 // 잡 자식 프로세스 진입점: ChildProcessJobRunner가 잡마다 별도 프로세스 그룹으로 fork한다.
 // 부모가 IPC로 보낸 잡 하나(전사 또는 요약)를 yt2script 실행기로 실행해 결과 객체 하나를 IPC로 돌려준다. lease·워커 토큰은 받지 않는다
-// (complete는 부모가 한다). 실행하지 않았거나 실패하면 결과 없이 0이 아닌 코드로 끝나 잡이 미뤄진다.
+// (complete·fail은 부모가 한다). 실행하지 않았거나 실패하면 실패 kind·단계 메시지(분류할 수 있을 때만)를 보내고 0이 아닌 코드로
+// 끝난다. 영구 실패인지는 부모가 정한다.
 import type { JobChildRequest } from './job-process.client.js'
-import { createYt2scriptJobResult, describeYt2scriptFailure } from './yt2script-job-executor.js'
+import {
+  createYt2scriptJobResult,
+  describeYt2scriptFailure,
+  toJobChildFailure,
+} from './yt2script-job-executor.js'
 
 /** 실행하지 않았거나 실행에 실패했을 때의 종료 코드 */
 const FAILED_EXIT_CODE = 1
@@ -20,6 +25,11 @@ async function sendJobResult(request: JobChildRequest): Promise<void> {
   } catch (error) {
     console.error(describeYt2scriptFailure(error))
     process.exitCode = FAILED_EXIT_CODE
-    process.disconnect?.()
+    const failure = toJobChildFailure(error)
+    if (failure === null) {
+      process.disconnect?.()
+      return
+    }
+    process.send?.(failure, () => process.disconnect?.())
   }
 }

@@ -2,7 +2,7 @@
 // - transcribe: processVideo로 실제 다운로드·전사를 하고 결과 문서에서 전사 결과 계약 필드만 꺼낸다.
 //   도구(yt-dlp·ffmpeg·whisper-cli)는 자식 PATH에서 찾고, 자식 프로세스 그룹 안에서 돈다.
 // - summarize: claim 응답의 실행 입력(제목·전사 세그먼트)으로 summarize를 부른다. Ollama는 yt2script 기본 주소다.
-import type { SummaryResult, TranscriptResult } from '@aitube/job-contracts'
+import type { JobFailureStage, SummaryResult, TranscriptResult } from '@aitube/job-contracts'
 import {
   createFfmpegWavConverter,
   createOllamaGenerator,
@@ -17,7 +17,7 @@ import {
   type VideoId,
   videoUrl,
 } from 'yt2script'
-import type { JobChildRequest } from './job-process.client.js'
+import type { JobChildFailure, JobChildRequest } from './job-process.client.js'
 
 type TranscribeChildRequest = Extract<JobChildRequest, { kind: 'transcribe' }>
 type SummarizeChildRequest = Extract<JobChildRequest, { kind: 'summarize' }>
@@ -27,6 +27,9 @@ const SUPPORTED_WHISPER_MODEL = 'large-v3'
 
 /** 요약 형식 검사 실패 때 다시 요청하는 횟수(첫 요청 포함 최대 3회) */
 const SUMMARY_RETRIES = 2
+
+/** 실행하지 않는 잡의 실패 kind(계약의 영구 실패 kind) */
+const UNSUPPORTED_JOB_FAILURE_KIND = 'unsupported-job'
 
 /** 이 실행기가 실행하지 않는 잡(지원하지 않는 모델). 메시지에는 잡 종류·모델 이름만 싣는다 */
 export class UnsupportedJobError extends Error {
@@ -39,6 +42,22 @@ export function createYt2scriptJobResult(
 ): Promise<TranscriptResult | SummaryResult> {
   if (request.kind === 'summarize') return createSummaryResult(request)
   return createTranscriptResult(request)
+}
+
+/**
+ * 부모에 보낼 실패 kind·단계(메시지·도구 출력 없음). 실행하지 않는 잡은 unsupported-job(단계 없음)이고,
+ * 분류할 수 없는 오류(실행기 버그 등)는 null(메시지 없이 끝나 잡이 미뤄진다)
+ */
+export function toJobChildFailure(error: unknown): JobChildFailure | null {
+  if (error instanceof ProcessingError) {
+    // yt2script 단계 이름은 계약의 단계 목록과 같다(다르면 여기서 타입 오류가 난다)
+    const stage: JobFailureStage | null = error.stage ?? null
+    return { failure: { kind: error.kind, stage } }
+  }
+  if (error instanceof UnsupportedJobError) {
+    return { failure: { kind: UNSUPPORTED_JOB_FAILURE_KIND, stage: null } }
+  }
+  return null
 }
 
 /** 로그용 실패 설명: ProcessingError는 kind·stage만 싣는다(도구 args·stderr·프롬프트·전사 문장 없음) */

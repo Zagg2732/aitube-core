@@ -1,10 +1,11 @@
-// 워커 lease 클라이언트(JobApiClient): 로컬 가짜 api(listen(0, '127.0.0.1'))로 요청 형태, 상태 코드별 결과,
+// 워커 내부 API 클라이언트(JobApiClient): 로컬 가짜 api(listen(0, '127.0.0.1'))로 요청 형태, 상태 코드별 결과,
 // 시간 초과·네트워크 오류 → unavailable, 계약 위반·예상 밖 상태 → 오류, 토큰 미노출을 확인한다.
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import {
   type ClaimGranted,
   type CompleteRequest,
+  type FailRequest,
   summarizeJobKey,
   transcribeJobKey,
 } from '@aitube/job-contracts'
@@ -63,6 +64,7 @@ const completeRequest: CompleteRequest = {
   digest: 'a'.repeat(64),
   result: { source: 'whisper', model: 'large-v3', language: 'ko', segments: [] },
 }
+const failRequest: FailRequest = { ...lease, kind: 'live-stream', stage: 'fetch-video-info' }
 const receipt = {
   jobKey: JOB_KEY,
   generation: 2,
@@ -168,6 +170,8 @@ describe('claim 요청(JobApiClient.claim)', () => {
       { outcome: 'lease-active', retryAt: '2026-12-09T00:02:00.000Z' },
     ],
     [404, { reason: 'not-found' }, { outcome: 'not-found' }],
+    // 410은 claim에만 있는 상태라 본문을 읽는 상태에 더했다
+    [410, { reason: 'failed' }, { outcome: 'failed' }],
     [401, { message: '워커 인증이 필요합니다.' }, { outcome: 'unauthorized' }],
     [429, undefined, { outcome: 'unavailable', cause: 'status', status: 429 }],
     [
@@ -240,6 +244,42 @@ describe('complete 요청(JobApiClient.complete)', () => {
     const error = await catchRejection(createClient().complete(JOB_KEY, completeRequest))
     expect(error).toBeInstanceOf(JobApiError)
     expect(error.message).toContain('complete 응답이 계약과 다릅니다')
+  })
+})
+
+describe('fail 요청(JobApiClient.fail)', () => {
+  it('POST …/fail에 세대·epoch·lease 토큰·kind·단계를 보내고 200 기록 응답을 돌려준다', async () => {
+    const recorded = {
+      jobKey: JOB_KEY,
+      generation: 2,
+      leaseEpoch: 3,
+      kind: failRequest.kind,
+      stage: failRequest.stage,
+      failedAt: '2026-12-10T00:00:00.000Z',
+    }
+    reply = () => ({ status: 200, body: recorded })
+    await expect(createClient().fail(JOB_KEY, failRequest)).resolves.toEqual({
+      outcome: 'recorded',
+      receipt: recorded,
+    })
+
+    const [request] = received
+    expect(request.url).toBe(`/internal/jobs/${JOB_KEY}/fail`)
+    expect(request.headers.authorization).toBe(`Bearer ${SYNTH_TOKEN}`)
+    expect(request.body).toEqual(failRequest)
+  })
+
+  it('409 lease-lost는 rejected로 바꾸고, 계약에 없는 사유(superseded 409)는 오류다', async () => {
+    reply = () => ({ status: 409, body: { reason: 'lease-lost' } })
+    await expect(createClient().fail(JOB_KEY, failRequest)).resolves.toEqual({
+      outcome: 'rejected',
+      reason: 'lease-lost',
+    })
+
+    reply = () => ({ status: 409, body: { reason: 'superseded' } })
+    const error = await catchRejection(createClient().fail(JOB_KEY, failRequest))
+    expect(error).toBeInstanceOf(JobApiError)
+    expect(error.message).toContain('fail 응답이 계약과 다릅니다')
   })
 })
 

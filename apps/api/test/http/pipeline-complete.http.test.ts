@@ -160,6 +160,7 @@ function runningSnapshot(): CompletionSnapshot {
       params: { videoId: 'Synth_vid-1', whisperModel: 'large-v3' },
       state: 'RUNNING',
       generation: 1,
+      attempt: 1,
       leaseEpoch: 1,
       leaseTokenHash: sha256(leaseToken),
       leaseOwner: 'worker-a',

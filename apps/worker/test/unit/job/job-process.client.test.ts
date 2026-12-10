@@ -1,7 +1,7 @@
 // 잡 실행기(ChildProcessJobRunner): 실제 자식 프로세스로 감독과 결과 제출을 확인한다.
 // - 감독: fixture 자식(작업 폴더에 파일을 쓰고 손자 하나를 띄운다)으로 종료 결과, deadline 초과·종료 신호 시 프로세스 그룹 종료
 //   (SIGTERM, 무시하면 SIGKILL), 실행 중 heartbeat, 자식 최소 환경, 잡별 작업 폴더(이름·권한·cwd, 처리 뒤 삭제)
-// - 제출: fixture 자식의 결과 → digest·complete, complete 결과에 따른 반환·오류, 빌드된 기본 진입점(dist job-child.js)의 배선(도구 없는 거절 경로)
+// - 제출: fixture 자식의 결과 → digest·complete, 실패 kind·단계 → 영구 실패면 fail, 응답에 따른 반환·오류
 import { createHash } from 'node:crypto'
 import { mkdirSync, readdirSync, readFileSync, realpathSync } from 'node:fs'
 import path from 'node:path'
@@ -35,7 +35,13 @@ import {
   validWorkerEnv,
 } from '../../support/worker-env.js'
 
-type FixtureMode = 'exit-0' | 'exit-1' | 'hang' | 'ignore-sigterm'
+type FixtureMode =
+  | 'exit-0'
+  | 'exit-1'
+  | 'hang'
+  | 'ignore-sigterm'
+  | 'fail-permanent'
+  | 'fail-retryable'
 
 const FIXTURE = path.resolve(import.meta.dirname, '../../fixtures/job-child.fixture.mjs')
 const LEASE_TOKEN = 'synthLeaseToken_0123456789-abcdefghijABCDEF'
@@ -73,6 +79,7 @@ let dir: string
 let scratchRoot: string
 let heartbeat: ReturnType<typeof vi.fn<JobApiClient['heartbeat']>>
 let complete: ReturnType<typeof vi.fn<JobApiClient['complete']>>
+let fail: ReturnType<typeof vi.fn<JobApiClient['fail']>>
 
 beforeEach(() => {
   dir = makeTempDir()
@@ -90,6 +97,17 @@ beforeEach(() => {
       digest: request.digest,
     },
   }))
+  fail = vi.fn<JobApiClient['fail']>().mockImplementation(async (jobKey, request) => ({
+    outcome: 'recorded',
+    receipt: {
+      jobKey,
+      generation: request.generation,
+      leaseEpoch: request.leaseEpoch,
+      kind: request.kind,
+      stage: request.stage,
+      failedAt: '2026-12-10T00:00:00.000Z',
+    },
+  }))
 })
 
 afterEach(() => {
@@ -105,7 +123,7 @@ describe('잡 실행기: 자식 프로세스 감독', () => {
     const runner = await createFixtureRunner('exit-0')
     await expect(
       runner.run(createLease(FAR_MS, FAR_MS), new AbortController().signal),
-    ).resolves.toBeUndefined()
+    ).resolves.toBe('completed')
     await expectAllGone()
     expect(readdirSync(scratchRoot)).toEqual([])
   })
@@ -213,7 +231,7 @@ describe('잡 실행기: 자식 프로세스 감독', () => {
     heartbeat.mockRejectedValue(new Error('합성 계약 위반'))
     // lease 남은 시간 300ms → 간격 100ms: 자식이 도는 500ms 동안 heartbeat가 나간다
     const lease = createLease(300, FAR_MS)
-    await expect(runner.run(lease, new AbortController().signal)).resolves.toBeUndefined()
+    await expect(runner.run(lease, new AbortController().signal)).resolves.toBe('completed')
     expect(heartbeat).toHaveBeenCalledWith(
       lease.jobKey,
       expect.objectContaining({
@@ -234,7 +252,7 @@ describe('결과 제출: 자식 결과와 complete', () => {
   it('자식이 돌려준 결과를 lease 값·digest와 함께 complete로 보내고 200이면 반환한다', async () => {
     const runner = await createFixtureRunner('exit-0')
     const lease = createLease(FAR_MS, FAR_MS)
-    await expect(runner.run(lease, new AbortController().signal)).resolves.toBeUndefined()
+    await expect(runner.run(lease, new AbortController().signal)).resolves.toBe('completed')
 
     expect(complete).toHaveBeenCalledTimes(1)
     const [jobKey, request] = complete.mock.calls[0]
@@ -257,13 +275,48 @@ describe('결과 제출: 자식 결과와 complete', () => {
   })
 })
 
+describe('결과 제출: 자식의 실패 kind·단계와 fail', () => {
+  it('영구 실패(video-unavailable)면 lease 값과 kind·단계만 fail로 보내고, 200이면 failed를 반환하며 작업 폴더를 지운다', async () => {
+    const runner = await createFixtureRunner('fail-permanent')
+    const lease = createLease(FAR_MS, FAR_MS)
+    await expect(runner.run(lease, new AbortController().signal)).resolves.toBe('failed')
+
+    expect(complete).not.toHaveBeenCalled()
+    expect(fail).toHaveBeenCalledWith(lease.jobKey, {
+      generation: lease.generation,
+      leaseEpoch: lease.leaseEpoch,
+      leaseToken: LEASE_TOKEN,
+      kind: 'video-unavailable',
+      stage: 'fetch-video-info',
+    })
+    expect(readdirSync(scratchRoot)).toEqual([])
+  })
+
+  it('fail이 200이 아니면(거절·api 장애) 오류를 던져 잡을 미루게 한다', async () => {
+    fail.mockResolvedValue({ outcome: 'unavailable', cause: 'network' })
+    const runner = await createFixtureRunner('fail-permanent')
+    await expect(
+      runner.run(createLease(FAR_MS, FAR_MS), new AbortController().signal),
+    ).rejects.toThrow('fail unavailable')
+  })
+
+  it('영구가 아닌 실패(transcription-failed)는 fail·complete 없이 오류를 던진다(미룸, 시도 상한에서 끝난다)', async () => {
+    const runner = await createFixtureRunner('fail-retryable')
+    await expect(
+      runner.run(createLease(FAR_MS, FAR_MS), new AbortController().signal),
+    ).rejects.toThrow('코드 1')
+    expect(fail).not.toHaveBeenCalled()
+    expect(complete).not.toHaveBeenCalled()
+  })
+})
+
 /** 실제 JobModule로 실행기를 조립하고 기동 준비(onModuleInit: 작업 폴더 루트)를 한다(api는 가짜 협력 객체, 자식 진입점은 fixture) */
 async function createRunner(child: WorkerChildConfig): Promise<JobRunner> {
   const moduleRef = await Test.createTestingModule({ imports: [JobModule] })
     .overrideProvider(WORKER_CONFIG)
     .useValue({ child, scratchRoot })
     .overrideProvider(JobApiClient)
-    .useValue({ heartbeat, complete })
+    .useValue({ heartbeat, complete, fail })
     .overrideProvider(JOB_CHILD_ENTRY)
     .useValue(FIXTURE)
     .compile()

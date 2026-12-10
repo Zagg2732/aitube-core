@@ -16,9 +16,15 @@ import {
   JobQueueConsumer,
 } from './client/job-queue.client.js'
 
-/** 잡 실행 포트: claim으로 받은 lease로 잡을 실행한다. 정상 반환이면 BullMQ 잡을 ACK한다. signal은 워커 종료 신호다 */
+/** 잡 실행 결과: completed = complete 영수증을 받음, failed = 영구 실패를 fail로 기록함. 둘 다 ACK한다 */
+export type JobRunOutcome = 'completed' | 'failed'
+
+/**
+ * 잡 실행 포트: claim으로 받은 lease로 잡을 실행한다. 정상 반환(완료·영구 실패 기록)이면 BullMQ 잡을 ACK하고,
+ * 던지면 미룬다. signal은 워커 종료 신호다
+ */
 export interface JobRunner {
-  run(lease: ClaimGranted, signal: AbortSignal): Promise<void>
+  run(lease: ClaimGranted, signal: AbortSignal): Promise<JobRunOutcome>
 }
 
 /** 잡 실행 포트 DI 토큰: `@Inject(JOB_RUNNER) runner: JobRunner` */
@@ -77,12 +83,19 @@ export class JobConsumerService implements OnApplicationBootstrap, BeforeApplica
   ): Promise<JobDisposition> {
     const result = await this.api.claim(payload.jobKey, payload.generation)
     switch (result.outcome) {
-      case 'granted':
-        await this.runner.run(result.lease, signal)
-        this.#logger.log(`${label}: 실행 완료, ACK`)
+      case 'granted': {
+        const outcome = await this.runner.run(result.lease, signal)
+        this.#logger.log(
+          `${label}: ${outcome === 'completed' ? '실행 완료' : '영구 실패 기록'}, ACK`,
+        )
         return ACK
+      }
       case 'superseded':
         this.#logger.log(`${label}: superseded, ACK`)
+        return ACK
+      case 'failed':
+        // 시도 상한·영구 실패로 끝난 잡이다. 운영자 재시도(api CLI jobs:retry)는 새 세대로 다시 발행된다
+        this.#logger.warn(`${label}: failed, ACK`)
         return ACK
       case 'not-found':
         // DB가 기준이다. DB에 없는 잡은 미뤄 둬도 끝나지 않는다

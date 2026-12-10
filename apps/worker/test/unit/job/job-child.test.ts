@@ -1,5 +1,5 @@
 // 잡 자식 진입점(빌드된 dist job-child.js)의 yt2script 실행기: 실행하지 않는 잡과 yt2script 처리 실패는
-// 결과 없이 0이 아닌 코드로 끝나고(부모가 잡을 미룬다), 실패 로그에는 kind·stage만 싣는다.
+// 결과 없이 실패 kind·단계 메시지만 IPC로 보내고 0이 아닌 코드로 끝나며(영구 실패인지는 부모가 정한다), 실패 로그에는 kind·stage만 싣는다.
 // 외부 도구를 쓰지 않게 자식 PATH는 빈 폴더이고 모델 폴더는 빈 임시 폴더다(실제 전사·요약은 test/engine).
 // 요약 잡은 yt2script 기본 Ollama 주소(루프백)에 모델 목록만 묻는다. 합성 모델 이름이라 Ollama가 있어도 없어도 모델 확인에서 끝난다.
 import { fork } from 'node:child_process'
@@ -40,26 +40,26 @@ beforeEach(() => {
 afterEach(() => removeTempDir(dir))
 
 describe('잡 자식: yt2script 실행기', () => {
-  it('large-v3가 아닌 whisper 모델은 yt2script를 부르지 않고 결과 없이 0이 아닌 코드로 끝난다', async () => {
+  it('large-v3가 아닌 whisper 모델은 yt2script를 부르지 않고 unsupported-job(단계 없음)을 알린 뒤 0이 아닌 코드로 끝난다', async () => {
     const run = await runChild(createRequest('transcribe', 'medium'))
     expect(run.code).toBe(1)
-    expect(run.messages).toEqual([])
+    expect(run.messages).toEqual([{ failure: { kind: 'unsupported-job', stage: null } }])
     expect(run.stderr).toContain('medium')
   })
 
-  it('요약 실패(Ollama에 없는 모델)는 결과 없이 0이 아닌 코드로 끝나고 로그에는 kind만 싣는다(제목·전사 문장 없음)', async () => {
+  it('요약 실패(Ollama에 없는 모델)는 kind만 알리고 0이 아닌 코드로 끝나며 로그·메시지에 제목·전사 문장이 없다', async () => {
     const run = await runChild(createRequest('summarize', 'large-v3'))
     expect(run.code).toBe(1)
-    expect(run.messages).toEqual([])
+    expect(run.messages).toEqual([{ failure: { kind: 'tool-missing', stage: null } }])
     expect(run.stderr).toMatch(KIND_LOG_PATTERN)
     expect(run.stderr).not.toContain(SYNTH_TITLE)
     expect(run.stderr).not.toContain(SYNTH_SENTENCE)
   })
 
-  it('yt2script 처리 실패(모델 파일 없음)는 결과 없이 0이 아닌 코드로 끝나고 로그에는 kind·stage만 싣는다(모델 경로 없음)', async () => {
+  it('yt2script 처리 실패(모델 파일 없음)는 kind·stage만 알리고 0이 아닌 코드로 끝나며 로그·메시지에 모델 경로가 없다', async () => {
     const run = await runChild(createRequest('transcribe', 'large-v3'))
     expect(run.code).toBe(1)
-    expect(run.messages).toEqual([])
+    expect(run.messages).toEqual([{ failure: { kind: 'tool-missing', stage: 'check-model' } }])
     expect(run.stderr).toMatch(FAILURE_LOG_PATTERN)
     expect(run.stderr).not.toContain(modelsDir)
   })

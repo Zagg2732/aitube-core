@@ -6,6 +6,7 @@ import { LEASE_CLOCK, systemClock } from './domain/lease.js'
 import { PipelineController, PipelineInternalController } from './pipeline.controller.js'
 import {
   PipelineCompletionService,
+  PipelineFailureService,
   PipelineLeaseService,
   PipelineRelayService,
   PipelineService,
@@ -20,7 +21,7 @@ import { PipelineSettingsRepository } from './repository/pipeline-settings.repos
 const clockProvider = { provide: LEASE_CLOCK, useValue: systemClock }
 
 /**
- * api 역할: 잡 제출 HTTP(관리자)와 워커 내부 API(claim·heartbeat·complete, 워커 토큰). 큐(Redis)를 쓰지 않는다.
+ * api 역할: 잡 제출 HTTP(관리자)와 워커 내부 API(claim·heartbeat·complete·fail, 워커 토큰). 큐(Redis)를 쓰지 않는다.
  * summarize claim의 실행 입력 제목은 discovery의 DiscoveryVideoModule(DiscoveryVideoService)로 읽는다.
  * DB 토큰은 전역 DatabaseModule이, 관리자 세션 검증기는 전역 AdminAuthModule이 제공한다. lease 설정은 이 모듈이 만들어질 때 읽는다.
  */
@@ -32,12 +33,20 @@ const clockProvider = { provide: LEASE_CLOCK, useValue: systemClock }
     PipelineLeaseService,
     PipelineWorkerService,
     PipelineCompletionService,
+    PipelineFailureService,
     PipelineRepository,
     JobCompletionRepository,
     clockProvider,
   ],
 })
 export class PipelineModule {}
+
+/** CLI(jobs:failed·jobs:retry): FAILED 잡 조회·재시도만. HTTP·lease 설정·큐 없음(재발행은 outbox 행으로 relay가 한다) */
+@Module({
+  providers: [PipelineFailureService, PipelineRepository, clockProvider],
+  exports: [PipelineFailureService],
+})
+export class PipelineFailureModule {}
 
 /** CLI(worker:register·worker:revoke): 워커 등록·폐기만. HTTP·lease 설정·큐 없음 */
 @Module({

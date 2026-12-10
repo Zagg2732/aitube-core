@@ -204,6 +204,7 @@ function runningLease() {
   return {
     state: 'RUNNING',
     generation: 1,
+    attempt: 2,
     leaseEpoch: 2,
     leaseTokenHash: sha256(leaseToken),
     leaseOwner: 'worker-a',

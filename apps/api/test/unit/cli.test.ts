@@ -16,11 +16,14 @@ import { MongoModule } from '../../src/common/mongo/mongo.module.js'
 import { DiscoveryModule } from '../../src/modules/discovery/discovery.module.js'
 import { DiscoveryService } from '../../src/modules/discovery/discovery.service.js'
 import {
+  PipelineFailureModule,
   PipelineSettingsModule,
   PipelineWorkerModule,
 } from '../../src/modules/pipeline/pipeline.module.js'
 import {
+  JobRetryError,
   PipelineCompletionService,
+  PipelineFailureService,
   PipelineLeaseService,
   PipelineSettingsError,
   PipelineSettingsService,
@@ -36,7 +39,10 @@ const COMMAND_SECRET_PATTERN = /synthClosePw|synth-close-cause|synth-command-cau
 
 type FakeService = Partial<
   Record<
-    keyof DiscoveryService | keyof PipelineWorkerService | keyof PipelineSettingsService,
+    | keyof DiscoveryService
+    | keyof PipelineWorkerService
+    | keyof PipelineSettingsService
+    | keyof PipelineFailureService,
     unknown
   >
 >
@@ -60,7 +66,7 @@ describe('CLI 명령 분기', () => {
     },
   )
 
-  it('일곱 명령을 인식하고 명령별 모듈 구성만으로 실제 배선이 완성된다(db:migrate는 DB만·HTTP·Mongo·YouTube 설정 불필요, discovery는 DB·Mongo·DiscoveryService)', async () => {
+  it('아홉 명령을 인식하고 명령별 모듈 구성만으로 실제 배선이 완성된다(db:migrate는 DB만·HTTP·Mongo·YouTube 설정 불필요, discovery는 DB·Mongo·DiscoveryService)', async () => {
     expect(new Set(Object.keys(COMMANDS))).toEqual(
       new Set([
         'db:migrate',
@@ -70,6 +76,8 @@ describe('CLI 명령 분기', () => {
         'worker:register',
         'worker:revoke',
         'settings:summary-model',
+        'jobs:failed',
+        'jobs:retry',
       ]),
     )
     expect(USAGE).toContain('worker:register <워커ID>')
@@ -246,6 +254,91 @@ describe('CLI 설정 명령(settings:summary-model)', () => {
       previous: 'gemma4:12b',
       current: 'org/model-v2.1:7b',
     })
+  })
+})
+
+describe('CLI 잡 실패 명령(jobs:failed·jobs:retry)', () => {
+  it('DB와 실패 모듈만 쓰고, HTTP·Mongo·YouTube·Redis·lease 설정이 잘못되거나 없어도 실제 배선이 완성된다', async () => {
+    for (const name of ['jobs:failed', 'jobs:retry']) {
+      expect(new Set(COMMANDS[name].imports)).toEqual(
+        new Set([DatabaseModule, PipelineFailureModule]),
+      )
+    }
+    expect(COMMANDS['jobs:retry'].params).toEqual(['<jobKey>'])
+    vi.stubEnv('PORT', 'not-a-port')
+    vi.stubEnv('LEASE_TTL_MS', 'not-a-number')
+    vi.stubEnv('REDIS_URL', '')
+    let jobs: TestingModule | undefined
+    try {
+      jobs = await Test.createTestingModule({ imports: COMMANDS['jobs:retry'].imports }).compile()
+      expect(jobs.get(PipelineFailureService)).toBeInstanceOf(PipelineFailureService)
+      expect(() => jobs?.get(PipelineLeaseService)).toThrow()
+      for (const token of [HTTP_CONFIG, MONGO_CONFIG, YOUTUBE_CONFIG, REDIS_CONFIG, LEASE_CONFIG]) {
+        expect(() => jobs?.get(token)).toThrow()
+      }
+    } finally {
+      await jobs?.close()
+      vi.unstubAllEnvs()
+    }
+  })
+
+  it('jobs:failed는 잡마다 jobKey·종류·세대·시도·kind(@단계)·실패 시각 한 줄과 합계를, 없으면 없음을 출력한다', async () => {
+    const listed = output()
+    const listFailedJobs = vi.fn(async () => [
+      {
+        jobKey: 'transcribe-Synth_vid-1-large-v3',
+        kind: 'transcribe' as const,
+        generation: 2,
+        attempt: 1,
+        failureKind: 'video-unavailable' as const,
+        failureStage: 'fetch-video-info' as const,
+        failedAt: new Date('2026-12-10T01:00:00.000Z'),
+      },
+      {
+        jobKey: 'transcribe-Synth_vid-2-large-v3',
+        kind: 'transcribe' as const,
+        generation: 1,
+        attempt: 3,
+        failureKind: 'attempts-exhausted' as const,
+        failureStage: null,
+        failedAt: new Date('2026-12-10T00:00:00.000Z'),
+      },
+    ])
+    expect(await runCli(['jobs:failed'], listed.out, fakeContext({ listFailedJobs }).create)).toBe(
+      0,
+    )
+    expect(listed.lines.log).toEqual([
+      'transcribe-Synth_vid-1-large-v3 transcribe g2 attempt=1 video-unavailable@fetch-video-info 2026-12-10T01:00:00.000Z',
+      'transcribe-Synth_vid-2-large-v3 transcribe g1 attempt=3 attempts-exhausted 2026-12-10T00:00:00.000Z',
+      'FAILED 잡 2개. 다시 돌리려면 jobs:retry <jobKey>',
+    ])
+
+    const empty = output()
+    const none = fakeContext({ listFailedJobs: async () => [] })
+    expect(await runCli(['jobs:failed'], empty.out, none.create)).toBe(0)
+    expect(empty.lines.log).toEqual(['FAILED 잡이 없습니다.'])
+  })
+
+  it('jobs:retry는 새 세대를 출력하고 exit 0, FAILED가 아니면 서비스 거절 메시지 한 줄 + exit 1', async () => {
+    const ok = output()
+    const retryFailedJob = vi.fn(async () => 3)
+    expect(
+      await runCli(['jobs:retry', 'job-a'], ok.out, fakeContext({ retryFailedJob }).create),
+    ).toBe(0)
+    expect(retryFailedJob).toHaveBeenCalledWith('job-a')
+    expect(ok.lines.log).toEqual([
+      '잡 job-a: 세대 3(attempt 0)으로 다시 대기시켰습니다. relay(ROLE=jobs)가 큐에 발행합니다.',
+    ])
+
+    const failed = output()
+    const message = 'FAILED 상태의 잡이 아닙니다(없거나 다른 상태): job-b'
+    const { create } = fakeContext({
+      retryFailedJob: async () => {
+        throw new JobRetryError(message)
+      },
+    })
+    expect(await runCli(['jobs:retry', 'job-b'], failed.out, create)).toBe(1)
+    expect(failed.lines.error).toEqual([message])
   })
 })
 

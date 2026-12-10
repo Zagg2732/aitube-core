@@ -26,3 +26,10 @@ npm run verify:queue    # 격리 Postgres·Redis로 큐 테스트(test/db/*.queu
 npm run db:generate     # 스키마 → apps/api/drizzle SQL 생성(DB 접속 없음)
 npm run -w @aitube/api test -- test/unit/architecture.test.ts   # 구조 규칙만
 ```
+
+운영 CLI(빌드 후 `node --env-file-if-exists=.env.local apps/api/dist/cli.js <명령>`, 명령 목록은 인자 없이 실행하면 나온다):
+
+```sh
+node apps/api/dist/cli.js jobs:failed             # FAILED 잡 목록(jobKey·종류·세대·attempt·kind@단계·실패 시각)
+node apps/api/dist/cli.js jobs:retry <jobKey>     # FAILED 잡을 새 세대·attempt 0으로 다시 대기(outbox → relay 발행)
+```

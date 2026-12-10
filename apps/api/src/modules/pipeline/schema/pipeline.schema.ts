@@ -1,7 +1,11 @@
 // Postgres `pipeline` 스키마 테이블 정의(Drizzle). 마이그레이션 SQL은 drizzle-kit generate로 apps/api/drizzle/에 만든다.
 import {
+  JOB_FAILURE_KINDS,
+  JOB_FAILURE_STAGES,
   JOB_KEY_MAX_LENGTH,
   JOB_KINDS,
+  type JobFailureKind,
+  type JobFailureStage,
   type JobKind,
   type JobParams,
   MODEL_NAME_MAX_LENGTH,
@@ -37,10 +41,10 @@ interface JobParamsColumns {
 export const pipelineSchema = pgSchema('pipeline')
 
 /**
- * 잡 상태. QUEUED = 실행 대기, RUNNING = 워커가 lease를 받아 실행 중, COMPLETED = complete가 결과·영수증을 기록함(종료).
- * 실패 상태는 19 이후.
+ * 잡 상태. QUEUED = 실행 대기, RUNNING = 워커가 lease를 받아 실행 중, COMPLETED = complete가 결과·영수증을 기록함(종료),
+ * FAILED = 영구 실패(fail)나 claim 시도 상한으로 끝남(종료, 운영자 재시도 CLI jobs:retry만 새 세대 QUEUED로 되돌린다).
  */
-export const JOB_STATES = ['QUEUED', 'RUNNING', 'COMPLETED'] as const
+export const JOB_STATES = ['QUEUED', 'RUNNING', 'COMPLETED', 'FAILED'] as const
 
 /**
  * 등록된 워커(내부 API 인증). 토큰 원문은 저장하지 않고 SHA-256 해시(hex)만 둔다. 원문은 등록 CLI가 한 번만 출력한다.
@@ -87,6 +91,11 @@ export const jobs = pipelineSchema.table(
     /** claim 때 정하는 절대 기한(연장 불가) */
     deadlineAt: timestamptz('deadline_at'),
     claimedAt: timestamptz('claimed_at'),
+    /** FAILED의 실패 kind(@aitube/job-contracts JOB_FAILURE_KINDS). 오류 원문은 저장하지 않는다 */
+    failureKind: text('failure_kind').$type<JobFailureKind>(),
+    /** FAILED의 실패 단계(JOB_FAILURE_STAGES). 단계 없는 실패(입력 거절·시도 상한)는 NULL */
+    failureStage: text('failure_stage').$type<JobFailureStage>(),
+    failedAt: timestamptz('failed_at'),
     createdAt: timestamptz('created_at').notNull().defaultNow(),
     updatedAt: timestamptz('updated_at').notNull().defaultNow(),
   },
@@ -119,6 +128,22 @@ export const jobs = pipelineSchema.table(
     check(
       'jobs_completed_lease_check',
       sql`${table.state} <> 'COMPLETED' OR (${table.leaseTokenHash} IS NULL AND ${table.leaseOwner} IS NULL AND ${table.leaseExpiresAt} IS NULL AND ${table.deadlineAt} IS NULL)`,
+    ),
+    // FAILED면 lease를 정리하고 실패 kind·시각을 남긴다. epoch·claimed_at은 이력으로 남긴다
+    check(
+      'jobs_failed_check',
+      sql`${table.state} <> 'FAILED' OR (${table.leaseTokenHash} IS NULL AND ${table.leaseOwner} IS NULL AND ${table.leaseExpiresAt} IS NULL AND ${table.deadlineAt} IS NULL AND ${table.failureKind} IS NOT NULL AND ${table.failedAt} IS NOT NULL)`,
+    ),
+    // FAILED가 아니면 실패 기록이 없다(재시도가 지운다)
+    check(
+      'jobs_failure_cleared_check',
+      sql`${table.state} = 'FAILED' OR (${table.failureKind} IS NULL AND ${table.failureStage} IS NULL AND ${table.failedAt} IS NULL)`,
+    ),
+    // NULL IN (…)은 NULL이라 CHECK를 통과한다: 값이 있을 때만 목록을 강제한다
+    check('jobs_failure_kind_check', sql`${table.failureKind} IN (${inList(JOB_FAILURE_KINDS)})`),
+    check(
+      'jobs_failure_stage_check',
+      sql`${table.failureStage} IN (${inList(JOB_FAILURE_STAGES)})`,
     ),
   ],
 )

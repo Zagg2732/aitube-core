@@ -75,12 +75,16 @@ describe('워커 lease 계약', () => {
     expect(heartbeatResponseSchema.parse(response)).toEqual(response)
   })
 
-  it('거절 사유와 상태 코드: superseded 409, lease-active 423(retryAt 필수), lease-lost 409, not-found 404', () => {
+  it('거절 사유와 상태 코드: superseded 409, lease-active 423(retryAt 필수), lease-lost 409, not-found 404, failed 410', () => {
     expect(LEASE_REJECTION_STATUS).toEqual({
       superseded: 409,
       'lease-active': 423,
       'lease-lost': 409,
       'not-found': 404,
+      failed: 410,
+    })
+    expect(leaseRejectionSchema.parse({ reason: LEASE_REJECTIONS.failed })).toEqual({
+      reason: 'failed',
     })
     expect(leaseRejectionSchema.safeParse({ reason: LEASE_REJECTIONS.leaseActive }).success).toBe(
       false,

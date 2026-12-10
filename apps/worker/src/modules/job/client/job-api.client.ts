@@ -1,4 +1,4 @@
-// api 내부 API(POST /internal/jobs/:jobKey/claim·heartbeat·complete) 클라이언트. 계약·결과 규칙은
+// api 내부 API(POST /internal/jobs/:jobKey/claim·heartbeat·complete·fail) 클라이언트. 계약·결과 규칙은
 // docs/standards/backend-structure.md §12에 있다. 토큰(워커 Bearer·lease 토큰) 원문은 로그·오류에 싣지 않는다.
 import {
   type ClaimGranted,
@@ -9,6 +9,12 @@ import {
   claimGrantedSchema,
   completeReceiptSchema,
   completeRejectionSchema,
+  FAIL_REJECTION_STATUS,
+  type FailReceipt,
+  type FailRejection,
+  type FailRequest,
+  failReceiptSchema,
+  failRejectionSchema,
   type HeartbeatRequest,
   heartbeatResponseSchema,
   LEASE_REJECTION_STATUS,
@@ -34,8 +40,10 @@ export interface JobApiUnauthorized {
 export type ClaimResult =
   /** 실행한다. lease는 요청한 jobKey·세대와 같다 */
   | { outcome: 'granted'; lease: ClaimGranted }
-  /** 세대가 바뀌었거나 잡이 끝났다. BullMQ 잡을 ACK해도 되는 유일한 결과 */
+  /** 세대가 바뀌었거나 잡이 끝났다. BullMQ 잡을 ACK한다 */
   | { outcome: 'superseded' }
+  /** 잡이 실패로 끝났다(시도 상한 도달 또는 이미 FAILED). BullMQ 잡을 ACK한다 */
+  | { outcome: 'failed' }
   /** 다른 lease가 유효하다. ACK하지 않고 retryAt(서버 시계)까지 미룬다 */
   | { outcome: 'lease-active'; retryAt: string }
   | { outcome: 'not-found' }
@@ -61,7 +69,16 @@ export type CompleteResult =
   | JobApiUnauthorized
   | JobApiUnavailable
 
-type Operation = 'claim' | 'heartbeat' | 'complete'
+/** fail 결과 */
+export type FailResult =
+  /** 실패가 기록됐다(잡 FAILED). BullMQ 잡을 ACK한다 */
+  | { outcome: 'recorded'; receipt: FailReceipt }
+  /** 계약의 거절 사유(lease-lost·not-found) */
+  | { outcome: 'rejected'; reason: FailRejection }
+  | JobApiUnauthorized
+  | JobApiUnavailable
+
+type Operation = 'claim' | 'heartbeat' | 'complete' | 'fail'
 
 /** 결과 판정에 본문을 쓰는 api 응답(본문까지 시간 상한 안에서 다 읽은 것) */
 interface ApiResponse {
@@ -77,6 +94,7 @@ const BODY_STATUSES = new Set<number>([
   HttpStatus.OK,
   HttpStatus.NOT_FOUND,
   HttpStatus.CONFLICT,
+  HttpStatus.GONE,
   HttpStatus.LOCKED,
   HttpStatus.UNPROCESSABLE_ENTITY,
 ])
@@ -116,6 +134,8 @@ export class JobApiClient {
         return { outcome: 'lease-active', retryAt: rejection.retryAt }
       case LEASE_REJECTIONS.notFound:
         return { outcome: 'not-found' }
+      case LEASE_REJECTIONS.failed:
+        return { outcome: 'failed' }
       default:
         throw this.#createContractError('claim', jobKey, response.status, rejection.reason)
     }
@@ -158,7 +178,23 @@ export class JobApiClient {
     return { outcome: 'rejected', reason: parsed.data.reason }
   }
 
-  /** POST 하나. 네트워크 오류·시간 초과(본문 읽기 포함)는 unavailable, 200·404·409·422·423은 본문과 함께 돌려준다 */
+  /** 영구 실패 기록: claim에서 받은 세대·epoch·lease 토큰과 실패 kind·단계 */
+  async fail(jobKey: string, request: FailRequest): Promise<FailResult> {
+    const response = await this.#post('fail', jobKey, request)
+    if ('outcome' in response) return response
+    if (response.status === HttpStatus.OK) {
+      const parsed = failReceiptSchema.safeParse(response.body)
+      if (!parsed.success) throw this.#createContractError('fail', jobKey, response.status)
+      return { outcome: 'recorded', receipt: parsed.data }
+    }
+    const parsed = failRejectionSchema.safeParse(response.body)
+    if (!parsed.success || FAIL_REJECTION_STATUS[parsed.data.reason] !== response.status) {
+      throw this.#createContractError('fail', jobKey, response.status, parsed.data?.reason)
+    }
+    return { outcome: 'rejected', reason: parsed.data.reason }
+  }
+
+  /** POST 하나. 네트워크 오류·시간 초과(본문 읽기 포함)는 unavailable, 200·404·409·410·422·423은 본문과 함께 돌려준다 */
   async #post(operation: Operation, jobKey: string, body: object): Promise<PostResult> {
     const signal = AbortSignal.timeout(this.config.api.timeoutMs)
     let response: Response
@@ -216,7 +252,7 @@ export class JobApiClient {
     return { outcome: 'unavailable', cause }
   }
 
-  /** 404·409·423 본문을 계약의 거절 형태로 읽고, 사유가 계약의 상태 코드(LEASE_REJECTION_STATUS)와 맞는지 확인한다 */
+  /** 404·409·410·423 본문을 계약의 거절 형태로 읽고, 사유가 계약의 상태 코드(LEASE_REJECTION_STATUS)와 맞는지 확인한다 */
   #parseRejection(operation: Operation, jobKey: string, response: ApiResponse): LeaseRejectionBody {
     const parsed = leaseRejectionSchema.safeParse(response.body)
     if (!parsed.success) throw this.#createContractError(operation, jobKey, response.status)

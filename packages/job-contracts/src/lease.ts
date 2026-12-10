@@ -3,7 +3,9 @@
 //
 // 상태 코드별 워커 동작:
 // - 200 granted: 실행한다. leaseToken은 이 응답에서 한 번만 온다(서버는 해시만 저장).
-// - 409 superseded(claim): 세대가 바뀌었거나 잡이 끝났다. BullMQ 잡을 ACK해도 되는 유일한 응답.
+// - 409 superseded(claim): 세대가 바뀌었거나 잡이 끝났다. BullMQ 잡을 ACK한다.
+// - 410 failed(claim): 잡이 실패로 끝났다(이번 claim이 시도 상한에 닿아 FAILED로 바꿨거나 이미 FAILED). BullMQ 잡을 ACK한다.
+//   다시 돌리려면 운영자가 새 세대로 재시도한다(api CLI jobs:retry).
 // - 423 lease-active(claim): 다른 lease가 유효하다. ACK하지 않고 retryAt까지 미룬다(attempt 미소비).
 // - 404 not-found(claim·heartbeat): 잡이 없다.
 // - 409 lease-lost(heartbeat): lease를 잃었다. 즉시 실행을 멈춘다(어떤 조건이 틀렸는지는 응답에 없다).
@@ -42,14 +44,19 @@ export const LEASE_REJECTIONS = {
   leaseActive: 'lease-active',
   leaseLost: 'lease-lost',
   notFound: 'not-found',
+  failed: 'failed',
 } as const
 
-/** 사유별 HTTP 상태 코드 */
+/**
+ * 사유별 HTTP 상태 코드. failed는 410(Gone): 잡이 끝났다는 점은 superseded(409)와 같지만, 운영자가 재시도할 때까지
+ * 이 잡을 다시 실행할 수 없다는 뜻이라 상태 코드로도 구분한다(워커는 사유와 상태 코드가 맞는지 확인한다)
+ */
 export const LEASE_REJECTION_STATUS: Readonly<Record<LeaseRejection, number>> = {
   superseded: 409,
   'lease-active': 423,
   'lease-lost': 409,
   'not-found': 404,
+  failed: 410,
 }
 
 const generationSchema = dispatchPayloadSchema.shape.generation
@@ -115,4 +122,5 @@ export const leaseRejectionSchema = z.discriminatedUnion('reason', [
   z.strictObject({ reason: z.literal(LEASE_REJECTIONS.leaseActive), retryAt: instantSchema }),
   z.strictObject({ reason: z.literal(LEASE_REJECTIONS.leaseLost) }),
   z.strictObject({ reason: z.literal(LEASE_REJECTIONS.notFound) }),
+  z.strictObject({ reason: z.literal(LEASE_REJECTIONS.failed) }),
 ])

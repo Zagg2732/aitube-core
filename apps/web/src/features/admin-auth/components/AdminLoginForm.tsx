@@ -1,18 +1,18 @@
 'use client'
 
 import { useActionState } from 'react'
-import type { LoginFormState } from '../api/admin-auth'
+import { CREDENTIAL_MAX_LENGTH, type LoginFormState } from '../api/admin-auth'
 
 interface AdminLoginFormProps {
   /** 로그인 서버 액션(app에서 주입) */
   action: (state: LoginFormState, formData: FormData) => Promise<LoginFormState>
 }
 
-const inputClass =
+const INPUT_CLASS_NAME =
   'rounded-md border border-zinc-300 px-3 py-2 text-sm dark:border-zinc-700 dark:bg-zinc-900'
 
 export function AdminLoginForm({ action }: AdminLoginFormProps) {
-  const [state, formAction, pending] = useActionState(action, undefined)
+  const [state, formAction, isPending] = useActionState(action, undefined)
 
   return (
     <form action={formAction} className="flex w-full max-w-sm flex-col gap-4">
@@ -22,8 +22,8 @@ export function AdminLoginForm({ action }: AdminLoginFormProps) {
           name="username"
           autoComplete="username"
           required
-          maxLength={256}
-          className={inputClass}
+          maxLength={CREDENTIAL_MAX_LENGTH}
+          className={INPUT_CLASS_NAME}
         />
       </label>
       <label className="flex flex-col gap-1 text-sm">
@@ -33,8 +33,8 @@ export function AdminLoginForm({ action }: AdminLoginFormProps) {
           type="password"
           autoComplete="current-password"
           required
-          maxLength={256}
-          className={inputClass}
+          maxLength={CREDENTIAL_MAX_LENGTH}
+          className={INPUT_CLASS_NAME}
         />
       </label>
       {state && (
@@ -44,10 +44,10 @@ export function AdminLoginForm({ action }: AdminLoginFormProps) {
       )}
       <button
         type="submit"
-        disabled={pending}
+        disabled={isPending}
         className="rounded-md bg-zinc-900 px-3 py-2 text-sm font-medium text-white disabled:opacity-50 dark:bg-zinc-100 dark:text-zinc-900"
       >
-        {pending ? '로그인 중…' : '로그인'}
+        {isPending ? '로그인 중…' : '로그인'}
       </button>
     </form>
   )

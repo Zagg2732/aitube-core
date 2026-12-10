@@ -5,7 +5,7 @@ import { fetchDiscoveryPreview } from '@/features/discovery/api/discovery-previe
 import { ReviewQueue } from '@/features/discovery/components/ReviewQueue'
 import { parseReviewTab } from '@/features/discovery/components/review-tabs'
 import { StageTabs } from '@/features/discovery/components/StageTabs'
-import { stageCounts } from '@/features/discovery/components/stage-tabs'
+import { countJudgmentStages } from '@/features/discovery/components/stage-tabs'
 import { loadReviewHistoryAction, reviewChannelAction } from '../discovery/actions'
 
 // 빌드 때 API를 부르지 않고 매 요청마다 새로 조회한다.
@@ -21,7 +21,10 @@ export default async function ReviewPage({ searchParams }: PageProps<'/admin/rev
 
   return (
     <div className="flex max-w-3xl flex-col gap-6">
-      <StageTabs current="second" counts={result.ok ? stageCounts(result.data) : undefined} />
+      <StageTabs
+        current="second"
+        counts={result.ok ? countJudgmentStages(result.data) : undefined}
+      />
       <h1 className="text-2xl font-semibold tracking-tight">2차 판정 (사용자)</h1>
       <ReviewQueue
         result={result}

@@ -5,21 +5,21 @@ import { Suspense } from 'react'
 import {
   ADMIN_LOGIN_PATH,
   ADMIN_SESSION_COOKIE,
-  checkAdminSession,
+  fetchAdminSessionState,
 } from '@/features/admin-auth/api/admin-auth'
 import { CHANNEL_JUDGMENT_NAV } from '@/features/discovery/components/stage-tabs'
 import { QuotaConsoleLink } from '@/features/quota/components/QuotaConsoleLink'
 import { logoutAction } from '../login/actions'
 
 // '승인 검토'는 채널 판정의 2차 판정(/admin/review)으로 대체됐다
-const UPCOMING = ['알림', '통계']
+const UPCOMING_NAV_LABELS = ['알림', '통계']
 
 /**
  * 로그인이 필요한 관리자 화면. 세션이 없거나 무효면 로그인으로 보낸다.
  * 레이아웃은 클라이언트 이동 때 다시 실행되지 않으므로, 각 페이지도 데이터 요청의 401로 다시 확인한다(실제 보호는 Nest API).
  */
 export default async function ProtectedAdminLayout({ children }: LayoutProps<'/admin'>) {
-  const session = await checkAdminSession((await cookies()).get(ADMIN_SESSION_COOKIE)?.value)
+  const session = await fetchAdminSessionState((await cookies()).get(ADMIN_SESSION_COOKIE)?.value)
   if (session === 'invalid') redirect(ADMIN_LOGIN_PATH)
 
   return (
@@ -35,7 +35,7 @@ export default async function ProtectedAdminLayout({ children }: LayoutProps<'/a
           >
             {CHANNEL_JUDGMENT_NAV.label}
           </Link>
-          {UPCOMING.map((label) => (
+          {UPCOMING_NAV_LABELS.map((label) => (
             <span key={label} className="flex justify-between px-3 py-2 text-zinc-400">
               {label}
               <span className="text-xs">예정</span>

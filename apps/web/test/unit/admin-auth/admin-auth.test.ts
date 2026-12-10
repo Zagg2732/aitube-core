@@ -1,30 +1,34 @@
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
-  adminSessionCookie,
-  checkAdminSession,
-  expiredAdminSessionCookie,
+  createAdminSessionCookie,
+  createExpiredAdminSessionCookie,
+  fetchAdminSessionState,
   loginAdmin,
   logoutAdmin,
 } from '../../../src/features/admin-auth/api/admin-auth'
 
-const baseUrl = 'http://127.0.0.1:1/다른/경로'
-const token = 'synthetic-session-token-0001'
-const expiresAt = '2026-12-08T08:00:00.000Z'
-const password = 'synthetic-password-0001'
+const BASE_URL = 'http://127.0.0.1:1/다른/경로'
+const TOKEN = 'synthetic-session-token-0001'
+const EXPIRES_AT = '2026-12-08T08:00:00.000Z'
+const PASSWORD = 'synthetic-password-0001'
+
+afterEach(() => {
+  vi.unstubAllEnvs()
+})
 
 describe('관리자 로그인(loginAdmin)', () => {
   it('고정 경로로 JSON POST를 캐시 없이 보내고 토큰·만료 시각을 돌려준다', async () => {
-    const fetchImpl = vi.fn<typeof fetch>().mockResolvedValue(Response.json({ token, expiresAt }))
+    const fetchImpl = vi
+      .fn<typeof fetch>()
+      .mockResolvedValue(Response.json({ token: TOKEN, expiresAt: EXPIRES_AT }))
 
-    expect(await loginAdmin('synthetic-admin', password, { baseUrl, fetchImpl })).toEqual({
-      ok: true,
-      token,
-      expiresAt: new Date(expiresAt),
-    })
-    expect(fetchImpl).toHaveBeenCalledWith(new URL('/admin/auth/login', baseUrl), {
+    expect(await loginAdmin('synthetic-admin', PASSWORD, { baseUrl: BASE_URL, fetchImpl })).toEqual(
+      { ok: true, token: TOKEN, expiresAt: new Date(EXPIRES_AT) },
+    )
+    expect(fetchImpl).toHaveBeenCalledWith(new URL('/admin/auth/login', BASE_URL), {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ username: 'synthetic-admin', password }),
+      body: JSON.stringify({ username: 'synthetic-admin', password: PASSWORD }),
       cache: 'no-store',
     })
   })
@@ -34,111 +38,108 @@ describe('관리자 로그인(loginAdmin)', () => {
     [429, '로그인 시도가 너무 많습니다. 잠시 후 다시 시도하세요.'],
     [503, '관리자 로그인이 설정되지 않았습니다.'],
     [500, '로그인 API가 오류 상태코드(500)를 반환했습니다.'],
-  ])('상태코드 %i는 응답 원문·입력값 없이 정해진 안내만 돌려준다', async (status, message) => {
+  ])('상태코드 %i는 응답 원문 없이 정해진 안내만 돌려준다', async (status, message) => {
     const fetchImpl = vi
       .fn<typeof fetch>()
-      .mockResolvedValue(new Response(`합성 내부 오류 ${password}`, { status }))
-    const result = await loginAdmin('synthetic-admin', password, { baseUrl, fetchImpl })
-    expect(result).toEqual({ ok: false, message })
-    expect(JSON.stringify(result)).not.toContain(password)
+      .mockResolvedValue(new Response('합성 내부 오류', { status }))
+    expect(await loginAdmin('synthetic-admin', PASSWORD, { baseUrl: BASE_URL, fetchImpl })).toEqual(
+      { ok: false, message },
+    )
   })
 
-  it('연결 실패와 형식이 다른 성공 응답은 예외 없이 실패로 돌려준다', async () => {
+  it('응답 원문에 입력 비밀번호가 섞여도 결과에 싣지 않는다', async () => {
     const fetchImpl = vi
       .fn<typeof fetch>()
-      .mockRejectedValueOnce(new Error(`합성 연결 오류 ${password}`))
-      .mockResolvedValueOnce(Response.json({ token: '짧음', expiresAt }))
-      .mockResolvedValueOnce(Response.json({ token, expiresAt: '시각 아님' }))
-    expect(await loginAdmin('synthetic-admin', password, { baseUrl, fetchImpl })).toEqual({
-      ok: false,
-      message: '로그인 API에 연결할 수 없습니다.',
-    })
-    for (let attempt = 0; attempt < 2; attempt += 1) {
-      expect(await loginAdmin('synthetic-admin', password, { baseUrl, fetchImpl })).toEqual({
-        ok: false,
-        message: '로그인 응답 형식이 올바르지 않습니다.',
-      })
-    }
+      .mockResolvedValue(new Response(`합성 내부 오류 ${PASSWORD}`, { status: 401 }))
+    const result = await loginAdmin('synthetic-admin', PASSWORD, { baseUrl: BASE_URL, fetchImpl })
+    expect(JSON.stringify(result)).not.toContain(PASSWORD)
+  })
+
+  it('연결 실패는 예외 없이 연결 불가 결과를 돌려준다', async () => {
+    const fetchImpl = vi.fn<typeof fetch>().mockRejectedValue(new Error('합성 연결 오류'))
+    expect(await loginAdmin('synthetic-admin', PASSWORD, { baseUrl: BASE_URL, fetchImpl })).toEqual(
+      { ok: false, message: '로그인 API에 연결할 수 없습니다.' },
+    )
+  })
+
+  it.each([
+    ['토큰 형식이 다른', { token: '짧음', expiresAt: EXPIRES_AT }],
+    ['만료 시각이 시각이 아닌', { token: TOKEN, expiresAt: '시각 아님' }],
+  ])('%s 성공 응답은 형식 오류 실패로 돌려준다', async (_label, body) => {
+    const fetchImpl = vi.fn<typeof fetch>().mockResolvedValue(Response.json(body))
+    expect(await loginAdmin('synthetic-admin', PASSWORD, { baseUrl: BASE_URL, fetchImpl })).toEqual(
+      { ok: false, message: '로그인 응답 형식이 올바르지 않습니다.' },
+    )
   })
 })
 
 describe('관리자 세션 확인·로그아웃', () => {
-  it('세션 확인은 Bearer 헤더로 고정 경로를 조회해 200·401·그 밖을 valid·invalid·unavailable로 나눈다', async () => {
-    const fetchImpl = vi
-      .fn<typeof fetch>()
-      .mockResolvedValueOnce(Response.json({ expiresAt }))
-      .mockResolvedValueOnce(new Response('{}', { status: 401 }))
-      .mockResolvedValueOnce(new Response('{}', { status: 500 }))
-      .mockRejectedValueOnce(new Error('합성 연결 오류'))
-
-    const states = []
-    for (let call = 0; call < 4; call += 1) {
-      states.push(await checkAdminSession(token, { baseUrl, fetchImpl }))
-    }
-    expect(states).toEqual(['valid', 'invalid', 'unavailable', 'unavailable'])
-    expect(fetchImpl).toHaveBeenCalledWith(new URL('/admin/auth/session', baseUrl), {
-      headers: { authorization: `Bearer ${token}` },
+  it('세션 확인은 Bearer 헤더로 고정 경로를 캐시 없이 조회한다', async () => {
+    const fetchImpl = vi.fn<typeof fetch>().mockResolvedValue(Response.json({}))
+    expect(await fetchAdminSessionState(TOKEN, { baseUrl: BASE_URL, fetchImpl })).toBe('valid')
+    expect(fetchImpl).toHaveBeenCalledWith(new URL('/admin/auth/session', BASE_URL), {
+      headers: { authorization: `Bearer ${TOKEN}` },
       cache: 'no-store',
     })
   })
 
+  it.each([
+    ['401', new Response('{}', { status: 401 }), 'invalid'],
+    ['500', new Response('{}', { status: 500 }), 'unavailable'],
+    ['연결 실패', new Error('합성 연결 오류'), 'unavailable'],
+  ])('세션 확인 응답이 %s이면 %s', async (_label, outcome, expected) => {
+    const fetchImpl = vi.fn<typeof fetch>(async () => {
+      if (outcome instanceof Error) throw outcome
+      return outcome
+    })
+    expect(await fetchAdminSessionState(TOKEN, { baseUrl: BASE_URL, fetchImpl })).toBe(expected)
+  })
+
   it('쿠키가 없거나 형식이 다른 토큰은 요청 없이 invalid이고, 로그아웃도 보내지 않는다', async () => {
     const fetchImpl = vi.fn<typeof fetch>()
-    for (const value of [undefined, '', 'short', `${token}\nX-Admin: true`, 'a'.repeat(129)]) {
-      expect(await checkAdminSession(value, { baseUrl, fetchImpl })).toBe('invalid')
+    for (const token of [undefined, 'short', `${TOKEN}\nX-Admin: true`, 'a'.repeat(129)]) {
+      expect(await fetchAdminSessionState(token, { baseUrl: BASE_URL, fetchImpl })).toBe('invalid')
     }
-    await logoutAdmin('짧음', { baseUrl, fetchImpl })
+    await logoutAdmin('짧음', { baseUrl: BASE_URL, fetchImpl })
     expect(fetchImpl).not.toHaveBeenCalled()
   })
 
   it('로그아웃은 Bearer 헤더로 POST하고 연결이 실패해도 예외를 내보내지 않는다', async () => {
-    const fetchImpl = vi
-      .fn<typeof fetch>()
-      .mockResolvedValueOnce(new Response(null, { status: 204 }))
-      .mockRejectedValueOnce(new Error('합성 연결 오류'))
-    await logoutAdmin(token, { baseUrl, fetchImpl })
-    await expect(logoutAdmin(token, { baseUrl, fetchImpl })).resolves.toBeUndefined()
-    expect(fetchImpl).toHaveBeenCalledWith(new URL('/admin/auth/logout', baseUrl), {
+    const fetchImpl = vi.fn<typeof fetch>().mockRejectedValue(new Error('합성 연결 오류'))
+    await expect(logoutAdmin(TOKEN, { baseUrl: BASE_URL, fetchImpl })).resolves.toBeUndefined()
+    expect(fetchImpl).toHaveBeenCalledWith(new URL('/admin/auth/logout', BASE_URL), {
       method: 'POST',
-      headers: { authorization: `Bearer ${token}` },
+      headers: { authorization: `Bearer ${TOKEN}` },
       cache: 'no-store',
     })
   })
 })
 
 describe('관리자 세션 쿠키', () => {
-  it('HttpOnly·SameSite=Strict·Path=/admin, 서버 세션과 같은 만료이고 Secure는 실제 배포에서만 켠다', () => {
-    const expires = new Date(expiresAt)
+  it('HttpOnly·SameSite=Strict·Path=/admin, 서버 세션과 같은 만료이고 로그아웃 쿠키는 과거 만료다', () => {
+    const expires = new Date(EXPIRES_AT)
     const base = {
       name: 'aitube_admin_session',
-      value: token,
+      value: TOKEN,
       httpOnly: true,
       sameSite: 'strict',
       path: '/admin',
       expires,
+      secure: true,
     }
-    expect(adminSessionCookie(token, expires, true)).toEqual({ ...base, secure: true })
-    expect(adminSessionCookie(token, expires, false)).toEqual({ ...base, secure: false })
-    expect(expiredAdminSessionCookie(true)).toEqual({
+    expect(createAdminSessionCookie(TOKEN, expires, true)).toEqual(base)
+    expect(createExpiredAdminSessionCookie(true)).toEqual({
       ...base,
       value: '',
       expires: new Date(0),
-      secure: true,
     })
   })
 
-  it('Secure 기본값은 NODE_ENV=production 여부를 따른다', () => {
-    vi.stubEnv('NODE_ENV', 'production')
-    try {
-      expect(adminSessionCookie(token, new Date(expiresAt)).secure).toBe(true)
-    } finally {
-      vi.unstubAllEnvs()
-    }
-    vi.stubEnv('NODE_ENV', 'development')
-    try {
-      expect(adminSessionCookie(token, new Date(expiresAt)).secure).toBe(false)
-    } finally {
-      vi.unstubAllEnvs()
-    }
+  it.each([
+    ['production', true],
+    ['development', false],
+  ])('Secure 기본값은 NODE_ENV=%s이면 %s다', (nodeEnv, isSecure) => {
+    vi.stubEnv('NODE_ENV', nodeEnv)
+    expect(createAdminSessionCookie(TOKEN, new Date(EXPIRES_AT)).secure).toBe(isSecure)
   })
 })

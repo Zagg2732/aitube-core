@@ -4,11 +4,11 @@ import { ChannelCard } from './ChannelCard'
 import type { ReviewAction } from './ChannelReviewForm'
 import type { HistoryAction } from './HumanReviewHistory'
 import {
-  channelsForReviewTab,
+  countReviewTabs,
   REVIEW_TABS,
   type ReviewTab,
-  reviewTabCounts,
-  reviewTabHref,
+  selectChannelsForReviewTab,
+  toReviewTabHref,
 } from './review-tabs'
 
 interface ReviewQueueProps {
@@ -34,15 +34,15 @@ export function ReviewQueue({
     )
   }
 
-  const counts = reviewTabCounts(result.data.channels)
-  const visible = channelsForReviewTab(result.data.channels, current)
+  const counts = countReviewTabs(result.data.channels)
+  const visible = selectChannelsForReviewTab(result.data.channels, current)
   return (
     <div className="flex flex-col gap-6">
       <nav className="flex gap-2">
         {REVIEW_TABS.map((item) => (
           <Link
             key={item.tab}
-            href={reviewTabHref(item.tab)}
+            href={toReviewTabHref(item.tab)}
             aria-current={item.tab === current ? 'page' : undefined}
             className="rounded-md border border-zinc-300 px-3 py-1.5 text-sm aria-[current=page]:bg-zinc-900 aria-[current=page]:text-white dark:border-zinc-700 dark:aria-[current=page]:bg-zinc-100 dark:aria-[current=page]:text-zinc-900"
           >

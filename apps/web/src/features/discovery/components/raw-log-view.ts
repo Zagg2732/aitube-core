@@ -1,8 +1,13 @@
 import type { RawLogDetail } from '@aitube/contracts'
 
-export const rawLogChannelHref = (channelId: string) =>
-  `/admin/discovery/raw/${encodeURIComponent(channelId)}`
+export function toRawLogChannelHref(channelId: string): string {
+  return `/admin/discovery/raw/${encodeURIComponent(channelId)}`
+}
 
-export const rawLogDetailHref = (id: string) => `?${new URLSearchParams({ id })}`
+export function toRawLogDetailHref(id: string): string {
+  return `?${new URLSearchParams({ id })}`
+}
 
-export const formatRawLogDetail = (detail: RawLogDetail) => JSON.stringify(detail, null, 2)
+export function formatRawLogDetail(detail: RawLogDetail): string {
+  return JSON.stringify(detail, null, 2)
+}

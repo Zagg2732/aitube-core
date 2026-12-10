@@ -5,7 +5,7 @@ import { fetchDiscoveryPreview } from '@/features/discovery/api/discovery-previe
 import { DiscoveryPreview } from '@/features/discovery/components/DiscoveryPreview'
 import { parseDecision } from '@/features/discovery/components/decision-tabs'
 import { StageTabs } from '@/features/discovery/components/StageTabs'
-import { stageCounts } from '@/features/discovery/components/stage-tabs'
+import { countJudgmentStages } from '@/features/discovery/components/stage-tabs'
 import { loadReviewHistoryAction, reviewChannelAction } from './actions'
 
 // 빌드 때 API를 부르지 않고 매 요청마다 새로 조회한다.
@@ -20,7 +20,10 @@ export default async function DiscoveryPage({ searchParams }: PageProps<'/admin/
 
   return (
     <div className="flex max-w-3xl flex-col gap-6">
-      <StageTabs current="first" counts={result.ok ? stageCounts(result.data) : undefined} />
+      <StageTabs
+        current="first"
+        counts={result.ok ? countJudgmentStages(result.data) : undefined}
+      />
       <h1 className="text-2xl font-semibold tracking-tight">1차 판정 (자동 필터)</h1>
       <DiscoveryPreview
         result={result}

@@ -1,15 +1,14 @@
 import Link from 'next/link'
 import { type JudgmentStage, STAGE_TABS } from './stage-tabs'
 
-/** 채널 판정 단계 탭: ① 1차 → ② 2차. 현재 단계를 강조하고 화살표로 순서를 보여준다 */
-export function StageTabs({
-  current,
-  counts,
-}: {
+interface StageTabsProps {
   current: JudgmentStage
   /** 없으면(API 실패 등) 건수를 표시하지 않는다 */
   counts?: Record<JudgmentStage, number>
-}) {
+}
+
+/** 채널 판정 단계 탭: ① 1차 → ② 2차. 현재 단계를 강조하고 화살표로 순서를 보여준다 */
+export function StageTabs({ current, counts }: StageTabsProps) {
   return (
     <nav aria-label="채널 판정 단계" className="flex items-center gap-2 text-sm">
       {STAGE_TABS.map((tab, index) => (

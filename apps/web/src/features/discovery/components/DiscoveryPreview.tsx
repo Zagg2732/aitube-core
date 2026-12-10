@@ -3,7 +3,12 @@ import Link from 'next/link'
 import type { DiscoveryPreviewResult } from '../api/discovery-preview'
 import { ChannelCard } from './ChannelCard'
 import type { ReviewAction } from './ChannelReviewForm'
-import { channelsForDecision, DECISION_TABS, decisionHref, decisionTabLabel } from './decision-tabs'
+import {
+  DECISION_TABS,
+  filterChannelsByDecision,
+  formatDecisionTabLabel,
+  toDecisionHref,
+} from './decision-tabs'
 import type { HistoryAction } from './HumanReviewHistory'
 
 interface DiscoveryPreviewProps {
@@ -32,7 +37,7 @@ export function DiscoveryPreview({
   }
 
   const { summary, channels } = result.data
-  const visible = channelsForDecision(channels, current)
+  const visible = filterChannelsByDecision(channels, current)
 
   return (
     <div className="flex flex-col gap-6">
@@ -41,11 +46,11 @@ export function DiscoveryPreview({
         {DECISION_TABS.map((tab) => (
           <Link
             key={tab.decision}
-            href={decisionHref(tab.decision)}
+            href={toDecisionHref(tab.decision)}
             aria-current={tab.decision === current ? 'page' : undefined}
             className="rounded-md border border-zinc-300 px-3 py-1.5 text-sm aria-[current=page]:bg-zinc-900 aria-[current=page]:text-white dark:border-zinc-700 dark:aria-[current=page]:bg-zinc-100 dark:aria-[current=page]:text-zinc-900"
           >
-            {decisionTabLabel(tab, summary)}
+            {formatDecisionTabLabel(tab, summary)}
           </Link>
         ))}
       </nav>

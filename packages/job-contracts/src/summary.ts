@@ -11,7 +11,7 @@ export type NormalizedSummary = Omit<SummaryResult, 'createdAt'> & {
 /** 빈 문자열이 아닌 텍스트 */
 const textSchema = z.string().min(1)
 
-/** 0 이상 정수 초(전사 세그먼트와의 대조는 Ticket 15·18) */
+/** 0 이상 정수 초 */
 const startSecondsSchema = z.number().int().nonnegative()
 
 export const summaryResultSchema = z.object({

@@ -9,6 +9,7 @@
     "dist",
     "vitest.config.ts",
     "vitest.queue.config.ts",
+    "vitest.engine.config.ts",
     "**/*spec.ts"
   ]
 }

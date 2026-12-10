@@ -24,7 +24,12 @@ import type { WorkerConfig } from '../../src/common/config/worker-config.js'
 import { WORKER_CONFIG } from '../../src/common/config/worker-config.module.js'
 import { JobModule } from '../../src/modules/job/job.module.js'
 import { JOB_RUNNER, type JobRunner } from '../../src/modules/job/job.service.js'
-import { makeTempDir, removeTempDir, SYNTH_TOKEN } from '../support/worker-env.js'
+import {
+  makeTempDir,
+  removeTempDir,
+  SYNTH_TOKEN,
+  SYNTH_WHISPER_MODELS_DIR,
+} from '../support/worker-env.js'
 
 /** 가짜 api가 받은 claim */
 interface ReceivedClaim {
@@ -169,7 +174,7 @@ describe('fresh 큐 소비: claim 결과별 BullMQ 처리(실제 Redis)', () => 
     ['503 unavailable', { status: 503 }, null],
     // 계약 위반·예상 밖 상태(JobApiError): claim 단계의 예외. api 계약 어긋남을 식별할 오류 로그를 남긴다
     ['400 클라이언트 오류', { status: 400 }, 'error'],
-    // 기본 실행기: 빌드된 자식 진입점이 WORKER_EXECUTOR 없이 0이 아닌 코드로 끝난 실행 단계의 예외
+    // 기본 실행기: 빌드된 자식 진입점(yt2script)이 모델 파일이 없어 0이 아닌 코드로 끝난 실행 단계의 예외
     ['granted 뒤 실행 오류', { status: 200, body: granted }, null],
   ])('%s면 failed로 보내지 않고 기본 간격+지터만큼 미룬다', async (_name, answer, logLevel) => {
     reply = answer
@@ -283,7 +288,8 @@ function createConfig(): WorkerConfig {
     api: { url: baseUrl, token: SYNTH_TOKEN, timeoutMs: 2000 },
     redis: { url: testRedisUrl as string },
     queue: { retryDelayMs: RETRY_DELAY_MS },
-    child: { executor: null, env: { PATH: process.env.PATH ?? '' } },
+    // 합성 모델 폴더(없음)라 yt2script가 첫 단계(check-model)에서 끝난다. PATH를 넘기지 않아 도구·네트워크도 쓰지 않는다
+    child: { whisperModelsDir: SYNTH_WHISPER_MODELS_DIR, env: {} },
     scratchRoot: consumerScratchRoot,
   }
 }
@@ -363,6 +369,7 @@ function startWorker(
       WORKER_TOKEN: SYNTH_TOKEN,
       REDIS_URL: testRedisUrl as string,
       WORKER_SCRATCH_ROOT: path.join(home, 'scratch'),
+      WORKER_WHISPER_MODELS_DIR: SYNTH_WHISPER_MODELS_DIR,
       WORKER_RETRY_DELAY_MS: String(RETRY_DELAY_MS),
       ...extra.env,
     },

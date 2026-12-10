@@ -23,8 +23,8 @@ const SRC_DIR = path.resolve(import.meta.dirname, '../../src')
 // src 루트: HTTP 부트스트랩(main.ts)·CLI 진입점(cli.ts)·조립 전용 AppModule. GET /는 modules/status가 맡는다.
 const ROOT_FILES = ['app.module.ts', 'cli.ts', 'main.ts']
 const ROOT_DIRS = ['common', 'modules']
-// 07d: infra/는 역할별(repository·schema·client)로 해체, 단수형 이름
-// 08: 기능 전용 Guard·Pipe는 그 기능의 guard/·pipe/에 둔다(범용만 common/http)
+// 하위 폴더는 역할별(repository·schema·client), 단수형 이름.
+// 기능 전용 Guard·Pipe는 그 기능의 guard/·pipe/에 둔다(범용만 common/http)
 const MODULE_SUBDIRS = ['dto', 'domain', 'repository', 'schema', 'client', 'guard', 'pipe']
 /** 역할 접미사가 고정된 하위 폴더: 이 폴더에는 이 접미사 파일만, 이 접미사 파일은 modules 안에서 이 폴더에만 */
 const SUFFIX_SUBDIRS: Readonly<Record<string, string>> = {

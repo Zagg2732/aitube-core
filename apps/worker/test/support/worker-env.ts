@@ -7,6 +7,8 @@ import path from 'node:path'
 export const SYNTH_TOKEN = 'synthWorkerToken_0123456789-abcdefghijABCDE'
 /** 합성 Redis 비밀번호: 로그·오류에 나오면 안 된다 */
 export const SYNTH_REDIS_PASSWORD = 'synthRedisPw-9f3c'
+/** 합성 whisper 모델 폴더(절대 경로, 실제로 없다) */
+export const SYNTH_WHISPER_MODELS_DIR = '/synth/aitube-worker/whisper-models'
 
 /** 워커가 읽는 변수 전부 */
 const WORKER_ENV_NAMES = [
@@ -17,7 +19,7 @@ const WORKER_ENV_NAMES = [
   'WORKER_SCRATCH_ROOT',
   'WORKER_API_TIMEOUT_MS',
   'WORKER_RETRY_DELAY_MS',
-  'WORKER_EXECUTOR',
+  'WORKER_WHISPER_MODELS_DIR',
 ] as const
 
 /** 올바른 합성 설정(닿지 않는 루프백 주소만) */
@@ -27,6 +29,7 @@ export function validWorkerEnv(scratchRoot: string): Record<string, string> {
     WORKER_TOKEN: SYNTH_TOKEN,
     REDIS_URL: `redis://:${SYNTH_REDIS_PASSWORD}@127.0.0.1:1`,
     WORKER_SCRATCH_ROOT: scratchRoot,
+    WORKER_WHISPER_MODELS_DIR: SYNTH_WHISPER_MODELS_DIR,
   }
 }
 

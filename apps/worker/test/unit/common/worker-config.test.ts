@@ -21,6 +21,7 @@ import {
   removeTempDir,
   SYNTH_REDIS_PASSWORD,
   SYNTH_TOKEN,
+  SYNTH_WHISPER_MODELS_DIR,
   validWorkerEnv,
   writeEnvFile,
 } from '../../support/worker-env.js'
@@ -29,14 +30,14 @@ const SCRATCH_ROOT = '/synth/aitube-worker/scratch'
 const VALID = validWorkerEnv(SCRATCH_ROOT)
 
 describe('워커 설정 값(readWorkerConfig)', () => {
-  it('올바른 값이면 API URL·토큰·Redis URL·작업 루트를 그대로(URL은 정규화해) 돌려준다', () => {
+  it('올바른 값이면 API URL·토큰·Redis URL·작업 루트·모델 폴더를 그대로(URL은 정규화해) 돌려준다', () => {
     expect(
       readWorkerConfig({ ...VALID, AITUBE_API_URL: ' https://api.synth.example/base ' }),
     ).toEqual({
       api: { url: 'https://api.synth.example/base', token: SYNTH_TOKEN, timeoutMs: 10_000 },
       redis: { url: `redis://:${SYNTH_REDIS_PASSWORD}@127.0.0.1:1` },
       queue: { retryDelayMs: 15_000 },
-      child: { executor: null, env: {} },
+      child: { whisperModelsDir: SYNTH_WHISPER_MODELS_DIR, env: {} },
       scratchRoot: SCRATCH_ROOT,
     })
     expect(readWorkerConfig({ ...VALID, REDIS_URL: 'rediss://127.0.0.1:6380' }).redis.url).toBe(
@@ -49,6 +50,7 @@ describe('워커 설정 값(readWorkerConfig)', () => {
     ['WORKER_TOKEN', 'WORKER_TOKEN이 없습니다.'],
     ['REDIS_URL', 'REDIS_URL이 없습니다.'],
     ['WORKER_SCRATCH_ROOT', 'WORKER_SCRATCH_ROOT가 없습니다.'],
+    ['WORKER_WHISPER_MODELS_DIR', 'WORKER_WHISPER_MODELS_DIR가 없습니다.'],
   ])('필수값 %s가 없거나 비면 기동 실패한다(기본값으로 대신하지 않는다)', (name, message) => {
     const { [name]: _omitted, ...rest } = VALID
     expect(() => readWorkerConfig(rest)).toThrow(new WorkerConfigError(message))
@@ -121,11 +123,9 @@ describe('워커 설정 값(readWorkerConfig)', () => {
     )
   })
 
-  it('WORKER_EXECUTOR는 비면 null(자식이 실행하지 않음), fake면 가짜 실행기이고 그 밖의 값은 기동 실패한다', () => {
-    expect(readWorkerConfig({ ...VALID, WORKER_EXECUTOR: '' }).child.executor).toBeNull()
-    expect(readWorkerConfig({ ...VALID, WORKER_EXECUTOR: 'fake' }).child.executor).toBe('fake')
-    expect(() => readWorkerConfig({ ...VALID, WORKER_EXECUTOR: 'yt2script' })).toThrow(
-      new WorkerConfigError('WORKER_EXECUTOR는 fake만 허용합니다.'),
+  it('WORKER_WHISPER_MODELS_DIR가 상대 경로면 거절한다', () => {
+    expect(() => readWorkerConfig({ ...VALID, WORKER_WHISPER_MODELS_DIR: 'synth/models' })).toThrow(
+      new WorkerConfigError('WORKER_WHISPER_MODELS_DIR는 절대 경로여야 합니다.'),
     )
   })
 

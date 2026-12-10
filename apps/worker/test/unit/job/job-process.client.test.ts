@@ -1,7 +1,7 @@
 // 잡 실행기(ChildProcessJobRunner): 실제 자식 프로세스로 감독과 결과 제출을 확인한다.
 // - 감독: fixture 자식(작업 폴더에 파일을 쓰고 손자 하나를 띄운다)으로 종료 결과, deadline 초과·종료 신호 시 프로세스 그룹 종료
 //   (SIGTERM, 무시하면 SIGKILL), 실행 중 heartbeat, 자식 최소 환경, 잡별 작업 폴더(이름·권한·cwd, 처리 뒤 삭제)
-// - 제출: 빌드된 기본 진입점(dist job-child.js)의 가짜 실행기 결과 → digest·complete, complete 결과에 따른 반환·오류
+// - 제출: fixture 자식의 결과 → digest·complete, complete 결과에 따른 반환·오류, 빌드된 기본 진입점(dist job-child.js)의 배선(도구 없는 거절 경로)
 import { createHash } from 'node:crypto'
 import { mkdirSync, readdirSync, readFileSync, realpathSync } from 'node:fs'
 import path from 'node:path'
@@ -9,9 +9,7 @@ import {
   type ClaimGranted,
   resultDigest,
   summarizeJobKey,
-  summaryResultSchema,
   transcribeJobKey,
-  transcriptResultSchema,
 } from '@aitube/job-contracts'
 import { Logger } from '@nestjs/common'
 import { Test } from '@nestjs/testing'
@@ -29,12 +27,19 @@ import {
 } from '../../../src/modules/job/client/job-process.client.js'
 import { JobModule } from '../../../src/modules/job/job.module.js'
 import { JOB_RUNNER, type JobRunner } from '../../../src/modules/job/job.service.js'
-import { makeTempDir, removeTempDir, validWorkerEnv } from '../../support/worker-env.js'
+import {
+  makeTempDir,
+  removeTempDir,
+  SYNTH_WHISPER_MODELS_DIR,
+  validWorkerEnv,
+} from '../../support/worker-env.js'
 
 type FixtureMode = 'exit-0' | 'exit-1' | 'hang' | 'ignore-sigterm'
 
 const FIXTURE = path.resolve(import.meta.dirname, '../../fixtures/job-child.fixture.mjs')
 const LEASE_TOKEN = 'synthLeaseToken_0123456789-abcdefghijABCDEF'
+/** fixture 자식(exit-0)이 IPC로 돌려주는 합성 결과 */
+const FIXTURE_RESULT = { synthetic: true }
 /** 자식이 손자를 띄우고 pid 파일을 쓸 시간을 둔 deadline */
 const DEADLINE_MS = 1500
 const FAR_MS = 60 * 60_000
@@ -123,7 +128,7 @@ describe('잡 실행기: 자식 프로세스 감독', () => {
     expect(received.cwdMode).toBe(0o700)
   })
 
-  it('자식은 IPC로 잡 네 필드와 작업 폴더만 받고, 환경은 허용 목록만, Node 시작 옵션은 물려받지 않는다(감독 프로세스의 워커 토큰·Redis URL 미전달)', async () => {
+  it('자식은 IPC로 잡 네 필드·작업 폴더·모델 폴더만 받고, 환경은 허용 목록만, Node 시작 옵션은 물려받지 않는다(감독 프로세스의 워커 토큰·Redis URL 미전달)', async () => {
     const workerEnv = {
       ...validWorkerEnv(dir),
       PATH: process.env.PATH ?? '',
@@ -143,6 +148,7 @@ describe('잡 실행기: 자식 프로세스 감독', () => {
       videoId: lease.videoId,
       jobKey: lease.jobKey,
       outputDir: expect.any(String),
+      whisperModelsDir: SYNTH_WHISPER_MODELS_DIR,
     })
     const childEnvNames = received.envNames.filter(
       (name: string) => !RUNTIME_ENV_NAMES.includes(name) && !name.startsWith('JOB_FIXTURE_'),
@@ -213,47 +219,42 @@ describe('잡 실행기: 자식 프로세스 감독', () => {
   })
 })
 
-describe('결과 제출: 빌드된 기본 진입점(dist job-child.js)과 complete', () => {
-  const childEnv = { PATH: process.env.PATH ?? '' }
+describe('결과 제출: 자식 결과와 complete', () => {
+  it('자식이 돌려준 결과를 lease 값·digest와 함께 complete로 보내고 200이면 반환한다', async () => {
+    const runner = await createFixtureRunner('exit-0')
+    const lease = createLease(FAR_MS, FAR_MS)
+    await expect(runner.run(lease, new AbortController().signal)).resolves.toBeUndefined()
 
-  it.each([
-    ['transcribe', transcriptResultSchema],
-    ['summarize', summaryResultSchema],
-  ] as const)(
-    'WORKER_EXECUTOR=fake면 %s 잡의 합성 결과를 lease 값·digest와 함께 complete로 보내고 200이면 반환한다',
-    async (kind, resultSchema) => {
-      const runner = await createRunner({ executor: 'fake', env: childEnv })
-      const lease = createLease(FAR_MS, FAR_MS, kind)
-      await expect(runner.run(lease, new AbortController().signal)).resolves.toBeUndefined()
-
-      expect(complete).toHaveBeenCalledTimes(1)
-      const [jobKey, request] = complete.mock.calls[0]
-      expect(jobKey).toBe(lease.jobKey)
-      expect(request).toEqual({
-        generation: lease.generation,
-        leaseEpoch: lease.leaseEpoch,
-        leaseToken: LEASE_TOKEN,
-        digest: resultDigest(request.result),
-        result: expect.any(Object),
-      })
-      expect(resultSchema.safeParse(request.result).success).toBe(true)
-    },
-  )
+    expect(complete).toHaveBeenCalledTimes(1)
+    const [jobKey, request] = complete.mock.calls[0]
+    expect(jobKey).toBe(lease.jobKey)
+    expect(request).toEqual({
+      generation: lease.generation,
+      leaseEpoch: lease.leaseEpoch,
+      leaseToken: LEASE_TOKEN,
+      digest: resultDigest(FIXTURE_RESULT),
+      result: FIXTURE_RESULT,
+    })
+  })
 
   it('complete가 200이 아니면(거절) 오류를 던져 잡을 미루게 한다', async () => {
     complete.mockResolvedValue({ outcome: 'rejected', reason: 'lease-lost' })
-    const runner = await createRunner({ executor: 'fake', env: childEnv })
+    const runner = await createFixtureRunner('exit-0')
     await expect(
       runner.run(createLease(FAR_MS, FAR_MS), new AbortController().signal),
     ).rejects.toThrow('complete rejected')
   })
 
-  it('WORKER_EXECUTOR가 없으면 자식이 실행하지 않고 0이 아닌 코드로 끝나 complete를 보내지 않는다', async () => {
-    const runner = await createRunner({ executor: null, env: childEnv })
+  it('빌드된 기본 진입점(dist job-child.js)은 요약 잡을 yt2script로 실행하지 않고 0이 아닌 코드로 끝나 complete를 보내지 않는다', async () => {
+    const runner = await createRunner({
+      whisperModelsDir: SYNTH_WHISPER_MODELS_DIR,
+      env: { PATH: process.env.PATH ?? '' },
+    })
     await expect(
-      runner.run(createLease(FAR_MS, FAR_MS), new AbortController().signal),
+      runner.run(createLease(FAR_MS, FAR_MS, 'summarize'), new AbortController().signal),
     ).rejects.toThrow('코드 1')
     expect(complete).not.toHaveBeenCalled()
+    expect(readdirSync(scratchRoot)).toEqual([])
   })
 })
 
@@ -278,7 +279,10 @@ function createFixtureRunner(
   env: Record<string, string> = { PATH: process.env.PATH ?? '' },
 ): Promise<JobRunner> {
   const fixtureEnv = { JOB_FIXTURE_MODE: mode, JOB_FIXTURE_PID_FILE: path.join(dir, 'pids') }
-  return createRunner({ executor: null, env: { ...env, ...fixtureEnv } }, FIXTURE)
+  return createRunner(
+    { whisperModelsDir: SYNTH_WHISPER_MODELS_DIR, env: { ...env, ...fixtureEnv } },
+    FIXTURE,
+  )
 }
 
 /** lease 남은 시간·deadline을 지금 기준 ms로 둔 claim 응답(기본은 transcribe 잡) */

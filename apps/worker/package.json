@@ -13,7 +13,9 @@
     "pretest": "npm run build",
     "test": "vitest run",
     "pretest:queue": "npm run build",
-    "test:queue": "vitest run --config vitest.queue.config.ts"
+    "test:queue": "vitest run --config vitest.queue.config.ts",
+    "pretest:engine": "npm run build",
+    "test:engine": "vitest run --config vitest.engine.config.ts"
   },
   "dependencies": {
     "@aitube/job-contracts": "*",
@@ -22,7 +24,8 @@
     "bullmq": "6.7.13",
     "ioredis": "6.1.1",
     "reflect-metadata": "0.2.2",
-    "rxjs": "7.8.2"
+    "rxjs": "7.8.2",
+    "yt2script": "git+https://github.com/Zagg2732/yt2script-ts.git#42a38ee98163755d196ce9f9443a1aa2dadb3208"
   },
   "devDependencies": {
     "@nestjs/cli": "12.0.15",

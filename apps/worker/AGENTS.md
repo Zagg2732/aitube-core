@@ -8,13 +8,14 @@ api와 다른 점은 정본 §12에 있다. 요약하면 다음과 같다.
 - 설정은 `src/common/config/`에서만 읽는다. 비밀은 저장소 밖 env 파일에 둔다(`WORKER_ENV_FILE`, 기본 `~/.config/aitube-worker/env`, 권한 0600 이하). 토큰과 Redis 비밀번호는 로그·오류에 싣지 않는다.
 - DB에 접근하지 않는다. 상태는 api를 거친다.
 - 가독성·선언 순서·코드 안 명명은 [`docs/standards/code-style.md`](../../docs/standards/code-style.md)를 따른다.
-- 테스트는 `test/unit`과 `test/queue`(실제 Redis 큐 시험, `npm run verify:queue`로만 실행)에 둔다. env 파일은 임시 디렉터리에만 만들고, 실제 `~/.config/aitube-worker`는 만들거나 고치지 않는다.
+- 테스트는 `test/unit`, `test/queue`(실제 Redis 큐 시험, `npm run verify:queue`로만 실행), `test/engine`(실제 도구 엔진 시험, 아래 수동 명령으로만 실행)에 둔다. env 파일은 임시 디렉터리에만 만들고, 실제 `~/.config/aitube-worker`는 만들거나 고치지 않는다.
 - 큐 소비는 잡을 failed로 끝내지 않는다(ACK 또는 미룸). claim 결과별 처리는 정본 §12의 표를 따른다.
 - 잡은 자식 프로세스(새 프로세스 그룹)에서 실행한다. heartbeat·deadline·그룹 종료(SIGTERM → 5초 → SIGKILL) 규칙은 정본 §12의 **잡 실행**을 따른다. 감독 시험의 자식은 `test/fixtures`의 fixture이고, 시험 뒤 자식·손자 프로세스를 남기지 않는다.
 - 잡마다 `WORKER_SCRATCH_ROOT` 아래 작업 폴더(`g<세대>-e<lease_epoch>-<jobHash>`, 0700)를 만들어 자식 cwd로 주고 잡 처리가 끝나면 지운다. 기동 때는 이름 형식이 맞는 남은 폴더만 지운다(정본 §12).
-- 자식에는 IPC로 `{ kind, params, videoId, jobKey, outputDir }`만 보내고(lease·워커 토큰 없음), 환경은 `PATH`·`HOME`·`TMPDIR`·`LANG`만 넘긴다. 자식이 돌려준 결과로 부모가 digest를 계산해 complete를 보내고, 200(영수증)일 때만 BullMQ 잡을 ACK한다.
+- 자식에는 IPC로 `{ kind, params, videoId, jobKey, outputDir, whisperModelsDir }`만 보내고(lease·워커 토큰 없음), 환경은 `PATH`·`HOME`·`TMPDIR`·`LANG`만 넘긴다. 자식이 돌려준 결과로 부모가 digest를 계산해 complete를 보내고, 200(영수증)일 때만 BullMQ 잡을 ACK한다.
 - 종료 신호(SIGTERM·SIGINT)를 받으면 실행 중 자식 트리를 deadline과 같은 절차(SIGTERM → 5초 → SIGKILL)로 끝내고, complete 없이 잡을 미룬 뒤 코드 0으로 끝난다.
-- 자식 실행기는 `WORKER_EXECUTOR`로 고른다. `fake`(계약 형태 합성 결과)는 흐름 확인용이고, 비면 자식은 실행하지 않고 비0 종료한다. 실제 실행기는 Ticket 17·18이다.
+- 자식 실행기는 yt2script 하나다: 실제 다운로드·전사(transcribe 잡, whisper `large-v3`만)이고 `WORKER_WHISPER_MODELS_DIR`(절대 경로, `ggml-large-v3.bin`이 있는 폴더)가 필수다. 운영 코드에 가짜·합성 결과 실행기를 두지 않는다(시험은 fixture 자식으로 진입점을 바꾼다). 요약 잡·다른 모델·yt2script 실패는 비0 종료(미룸)이고 실패 로그는 `kind`·`stage`만 싣는다. 요약 실행기는 Ticket 18이다(정본 §12).
+- yt2script 실행기는 자식 PATH에서 `yt-dlp`·`ffmpeg`·`whisper-cli`를 찾는다. launchd 예시 plist의 `PATH`에는 Homebrew 폴더(`/opt/homebrew/bin`)가 이미 있다. 다른 위치에 설치했으면 그 폴더를 더한다.
 
 ## 명령 (저장소 루트)
 
@@ -24,12 +25,18 @@ npm run -w @aitube/worker test      # 빌드 후 worker 테스트(dist/main.js �
 npm run verify:queue                # 격리 Redis로 api·worker 큐 테스트(잔여 0 확인)
 ```
 
+엔진 시험(수동, `verify`·`verify:queue`에 넣지 않음): 실제 `yt-dlp`·`ffmpeg`·`whisper-cli`(PATH)와 large-v3 모델 파일로 yt2script 실행기를 돌린다. 사용자가 지정한 시험용 쇼츠 2편을 실제로 내려받으므로 필요할 때만 실행한다. 모델 폴더 env가 없거나 도구·모델 파일이 없으면 건너뛴다(exit 0). 내려받은 오디오·전사 결과는 OS 임시 폴더에만 생기고 시험 뒤 지운다.
+
+```sh
+WORKER_WHISPER_MODELS_DIR=<ggml-large-v3.bin이 있는 절대 경로> npm run -w @aitube/worker test:engine
+```
+
 ## launchd 상시 실행 (설치는 사용자만)
 
 예시 [`launchd/local.aitube.worker.plist`](launchd/local.aitube.worker.plist)를 쓴다. Agent는 `launchctl`을 실행하거나 `~/Library/LaunchAgents`에 접근하지 않고, 예시를 고치면 `plutil -lint`로 형식만 확인한다.
 
 1. 빌드: `npm run -w @aitube/worker build` (워커 코드를 바꾸면 다시 빌드하고 4의 재시작을 한다)
-2. env 파일: `~/.config/aitube-worker/env`에 `AITUBE_API_URL`·`WORKER_TOKEN`·`REDIS_URL`·`WORKER_SCRATCH_ROOT` 등을 두고 `chmod 600`
+2. env 파일: `~/.config/aitube-worker/env`에 `AITUBE_API_URL`·`WORKER_TOKEN`·`REDIS_URL`·`WORKER_SCRATCH_ROOT`·`WORKER_WHISPER_MODELS_DIR` 등을 두고 `chmod 600`
 3. 설치: 예시를 `~/Library/LaunchAgents/local.aitube.worker.plist`로 복사하고 `/Users/YOU`·node 경로(`which node`)를 실제 절대 경로로 바꾼 뒤
 
    ```sh

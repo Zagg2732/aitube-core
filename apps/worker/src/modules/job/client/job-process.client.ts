@@ -21,11 +21,14 @@ import { createJobScratchDir, prepareJobScratchRoot } from './job-scratch-dir.js
 
 type ChildExit = [code: number | null, signal: NodeJS.Signals | null]
 
-/** 부모 → 자식 IPC 메시지: 잡 실행에 필요한 값과 산출물을 쓸 작업 폴더(자식 cwd와 같다). lease 토큰·워커 토큰은 보내지 않는다 */
+/**
+ * 부모 → 자식 IPC 메시지: 잡 실행에 필요한 값, 산출물을 쓸 작업 폴더(자식 cwd와 같다), 실행기 설정(whisper 모델 폴더).
+ * lease 토큰·워커 토큰은 보내지 않는다
+ */
 export type JobChildRequest = (
   | { kind: 'transcribe'; params: TranscribeJobParams }
   | { kind: 'summarize'; params: SummarizeJobParams }
-) & { videoId: string; jobKey: string; outputDir: string }
+) & { videoId: string; jobKey: string; outputDir: string; whisperModelsDir: string }
 
 /** 자식 → 부모 IPC 메시지: 잡 종류의 결과 계약 형태 객체 하나 */
 type JobChildResult = Record<string, unknown>
@@ -93,10 +96,10 @@ export class ChildProcessJobRunner implements JobRunner, OnModuleInit {
     outputDir: string,
     signal: AbortSignal,
   ): Promise<JobChildResult> {
-    const { executor, env } = this.config.child
+    const { whisperModelsDir, env } = this.config.child
     // detached: 자식이 새 프로세스 그룹의 리더가 되어 손자까지 kill(-pid) 한 번으로 끝낼 수 있다
     // execArgv: []: 부모의 Node 시작 옵션(--env-file 등)이 자식에서 비밀을 다시 읽지 않게 물려주지 않는다
-    const child = fork(this.entry, executor ? [executor] : [], {
+    const child = fork(this.entry, [], {
       cwd: outputDir,
       detached: true,
       env,
@@ -120,6 +123,7 @@ export class ChildProcessJobRunner implements JobRunner, OnModuleInit {
       videoId: lease.videoId,
       jobKey: lease.jobKey,
       outputDir,
+      whisperModelsDir,
     } as JobChildRequest
     // 자식이 메시지를 읽기 전에 끝나면 전송이 실패한다. 그 결과는 종료 코드로 판정하므로 전송 오류는 버린다
     child.send(request, () => {})
@@ -210,11 +214,16 @@ function describeCompletion(completion: CompleteFailure): string {
   return completion.outcome
 }
 
-/** 프로세스 그룹 전체에 신호를 보낸다. 그룹이 이미 모두 끝났으면(ESRCH) 할 일이 없다 */
+/**
+ * 프로세스 그룹 전체에 신호를 보낸다.
+ * macOS는 그룹에 끝나는 중(exiting·zombie)인 프로세스만 남았을 때 EPERM을 돌려준다.
+ * 실제 도구에서 SIGTERM 뒤 whisper-cli가 끝나는 동안 생기며, 타이머 콜백에서 던지면 워커가 죽는다
+ */
 function signalProcessGroup(pid: number, signal: NodeJS.Signals): void {
   try {
     process.kill(-pid, signal)
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error
+    const { code } = error as NodeJS.ErrnoException
+    if (code !== 'ESRCH' && code !== 'EPERM') throw error
   }
 }

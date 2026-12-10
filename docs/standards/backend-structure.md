@@ -220,7 +220,7 @@ apps/api/
 
 - **기동 방식**: HTTP 없이 `NestFactory.createApplicationContext(WorkerAppModule)`로 뜬다. ROLE 분기와 `cli.ts`가 없으므로 `src` 루트에는 `main.ts`·`app.module.ts`만 둔다. `main.ts`는 `enableShutdownHooks(['SIGTERM','SIGINT'], { useProcessExit: true })`를 쓴다. 정리를 마친 뒤 같은 신호로 자신을 다시 죽이지 않고 코드 0으로 끝난다.
 - **저장소 접근 없음**: DB·Mongo 모듈과 `schema/`·`repository/`를 두지 않는다. 상태는 api의 내부 API(claim·heartbeat·complete)로만 바꾼다.
-- **api 클라이언트**: 내부 API 호출은 `modules/job/client/job-api.client.ts`(`JobApiClient`)가 맡는다. Node 내장 `fetch`만 쓰고 응답을 `@aitube/job-contracts` lease 스키마로 검증한다. 요청 본문은 워커가 만든 값이라 송신 전에 검증하지 않는다(§3.2 G1·G2). 응답은 결과 유니온(claim: granted·superseded·lease-active·not-found, heartbeat: extended·lease-lost·not-found, 공통 unauthorized(401)·unavailable(429·5xx·네트워크·시간 초과))으로 돌려주고, 2xx 계약 위반·예상 밖 상태 코드·3xx(리다이렉트를 따라가지 않음)는 `JobApiError`로 던진다. 재시도는 하지 않는다(호출자 정책). 워커 토큰 형식은 api 가드·`worker:register`와 같은 계약 상수 `WORKER_TOKEN_PATTERN`이다.
+- **api 클라이언트**: 내부 API 호출은 `modules/job/client/job-api.client.ts`(`JobApiClient`)가 맡는다. Node 내장 `fetch`만 쓰고 응답을 `@aitube/job-contracts` lease·complete 스키마로 검증한다. 요청 본문은 워커가 만든 값이라 송신 전에 검증하지 않는다(§3.2 G1·G2). 응답은 결과 유니온(claim: granted·superseded·lease-active·not-found, heartbeat: extended·lease-lost·not-found, complete: completed(영수증)·rejected(계약 거절 사유), 공통 unauthorized(401)·unavailable(429·5xx·네트워크·시간 초과))으로 돌려주고, 2xx 계약 위반·예상 밖 상태 코드·3xx(리다이렉트를 따라가지 않음)는 `JobApiError`로 던진다. 재시도는 하지 않는다(호출자 정책). 워커 토큰 형식은 api 가드·`worker:register`와 같은 계약 상수 `WORKER_TOKEN_PATTERN`이다.
 - **큐 소비**: `modules/job`의 `JobConsumerService`(`job.service.ts`)가 기동 때 `fresh` 큐 소비를 시작하고(`client/job-queue.client.ts`의 `JobQueueConsumer`, BullMQ `Worker` 동시 실행 1, `bullmq`·`ioredis`는 api와 같은 정확 버전), 잡마다 claim한 결과로 BullMQ 잡을 ACK하거나 미룬다. 큐 payload는 우리 relay만 쓰므로 `DispatchPayload` 타입 그대로 쓰고 형식 검사를 두지 않는다. 잡을 failed로 끝내지 않는다(발행 옵션 `attempts: 1`이라 BullMQ 재시도가 없고, relay가 failed 기록을 보존하므로 같은 jobId 재발행도 그 기록에 흡수돼 그 세대는 다시 소비되지 않는다. 재시도·세대는 DB가 소유한다). 미룸은 `moveToDelayed` + `DelayedError`다.
 
 | claim 결과                              | BullMQ                                                                                                        |
@@ -233,10 +233,13 @@ apps/api/
 | `unauthorized`                          | 같은 간격으로 미룬 뒤 소비를 멈추고 정리 후 0이 아닌 코드로 종료(`main.ts`, 재시작은 launchd)                 |
 | `JobApiError`·실행 오류 등 그 밖의 예외 | 같은 간격으로 미룸 + 오류 로그                                                                                |
 
-- **잡 실행**: `JOB_RUNNER`는 `client/job-process.client.ts`의 `ChildProcessJobRunner`다. 잡마다 워커 소유 진입점(`JOB_CHILD_ENTRY`, 기본은 빌드된 `dist/modules/job/client/job-child.js`)을 `fork(…, { detached: true })`로 띄워 자식을 새 프로세스 그룹의 리더로 만든다. 자식의 실제 작업은 16e가 채우고, 그 전에는 0이 아닌 코드로 끝나 잡이 미뤄진다(운영 사용 금지).
+- **잡 실행**: `JOB_RUNNER`는 `client/job-process.client.ts`의 `ChildProcessJobRunner`다. 잡마다 워커 소유 진입점(`JOB_CHILD_ENTRY`, 기본은 빌드된 `dist/modules/job/client/job-child.js`)을 `fork(…, { detached: true })`로 띄워 자식을 새 프로세스 그룹의 리더로 만든다.
+  - 자식 입력·출력: 부모는 IPC로 `{ kind, params, videoId, jobKey }`만 보내고, 자식은 결과 객체 하나를 IPC로 돌려준다. lease 토큰·워커 토큰은 자식에 가지 않는다(digest 계산과 complete는 부모가 한다).
+  - 실행기: 설정 `WORKER_EXECUTOR`를 자식의 첫 인자로 넘긴다. `fake`는 계약 결과 스키마를 통과하는 합성 결과를 만드는 가짜 실행기다(감독·제출 흐름 확인용, 운영 사용 금지). 비어 있으면 자식은 실행하지 않고 0이 아닌 코드로 끝나 잡이 미뤄진다(가짜 결과가 저장되지 않게 명시해야만 실행). 실제 yt2script 실행기는 Ticket 17·18이다.
+  - 자식 환경: 설정 모듈이 만든 최소 환경(`PATH`·`HOME`·`TMPDIR`·`LANG` 중 있는 것)만 넘긴다. 워커 토큰·Redis URL은 자식과 손자에게 가지 않는다.
   - heartbeat: claim 때 lease 남은 시간을 계약 `HEARTBEAT_INTERVAL_DIVISOR`로 나눈 간격마다 보낸다(앞 요청이 끝난 뒤 다음 간격을 센다). 결과에 따른 분기는 없다. `extended`가 아닌 결과와 클라이언트 오류는 jobKey·세대·결과 종류만 경고 로그로 남기고, lease를 잃어도 자식은 deadline까지 돈다(정합성은 complete의 epoch·토큰 확인이 지킨다).
   - deadline: claim 응답 `deadlineAt`을 넘기면 프로세스 그룹에 SIGTERM(`process.kill(-pid)`), 5초(`TERMINATE_GRACE_MS`) 안에 자식이 끝나지 않으면 SIGKILL을 보낸다.
-  - 결과: 자식이 코드 0으로 끝나면 정상 반환, 비0·신호·deadline 종료는 오류를 던진다(위 표의 실행 오류로 미룸). 자식이 끝나면 heartbeat·타이머를 멈추고, 남은 손자가 없도록 그룹에 SIGKILL을 한 번 더 보낸다(이미 비었으면 ESRCH 무시).
+  - 결과: 자식이 끝나면 heartbeat·타이머를 멈추고, 남은 손자가 없도록 그룹에 SIGKILL을 한 번 더 보낸 뒤(이미 비었으면 ESRCH 무시) IPC 채널까지 닫히기(`close`)를 기다린다. 비0·신호·deadline 종료는 오류를 던진다(위 표의 실행 오류로 미룸). 코드 0이면 받은 결과로 `resultDigest(result)`를 계산해 claim의 세대·epoch·lease 토큰과 함께 complete를 보낸다. 200(영수증)이면 정상 반환해 ACK하고, 그 밖의 응답(거절·401·unavailable)과 클라이언트 오류는 오류로 미룬다(다음 claim이 판정한다). 응답별 분기와 complete 재전송은 없다.
   - 워커 종료 중에는 진행 중 잡(자식)을 기다린다. launchd 강제 종료 때 별도 그룹의 자식이 남는 문제는 16f에서 다룬다. Windows 트리 종료는 다루지 않는다.
 - **lock·stalled**: `lockDuration` 60초(api `LEASE_TTL_MS` 기본값과 같다, 살아 있는 동안 BullMQ가 절반마다 연장), `maxStalledCount`는 사실상 무제한(`Number.MAX_SAFE_INTEGER`)이다. 프로세스 중단·잠자기로 lock이 끊기면 같은 jobId(같은 세대)가 재전달되고 claim이 같은 세대 재claim이나 423으로 흡수한다. claim 200마다 DB attempt가 오르지만 현재 claim은 attempt 상한으로 거절하지 않는다(반복 실패 상한 정책은 Ticket 19).
 - **종료**: SIGTERM·SIGINT에 새 잡 수신을 멈추고 진행 중 잡을 기다린 뒤 Redis를 닫고 코드 0으로 끝난다. Redis에 한 번도 연결되지 못했으면(받은 잡이 없다) BullMQ의 잡 대기가 끝나지 않으므로 기다리지 않고 닫는다.
@@ -248,10 +251,11 @@ apps/api/
 | `WORKER_ENV_FILE`       | 선택. 비면 `~/.config/aitube-worker/env`. 절대 경로만. 권한은 아래 규칙                                                                                                                                |
 | `AITUBE_API_URL`        | 필수. `http://`·`https://`, 사용자 정보 없음. 기동 때 연결하지 않는다. 기동 로그에는 호스트만 싣는다                                                                                                   |
 | `WORKER_TOKEN`          | 필수. 43자 base64url(`worker:register`가 발급). 로그·오류에 싣지 않는다                                                                                                                                |
-| `WORKER_API_TIMEOUT_MS` | api 요청 하나(claim·heartbeat)의 시간 상한(`AbortSignal.timeout`, 본문 읽기 포함). 비면 10000, 1000~60000 정수                                                                                         |
+| `WORKER_API_TIMEOUT_MS` | api 요청 하나(claim·heartbeat·complete)의 시간 상한(`AbortSignal.timeout`, 본문 읽기 포함). 비면 10000, 1000~60000 정수                                                                                |
 | `REDIS_URL`             | 필수(기본값 없음). 호스트가 있는 소문자 스킴 `redis://`·`rediss://` URL(대문자 등 그 밖의 스킴 거절). 설정 경계에서 파싱해 틀리면 원문 없이 거절한다. 큐 소비자가 기동 뒤 연결한다. 로그에 싣지 않는다 |
 | `WORKER_RETRY_DELAY_MS` | 잡 미룸 기본 간격(api 장애·클라이언트 오류·실행 오류). 비면 15000, 1000~600000 정수. 실제 지연은 지터 0~50%를 더한다                                                                                   |
 | `WORKER_SCRATCH_ROOT`   | 필수. 절대 경로. 기동 때 만들지 않는다                                                                                                                                                                 |
+| `WORKER_EXECUTOR`       | 선택. 자식 실행기. 비면 자식이 실행하지 않고 0이 아닌 코드로 끝난다. 현재 허용 값은 `fake`(가짜 실행기)뿐이고 그 밖의 값은 기동 실패                                                                   |
 
 - **env 파일 권한**: 파일이 있으면 일반 파일이고 권한이 0600 이하여야 읽는다. 그룹·기타 권한이나 소유자 실행 비트가 있으면 읽기 전에 기동 실패한다. 파일이 없으면 프로세스 환경만 쓰고, 둘 다 있으면 프로세스 환경이 파일보다 우선한다(`process.loadEnvFile`은 이미 있는 변수를 덮어쓰지 않음).
 - **비밀 위치**: 워커 비밀은 저장소의 `.env*`가 아니라 저장소 밖 env 파일에 둔다. dotenv 같은 의존성 없이 Node 내장 `process.loadEnvFile`로 읽는다.

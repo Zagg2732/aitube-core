@@ -36,6 +36,7 @@ describe('워커 설정 값(readWorkerConfig)', () => {
       api: { url: 'https://api.synth.example/base', token: SYNTH_TOKEN, timeoutMs: 10_000 },
       redis: { url: `redis://:${SYNTH_REDIS_PASSWORD}@127.0.0.1:1` },
       queue: { retryDelayMs: 15_000 },
+      child: { executor: null, env: {} },
       scratchRoot: SCRATCH_ROOT,
     })
     expect(readWorkerConfig({ ...VALID, REDIS_URL: 'rediss://127.0.0.1:6380' }).redis.url).toBe(
@@ -117,6 +118,14 @@ describe('워커 설정 값(readWorkerConfig)', () => {
   ])('REDIS_URL이 redis://·rediss:// URL이 아니면(%j) 비밀번호 없이 거절한다', (url) => {
     expect(() => readWorkerConfig({ ...VALID, REDIS_URL: url })).toThrow(
       new WorkerConfigError('REDIS_URL은 redis:// 또는 rediss:// URL이어야 합니다.'),
+    )
+  })
+
+  it('WORKER_EXECUTOR는 비면 null(자식이 실행하지 않음), fake면 가짜 실행기이고 그 밖의 값은 기동 실패한다', () => {
+    expect(readWorkerConfig({ ...VALID, WORKER_EXECUTOR: '' }).child.executor).toBeNull()
+    expect(readWorkerConfig({ ...VALID, WORKER_EXECUTOR: 'fake' }).child.executor).toBe('fake')
+    expect(() => readWorkerConfig({ ...VALID, WORKER_EXECUTOR: 'yt2script' })).toThrow(
+      new WorkerConfigError('WORKER_EXECUTOR는 fake만 허용합니다.'),
     )
   })
 
@@ -257,7 +266,8 @@ describe('워커 설정 모듈(WorkerConfigModule)', () => {
   it('env 파일을 읽은 뒤 검증한 설정과 버전을 토큰으로 제공한다', async () => {
     process.env.WORKER_ENV_FILE = writeEnvFile(path.join(dir, 'env'), VALID, 0o600)
     const moduleRef = await Test.createTestingModule({ imports: [WorkerConfigModule] }).compile()
-    expect(moduleRef.get(WORKER_CONFIG)).toEqual(readWorkerConfig(VALID))
+    // 자식 환경(PATH 등)은 감독 프로세스 환경에서 온다
+    expect(moduleRef.get(WORKER_CONFIG)).toEqual(readWorkerConfig({ ...process.env, ...VALID }))
     expect(moduleRef.get(WORKER_VERSION)).toBe('0.0.0')
     await moduleRef.close()
   })

@@ -1,8 +1,14 @@
-// api 내부 API(POST /internal/jobs/:jobKey/claim·heartbeat) 클라이언트. 계약·결과 규칙은
+// api 내부 API(POST /internal/jobs/:jobKey/claim·heartbeat·complete) 클라이언트. 계약·결과 규칙은
 // docs/standards/backend-structure.md §12에 있다. 토큰(워커 Bearer·lease 토큰) 원문은 로그·오류에 싣지 않는다.
 import {
   type ClaimGranted,
+  COMPLETE_REJECTION_STATUS,
+  type CompleteReceipt,
+  type CompleteRejection,
+  type CompleteRequest,
   claimGrantedSchema,
+  completeReceiptSchema,
+  completeRejectionSchema,
   type HeartbeatRequest,
   heartbeatResponseSchema,
   LEASE_REJECTION_STATUS,
@@ -46,7 +52,16 @@ export type HeartbeatResult =
   | JobApiUnauthorized
   | JobApiUnavailable
 
-type Operation = 'claim' | 'heartbeat'
+/** complete 결과 */
+export type CompleteResult =
+  /** 완료가 기록됐다. BullMQ 잡을 ACK한다 */
+  | { outcome: 'completed'; receipt: CompleteReceipt }
+  /** 계약의 거절 사유(lease-lost·digest-mismatch·digest-invalid·not-found) */
+  | { outcome: 'rejected'; reason: CompleteRejection }
+  | JobApiUnauthorized
+  | JobApiUnavailable
+
+type Operation = 'claim' | 'heartbeat' | 'complete'
 
 /** 결과 판정에 본문을 쓰는 api 응답(본문까지 시간 상한 안에서 다 읽은 것) */
 interface ApiResponse {
@@ -63,6 +78,7 @@ const BODY_STATUSES = new Set<number>([
   HttpStatus.NOT_FOUND,
   HttpStatus.CONFLICT,
   HttpStatus.LOCKED,
+  HttpStatus.UNPROCESSABLE_ENTITY,
 ])
 
 /**
@@ -126,7 +142,23 @@ export class JobApiClient {
     }
   }
 
-  /** POST 하나. 네트워크 오류·시간 초과(본문 읽기 포함)는 unavailable, 200·404·409·423은 본문과 함께 돌려준다 */
+  /** 결과 제출: claim에서 받은 세대·epoch·lease 토큰과 result·digest */
+  async complete(jobKey: string, request: CompleteRequest): Promise<CompleteResult> {
+    const response = await this.#post('complete', jobKey, request)
+    if ('outcome' in response) return response
+    if (response.status === HttpStatus.OK) {
+      const parsed = completeReceiptSchema.safeParse(response.body)
+      if (!parsed.success) throw this.#createContractError('complete', jobKey, response.status)
+      return { outcome: 'completed', receipt: parsed.data }
+    }
+    const parsed = completeRejectionSchema.safeParse(response.body)
+    if (!parsed.success || COMPLETE_REJECTION_STATUS[parsed.data.reason] !== response.status) {
+      throw this.#createContractError('complete', jobKey, response.status, parsed.data?.reason)
+    }
+    return { outcome: 'rejected', reason: parsed.data.reason }
+  }
+
+  /** POST 하나. 네트워크 오류·시간 초과(본문 읽기 포함)는 unavailable, 200·404·409·422·423은 본문과 함께 돌려준다 */
   async #post(operation: Operation, jobKey: string, body: object): Promise<PostResult> {
     const signal = AbortSignal.timeout(this.config.api.timeoutMs)
     let response: Response

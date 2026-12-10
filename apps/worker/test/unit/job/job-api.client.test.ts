@@ -2,7 +2,12 @@
 // 시간 초과·네트워크 오류 → unavailable, 계약 위반·예상 밖 상태 → 오류, 토큰 미노출을 확인한다.
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { type ClaimGranted, summarizeJobKey, transcribeJobKey } from '@aitube/job-contracts'
+import {
+  type ClaimGranted,
+  type CompleteRequest,
+  summarizeJobKey,
+  transcribeJobKey,
+} from '@aitube/job-contracts'
 import { Logger } from '@nestjs/common'
 import { Test } from '@nestjs/testing'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -49,6 +54,19 @@ const granted: ClaimGranted = {
   params: transcribeParams,
 }
 const lease = { generation: 2, leaseEpoch: 3, leaseToken: LEASE_TOKEN }
+const completeRequest: CompleteRequest = {
+  ...lease,
+  digest: 'a'.repeat(64),
+  result: { source: 'whisper', model: 'large-v3', language: 'ko', segments: [] },
+}
+const receipt = {
+  jobKey: JOB_KEY,
+  generation: 2,
+  leaseEpoch: 3,
+  digest: completeRequest.digest,
+  revisionId: 7,
+  completedAt: '2026-12-10T00:00:00.000Z',
+}
 
 /** 멈춘 응답(시험 끝에 정리) */
 const pending = new Set<ServerResponse>()
@@ -183,6 +201,40 @@ describe('heartbeat 요청(JobApiClient.heartbeat)', () => {
   ])('상태 %i는 결과 %j로 바꾼다', async (status, body, expected) => {
     reply = () => ({ status, body })
     await expect(createClient().heartbeat(JOB_KEY, lease)).resolves.toEqual(expected)
+  })
+})
+
+describe('complete 요청(JobApiClient.complete)', () => {
+  it('POST …/complete에 세대·epoch·lease 토큰·digest·result를 보내고 200 영수증을 돌려준다', async () => {
+    reply = () => ({ status: 200, body: receipt })
+    await expect(createClient().complete(JOB_KEY, completeRequest)).resolves.toEqual({
+      outcome: 'completed',
+      receipt,
+    })
+
+    const [request] = received
+    expect(request.url).toBe(`/internal/jobs/${JOB_KEY}/complete`)
+    expect(request.headers.authorization).toBe(`Bearer ${SYNTH_TOKEN}`)
+    expect(request.body).toEqual(completeRequest)
+  })
+
+  it.each([
+    [409, 'digest-mismatch'],
+    // 422는 claim·heartbeat에 없는 상태라 본문을 읽는 상태에 더했다
+    [422, 'digest-invalid'],
+  ])('상태 %i의 계약 거절 사유 %s는 rejected로 바꾼다', async (status, reason) => {
+    reply = () => ({ status, body: { reason } })
+    await expect(createClient().complete(JOB_KEY, completeRequest)).resolves.toEqual({
+      outcome: 'rejected',
+      reason,
+    })
+  })
+
+  it('영수증 형태가 아닌 200 본문은 오류다', async () => {
+    reply = () => ({ status: 200, body: { ...receipt, revisionId: undefined } })
+    const error = await catchRejection(createClient().complete(JOB_KEY, completeRequest))
+    expect(error).toBeInstanceOf(JobApiError)
+    expect(error.message).toContain('complete 응답이 계약과 다릅니다')
   })
 })
 
@@ -337,6 +389,7 @@ function createConfig(overrides: Partial<WorkerConfig['api']> = {}): WorkerConfi
     api: { url: baseUrl, token: SYNTH_TOKEN, timeoutMs: TIMEOUT_MS, ...overrides },
     redis: { url: 'redis://127.0.0.1:1' },
     queue: { retryDelayMs: 15_000 },
+    child: { executor: null, env: {} },
     scratchRoot: '/synth/aitube-worker/scratch',
   }
 }

@@ -145,7 +145,7 @@ describe('fresh 큐 소비: claim 결과별 BullMQ 처리(실제 Redis)', () => 
     ['503 unavailable', { status: 503 }, null],
     // 계약 위반·예상 밖 상태(JobApiError): claim 단계의 예외. api 계약 어긋남을 식별할 오류 로그를 남긴다
     ['400 클라이언트 오류', { status: 400 }, 'error'],
-    // 기본 실행기: 빌드된 자식 진입점(16e 전 미구현)이 0이 아닌 코드로 끝난 실행 단계의 예외
+    // 기본 실행기: 빌드된 자식 진입점이 WORKER_EXECUTOR 없이 0이 아닌 코드로 끝난 실행 단계의 예외
     ['granted 뒤 실행 오류', { status: 200, body: granted }, null],
   ])('%s면 failed로 보내지 않고 기본 간격+지터만큼 미룬다', async (_name, answer, logLevel) => {
     reply = answer
@@ -259,6 +259,7 @@ function createConfig(): WorkerConfig {
     api: { url: baseUrl, token: SYNTH_TOKEN, timeoutMs: 2000 },
     redis: { url: testRedisUrl as string },
     queue: { retryDelayMs: RETRY_DELAY_MS },
+    child: { executor: null, env: { PATH: process.env.PATH ?? '' } },
     scratchRoot: '/synth/aitube-worker/scratch',
   }
 }

@@ -7,6 +7,9 @@ import { WORKER_TOKEN_PATTERN } from '@aitube/job-contracts'
 
 type Env = Readonly<Record<string, string | undefined>>
 
+/** 자식 실행기 이름(WORKER_EXECUTOR). 실제 yt2script 실행기는 Ticket 17·18에서 더한다 */
+export type WorkerExecutor = (typeof WORKER_EXECUTORS)[number]
+
 export interface WorkerApiConfig {
   /** aitube api 기준 URL(http·https, 사용자 정보 없음). 기동 때 연결하지 않는다 */
   readonly url: string
@@ -26,10 +29,18 @@ export interface WorkerQueueConfig {
   readonly retryDelayMs: number
 }
 
+export interface WorkerChildConfig {
+  /** 자식이 쓸 실행기. null이면 자식은 실행하지 않고 0이 아닌 코드로 끝난다(가짜 결과가 저장되지 않게 명시해야만 실행) */
+  readonly executor: WorkerExecutor | null
+  /** 자식 프로세스 환경: 워커 토큰·Redis URL이 자식(과 손자)에게 가지 않게 이 이름들만 넘긴다 */
+  readonly env: Readonly<Record<string, string>>
+}
+
 export interface WorkerConfig {
   readonly api: WorkerApiConfig
   readonly redis: WorkerRedisConfig
   readonly queue: WorkerQueueConfig
+  readonly child: WorkerChildConfig
   /** 잡 작업 폴더의 루트(절대 경로). 기동 때 만들지 않는다(16f) */
   readonly scratchRoot: string
 }
@@ -47,6 +58,10 @@ const DEFAULT_WORKER_RETRY_DELAY_MS = 15_000
 const WORKER_RETRY_DELAY_RANGE = [1000, 600_000] as const
 /** 10진 숫자만(공백·소수점·지수 표기 거절) */
 const DIGITS_PATTERN = /^\d+$/
+
+const WORKER_EXECUTORS = ['fake'] as const
+/** 자식 프로세스에 넘기는 환경 변수 */
+const CHILD_ENV_NAMES = ['PATH', 'HOME', 'TMPDIR', 'LANG'] as const
 
 /** env 파일에 허용하지 않는 권한 비트: 소유자 실행과 그룹·기타 전부(0600보다 넓으면 거부) */
 const ENV_FILE_FORBIDDEN_MODE = 0o177
@@ -120,6 +135,7 @@ export function readWorkerConfig(env: Env = process.env): WorkerConfig {
         WORKER_RETRY_DELAY_RANGE,
       ),
     },
+    child: { executor: readExecutor(env), env: pickChildEnv(env) },
     scratchRoot: readScratchRoot(env),
   }
 }
@@ -205,4 +221,24 @@ function readScratchRoot(env: Env): string {
     throw new WorkerConfigError('WORKER_SCRATCH_ROOT는 절대 경로여야 합니다.')
   }
   return root
+}
+
+/** WORKER_EXECUTOR(선택): 비면 null, 아니면 알려진 실행기 이름 */
+function readExecutor(env: Env): WorkerExecutor | null {
+  const executor = env.WORKER_EXECUTOR
+  if (!executor) return null
+  const known = WORKER_EXECUTORS.find((name) => name === executor)
+  if (!known)
+    throw new WorkerConfigError(`WORKER_EXECUTOR는 ${WORKER_EXECUTORS.join('·')}만 허용합니다.`)
+  return known
+}
+
+/** 자식 환경: CHILD_ENV_NAMES 중 값이 있는 것만 */
+function pickChildEnv(env: Env): Record<string, string> {
+  const picked: Record<string, string> = {}
+  for (const name of CHILD_ENV_NAMES) {
+    const value = env[name]
+    if (value !== undefined) picked[name] = value
+  }
+  return picked
 }

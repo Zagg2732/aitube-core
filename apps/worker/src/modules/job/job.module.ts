@@ -11,7 +11,7 @@ import { JOB_RUNNER, JobConsumerService } from './job.service.js'
 
 /**
  * 잡 실행: fresh 큐에서 잡을 받아 api 내부 API(claim)로 lease를 받고, 결과에 따라 ACK하거나 미룬다.
- * 실행기(JOB_RUNNER)는 잡마다 자식 프로세스를 띄워 감독한다. 자식의 실제 작업은 16e 전까지 미구현이다.
+ * 실행기(JOB_RUNNER)는 잡마다 자식 프로세스를 띄워 감독하고, 자식의 결과를 complete로 제출한다.
  */
 @Module({
   imports: [WorkerConfigModule],

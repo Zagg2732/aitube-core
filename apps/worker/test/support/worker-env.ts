@@ -17,6 +17,7 @@ const WORKER_ENV_NAMES = [
   'WORKER_SCRATCH_ROOT',
   'WORKER_API_TIMEOUT_MS',
   'WORKER_RETRY_DELAY_MS',
+  'WORKER_EXECUTOR',
 ] as const
 
 /** 올바른 합성 설정(닿지 않는 루프백 주소만) */

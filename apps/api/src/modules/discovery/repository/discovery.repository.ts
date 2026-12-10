@@ -324,6 +324,15 @@ export class DiscoveryRepository {
     )
   }
 
+  /** 수집한 최근 업로드의 영상 제목. 수집하지 않은 영상이면 null */
+  async findVideoTitle(videoId: string): Promise<string | null> {
+    const [video] = await this.#db
+      .select({ title: channelVideos.title })
+      .from(channelVideos)
+      .where(eq(channelVideos.videoId, videoId))
+    return video?.title ?? null
+  }
+
   /**
    * 채널의 관리자 판정 이력을 최신순(created_at desc, id desc)으로 최대 limit건 읽는다.
    * 후보 채널이 없으면 null(이력 0건과 구분). 한 읽기 트랜잭션에서 후보 확인과 이력을 함께 읽는다.

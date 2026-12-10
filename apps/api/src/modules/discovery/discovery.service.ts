@@ -380,6 +380,17 @@ export class DiscoveryService {
   }
 }
 
+/** 다른 기능(pipeline 요약 잡 입력)에 공개하는 수집 영상 조회(Postgres만) */
+@Injectable()
+export class DiscoveryVideoService {
+  constructor(private readonly repository: DiscoveryRepository) {}
+
+  /** 수집한 영상의 제목. 수집하지 않은 영상(수동 제출 등)이면 null */
+  findVideoTitle(videoId: string): Promise<string | null> {
+    return this.repository.findVideoTitle(videoId)
+  }
+}
+
 /** 업로드 목록 한 채널 조회. 원본 저장 실패는 전체 중단이라 다시 던지고, 쿼터 초과·그 밖의 API 오류는 결과로 돌려준다 */
 async function fetchRecentUploads(
   fetchList: () => Promise<FetchedList<YouTubePlaylistItem>>,

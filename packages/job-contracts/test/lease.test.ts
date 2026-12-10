@@ -7,6 +7,7 @@ import {
   LEASE_REJECTION_STATUS,
   LEASE_REJECTIONS,
   leaseRejectionSchema,
+  summarizeJobKey,
   transcribeJobKey,
   WORKER_TOKEN_PATTERN,
 } from '../src/index.js'
@@ -35,6 +36,28 @@ describe('워커 lease 계약', () => {
     expect(claimGrantedSchema.parse(granted)).toEqual(granted)
     expect(claimGrantedSchema.safeParse({ ...granted, kind: 'summarize' }).success).toBe(false)
     expect(claimGrantedSchema.safeParse({ ...granted, extra: true }).success).toBe(false)
+  })
+
+  it('summarize granted는 실행 입력(제목·초 단위 세그먼트)이 있어야 하고, 세그먼트는 전사 계약으로 검증한다', () => {
+    const summarizeParams = {
+      videoId: params.videoId,
+      transcriptJobKey: transcribeJobKey(params),
+      summaryModel: 'gemma4:12b',
+    }
+    const summarize = {
+      ...granted,
+      jobKey: summarizeJobKey({ ...params, summaryModel: summarizeParams.summaryModel }),
+      kind: 'summarize',
+      params: summarizeParams,
+      input: { title: '', segments: [{ start: 0, end: 1.761, text: '합성 문장' }] },
+    }
+    expect(claimGrantedSchema.parse(summarize)).toEqual(summarize)
+    const { input: _input, ...withoutInput } = summarize
+    expect(claimGrantedSchema.safeParse(withoutInput).success).toBe(false)
+    const reversed = { title: '', segments: [{ start: 2, end: 1, text: '역전' }] }
+    expect(claimGrantedSchema.safeParse({ ...summarize, input: reversed }).success).toBe(false)
+    // 전사 잡은 입력을 받지 않는다(strict)
+    expect(claimGrantedSchema.safeParse({ ...granted, input: summarize.input }).success).toBe(false)
   })
 
   it('heartbeat 요청은 세대·epoch·43자 base64url 토큰만 받는다', () => {

@@ -14,10 +14,12 @@
 import { z } from 'zod'
 import { summarizeJobParamsSchema, transcribeJobParamsSchema, VIDEO_ID_PATTERN } from './job.js'
 import { dispatchPayloadSchema } from './queue.js'
+import { transcriptSegmentSchema } from './transcript.js'
 
 export type LeaseRejection = (typeof LEASE_REJECTIONS)[keyof typeof LEASE_REJECTIONS]
 export type ClaimRequest = z.infer<typeof claimRequestSchema>
 export type ClaimGranted = z.infer<typeof claimGrantedSchema>
+export type SummarizeJobInput = z.infer<typeof summarizeJobInputSchema>
 export type HeartbeatRequest = z.infer<typeof heartbeatRequestSchema>
 export type HeartbeatResponse = z.infer<typeof heartbeatResponseSchema>
 export type LeaseRejectionBody = z.infer<typeof leaseRejectionSchema>
@@ -70,7 +72,16 @@ const grantedBase = {
   videoId: z.string().regex(VIDEO_ID_PATTERN),
 }
 
-/** 200 granted 응답: 잡 종류별 파라미터를 함께 준다(워커는 DB를 읽지 않는다) */
+/**
+ * summarize 잡의 실행 입력: 영상 제목(없으면 빈 문자열)과 전사 리비전의 세그먼트(초 단위, 전사 결과 계약의 세그먼트).
+ * 워커는 DB를 읽지 않으므로 api가 claim 응답에 싣는다
+ */
+export const summarizeJobInputSchema = z.strictObject({
+  title: z.string(),
+  segments: z.array(transcriptSegmentSchema),
+})
+
+/** 200 granted 응답: 잡 종류별 파라미터(요약은 실행 입력까지)를 함께 준다(워커는 DB를 읽지 않는다) */
 export const claimGrantedSchema = z.discriminatedUnion('kind', [
   z.strictObject({
     ...grantedBase,
@@ -81,6 +92,7 @@ export const claimGrantedSchema = z.discriminatedUnion('kind', [
     ...grantedBase,
     kind: z.literal('summarize'),
     params: summarizeJobParamsSchema,
+    input: summarizeJobInputSchema,
   }),
 ])
 

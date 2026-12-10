@@ -9,11 +9,13 @@ import {
   LEASE_REJECTION_STATUS,
   LEASE_REJECTIONS,
   type LeaseRejectionBody,
+  msToSeconds,
   type NormalizedSummary,
   type NormalizedTranscript,
   normalizeSummary,
   normalizeTranscript,
   resultDigest,
+  type SummarizeJobInput,
   type SummarizeJobParams,
   summarizeJobKey,
   summaryModelSchema,
@@ -34,6 +36,7 @@ import {
 import type { LeaseConfig, RelayConfig } from '../../common/config/api-config.js'
 import { LEASE_CONFIG, RELAY_CONFIG } from '../../common/config/api-config.module.js'
 import { DbWriteError } from '../../common/database/db-write.js'
+import { DiscoveryVideoService } from '../discovery/discovery.service.js'
 import { JOB_QUEUE, JobQueueError, type JobQueuePort } from './client/job-queue.client.js'
 import { type CompleteDecision, decideComplete } from './domain/completion.js'
 import {
@@ -237,6 +240,7 @@ export class PipelineLeaseService {
 
   constructor(
     private readonly repository: PipelineRepository,
+    private readonly videos: DiscoveryVideoService,
     @Inject(LEASE_CONFIG) private readonly config: LeaseConfig,
     @Inject(LEASE_CLOCK) private readonly clock: Clock,
   ) {}
@@ -280,7 +284,7 @@ export class PipelineLeaseService {
       `claim 승인: job=${jobKey} worker=${workerId} epoch=${claimed.leaseEpoch} attempt=${claimed.attempt}`,
     )
     // kind와 params의 짝은 jobs_params_check가 잡 종류의 파라미터 계약과 같게 보장한다
-    return {
+    const granted = {
       jobKey: claimed.jobKey,
       generation: claimed.generation,
       leaseEpoch: claimed.leaseEpoch,
@@ -290,7 +294,10 @@ export class PipelineLeaseService {
       kind: claimed.kind,
       videoId: claimed.videoId,
       params: claimed.params,
-    } as ClaimGranted
+    }
+    if (claimed.kind === 'transcribe') return granted as ClaimGranted
+    const input = await this.#loadSummarizeInput(claimed.params as SummarizeJobParams)
+    return { ...granted, input } as ClaimGranted
   }
 
   /**
@@ -331,6 +338,25 @@ export class PipelineLeaseService {
     return {
       leaseExpiresAt: result.extended.leaseExpiresAt.toISOString(),
       deadlineAt: result.extended.deadlineAt.toISOString(),
+    }
+  }
+
+  /**
+   * 요약 잡 실행 입력(워커는 DB를 읽지 않는다): 전사 리비전 세그먼트(ms → 초)와 수집한 영상 제목(없으면 빈 문자열).
+   * 커밋 뒤에 읽는다. 리비전은 불변이고 제목은 실행 입력일 뿐이라 잡 행 잠금이 필요 없다
+   */
+  async #loadSummarizeInput(params: SummarizeJobParams): Promise<SummarizeJobInput> {
+    const [transcript, title] = await Promise.all([
+      this.repository.loadLatestTranscript(params.transcriptJobKey),
+      this.videos.findVideoTitle(params.videoId),
+    ])
+    return {
+      title: title ?? '',
+      segments: transcript.segments.map((segment) => ({
+        start: msToSeconds(segment.startMs),
+        end: msToSeconds(segment.endMs),
+        text: segment.text,
+      })),
     }
   }
 }

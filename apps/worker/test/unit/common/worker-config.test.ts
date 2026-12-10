@@ -20,6 +20,7 @@ import {
   makeTempDir,
   removeTempDir,
   SYNTH_REDIS_PASSWORD,
+  SYNTH_SUMMARY_CONTEXT_LENGTH,
   SYNTH_TOKEN,
   SYNTH_WHISPER_MODELS_DIR,
   validWorkerEnv,
@@ -37,7 +38,11 @@ describe('워커 설정 값(readWorkerConfig)', () => {
       api: { url: 'https://api.synth.example/base', token: SYNTH_TOKEN, timeoutMs: 10_000 },
       redis: { url: `redis://:${SYNTH_REDIS_PASSWORD}@127.0.0.1:1` },
       queue: { retryDelayMs: 15_000 },
-      child: { whisperModelsDir: SYNTH_WHISPER_MODELS_DIR, env: {} },
+      child: {
+        whisperModelsDir: SYNTH_WHISPER_MODELS_DIR,
+        summaryContextLength: SYNTH_SUMMARY_CONTEXT_LENGTH,
+        env: {},
+      },
       scratchRoot: SCRATCH_ROOT,
     })
     expect(readWorkerConfig({ ...VALID, REDIS_URL: 'rediss://127.0.0.1:6380' }).redis.url).toBe(
@@ -51,6 +56,7 @@ describe('워커 설정 값(readWorkerConfig)', () => {
     ['REDIS_URL', 'REDIS_URL이 없습니다.'],
     ['WORKER_SCRATCH_ROOT', 'WORKER_SCRATCH_ROOT가 없습니다.'],
     ['WORKER_WHISPER_MODELS_DIR', 'WORKER_WHISPER_MODELS_DIR가 없습니다.'],
+    ['WORKER_SUMMARY_CONTEXT_LENGTH', 'WORKER_SUMMARY_CONTEXT_LENGTH가 없습니다.'],
   ])('필수값 %s가 없거나 비면 기동 실패한다(기본값으로 대신하지 않는다)', (name, message) => {
     const { [name]: _omitted, ...rest } = VALID
     expect(() => readWorkerConfig(rest)).toThrow(new WorkerConfigError(message))
@@ -122,6 +128,22 @@ describe('워커 설정 값(readWorkerConfig)', () => {
       new WorkerConfigError('REDIS_URL은 redis:// 또는 rediss:// URL이어야 합니다.'),
     )
   })
+
+  it('WORKER_SUMMARY_CONTEXT_LENGTH는 양의 정수면 그 값이다(최소 1)', () => {
+    expect(
+      readWorkerConfig({ ...VALID, WORKER_SUMMARY_CONTEXT_LENGTH: '1' }).child.summaryContextLength,
+    ).toBe(1)
+  })
+
+  // 0(경계), 10진 숫자가 아닌 표기
+  it.each(['0', '1e5'])(
+    'WORKER_SUMMARY_CONTEXT_LENGTH가 양의 정수가 아니면(%j) 기동 실패한다',
+    (raw) => {
+      expect(() => readWorkerConfig({ ...VALID, WORKER_SUMMARY_CONTEXT_LENGTH: raw })).toThrow(
+        new WorkerConfigError('WORKER_SUMMARY_CONTEXT_LENGTH는 양의 정수여야 합니다.'),
+      )
+    },
+  )
 
   it('WORKER_WHISPER_MODELS_DIR가 상대 경로면 거절한다', () => {
     expect(() => readWorkerConfig({ ...VALID, WORKER_WHISPER_MODELS_DIR: 'synth/models' })).toThrow(

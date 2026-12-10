@@ -75,6 +75,11 @@ export function normalizeTranscript(result: TranscriptResult): NormalizedTranscr
   }
 }
 
+/** 정수 ms → 초(normalizeTranscript의 역방향, 반올림한 값 그대로). 예: 1761ms → 1.761초 */
+export function msToSeconds(ms: number): number {
+  return ms / MS_PER_SECOND
+}
+
 /** 소수 초 → 정수 ms(반올림). 예: 1.7605초 → 1761ms */
 export function secondsToMs(seconds: number): number {
   return Math.round(seconds * MS_PER_SECOND)

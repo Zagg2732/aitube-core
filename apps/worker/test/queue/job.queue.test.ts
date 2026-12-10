@@ -27,6 +27,7 @@ import { JOB_RUNNER, type JobRunner } from '../../src/modules/job/job.service.js
 import {
   makeTempDir,
   removeTempDir,
+  SYNTH_SUMMARY_CONTEXT_LENGTH,
   SYNTH_TOKEN,
   SYNTH_WHISPER_MODELS_DIR,
 } from '../support/worker-env.js'
@@ -289,7 +290,11 @@ function createConfig(): WorkerConfig {
     redis: { url: testRedisUrl as string },
     queue: { retryDelayMs: RETRY_DELAY_MS },
     // 합성 모델 폴더(없음)라 yt2script가 첫 단계(check-model)에서 끝난다. PATH를 넘기지 않아 도구·네트워크도 쓰지 않는다
-    child: { whisperModelsDir: SYNTH_WHISPER_MODELS_DIR, env: {} },
+    child: {
+      whisperModelsDir: SYNTH_WHISPER_MODELS_DIR,
+      summaryContextLength: SYNTH_SUMMARY_CONTEXT_LENGTH,
+      env: {},
+    },
     scratchRoot: consumerScratchRoot,
   }
 }
@@ -370,6 +375,7 @@ function startWorker(
       REDIS_URL: testRedisUrl as string,
       WORKER_SCRATCH_ROOT: path.join(home, 'scratch'),
       WORKER_WHISPER_MODELS_DIR: SYNTH_WHISPER_MODELS_DIR,
+      WORKER_SUMMARY_CONTEXT_LENGTH: String(SYNTH_SUMMARY_CONTEXT_LENGTH),
       WORKER_RETRY_DELAY_MS: String(RETRY_DELAY_MS),
       ...extra.env,
     },

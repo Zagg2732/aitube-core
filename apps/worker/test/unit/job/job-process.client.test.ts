@@ -30,6 +30,7 @@ import { JOB_RUNNER, type JobRunner } from '../../../src/modules/job/job.service
 import {
   makeTempDir,
   removeTempDir,
+  SYNTH_SUMMARY_CONTEXT_LENGTH,
   SYNTH_WHISPER_MODELS_DIR,
   validWorkerEnv,
 } from '../../support/worker-env.js'
@@ -57,6 +58,11 @@ const summarizeParams = {
   videoId: transcribeParams.videoId,
   transcriptJobKey: transcribeJobKey(transcribeParams),
   summaryModel: 'synth-model:1',
+}
+/** 요약 잡의 claim 실행 입력(합성) */
+const summarizeInput = {
+  title: '합성 제목',
+  segments: [{ start: 0, end: 1.761, text: '합성 문장' }],
 }
 const receipt = {
   revisionId: 1,
@@ -128,34 +134,39 @@ describe('잡 실행기: 자식 프로세스 감독', () => {
     expect(received.cwdMode).toBe(0o700)
   })
 
-  it('자식은 IPC로 잡 네 필드·작업 폴더·모델 폴더만 받고, 환경은 허용 목록만, Node 시작 옵션은 물려받지 않는다(감독 프로세스의 워커 토큰·Redis URL 미전달)', async () => {
-    const workerEnv = {
-      ...validWorkerEnv(dir),
-      PATH: process.env.PATH ?? '',
-      HOME: dir,
-      TMPDIR: dir,
-      LANG: 'C.UTF-8',
-    }
-    for (const [name, value] of Object.entries(workerEnv)) vi.stubEnv(name, value)
-    const runner = await createFixtureRunner('exit-0', readWorkerConfig(workerEnv).child.env)
-    const lease = createLease(FAR_MS, FAR_MS)
-    await runner.run(lease, new AbortController().signal)
+  it.each<ClaimGranted['kind']>(['transcribe', 'summarize'])(
+    '%s 잡의 자식은 IPC로 잡 필드(요약은 실행 입력까지)·작업 폴더·실행기 설정만 받고, 환경은 허용 목록만, Node 시작 옵션은 물려받지 않는다(감독 프로세스의 워커 토큰·Redis URL 미전달)',
+    async (kind) => {
+      const workerEnv = {
+        ...validWorkerEnv(dir),
+        PATH: process.env.PATH ?? '',
+        HOME: dir,
+        TMPDIR: dir,
+        LANG: 'C.UTF-8',
+      }
+      for (const [name, value] of Object.entries(workerEnv)) vi.stubEnv(name, value)
+      const runner = await createFixtureRunner('exit-0', readWorkerConfig(workerEnv).child.env)
+      const lease = createLease(FAR_MS, FAR_MS, kind)
+      await runner.run(lease, new AbortController().signal)
 
-    const received = JSON.parse(readFileSync(path.join(dir, 'pids.child'), 'utf8'))
-    expect(received.message).toEqual({
-      kind: lease.kind,
-      params: lease.params,
-      videoId: lease.videoId,
-      jobKey: lease.jobKey,
-      outputDir: expect.any(String),
-      whisperModelsDir: SYNTH_WHISPER_MODELS_DIR,
-    })
-    const childEnvNames = received.envNames.filter(
-      (name: string) => !RUNTIME_ENV_NAMES.includes(name) && !name.startsWith('JOB_FIXTURE_'),
-    )
-    expect(childEnvNames.sort()).toEqual(['HOME', 'LANG', 'PATH', 'TMPDIR'])
-    expect(received.execArgv).toEqual([])
-  })
+      const received = JSON.parse(readFileSync(path.join(dir, 'pids.child'), 'utf8'))
+      expect(received.message).toEqual({
+        kind: lease.kind,
+        params: lease.params,
+        ...(lease.kind === 'summarize' && { input: summarizeInput }),
+        videoId: lease.videoId,
+        jobKey: lease.jobKey,
+        outputDir: expect.any(String),
+        whisperModelsDir: SYNTH_WHISPER_MODELS_DIR,
+        summaryContextLength: SYNTH_SUMMARY_CONTEXT_LENGTH,
+      })
+      const childEnvNames = received.envNames.filter(
+        (name: string) => !RUNTIME_ENV_NAMES.includes(name) && !name.startsWith('JOB_FIXTURE_'),
+      )
+      expect(childEnvNames.sort()).toEqual(['HOME', 'LANG', 'PATH', 'TMPDIR'])
+      expect(received.execArgv).toEqual([])
+    },
+  )
 
   it.each<[string, FixtureMode, number]>([
     ['SIGTERM으로', 'hang', 0],
@@ -244,29 +255,18 @@ describe('결과 제출: 자식 결과와 complete', () => {
       runner.run(createLease(FAR_MS, FAR_MS), new AbortController().signal),
     ).rejects.toThrow('complete rejected')
   })
-
-  it('빌드된 기본 진입점(dist job-child.js)은 요약 잡을 yt2script로 실행하지 않고 0이 아닌 코드로 끝나 complete를 보내지 않는다', async () => {
-    const runner = await createRunner({
-      whisperModelsDir: SYNTH_WHISPER_MODELS_DIR,
-      env: { PATH: process.env.PATH ?? '' },
-    })
-    await expect(
-      runner.run(createLease(FAR_MS, FAR_MS, 'summarize'), new AbortController().signal),
-    ).rejects.toThrow('코드 1')
-    expect(complete).not.toHaveBeenCalled()
-    expect(readdirSync(scratchRoot)).toEqual([])
-  })
 })
 
-/** 실제 JobModule로 실행기를 조립하고 기동 준비(onModuleInit: 작업 폴더 루트)를 한다(api는 가짜 협력 객체, 자식 진입점은 지정하면 대체) */
-async function createRunner(child: WorkerChildConfig, entry?: string): Promise<JobRunner> {
-  let builder = Test.createTestingModule({ imports: [JobModule] })
+/** 실제 JobModule로 실행기를 조립하고 기동 준비(onModuleInit: 작업 폴더 루트)를 한다(api는 가짜 협력 객체, 자식 진입점은 fixture) */
+async function createRunner(child: WorkerChildConfig): Promise<JobRunner> {
+  const moduleRef = await Test.createTestingModule({ imports: [JobModule] })
     .overrideProvider(WORKER_CONFIG)
     .useValue({ child, scratchRoot })
     .overrideProvider(JobApiClient)
     .useValue({ heartbeat, complete })
-  if (entry) builder = builder.overrideProvider(JOB_CHILD_ENTRY).useValue(entry)
-  const moduleRef = await builder.compile()
+    .overrideProvider(JOB_CHILD_ENTRY)
+    .useValue(FIXTURE)
+    .compile()
   const runner = moduleRef.get<ChildProcessJobRunner>(JOB_RUNNER)
   // init()은 큐 소비(Redis 연결)까지 시작하므로 실행기의 준비 훅만 부른다
   await runner.onModuleInit()
@@ -279,10 +279,11 @@ function createFixtureRunner(
   env: Record<string, string> = { PATH: process.env.PATH ?? '' },
 ): Promise<JobRunner> {
   const fixtureEnv = { JOB_FIXTURE_MODE: mode, JOB_FIXTURE_PID_FILE: path.join(dir, 'pids') }
-  return createRunner(
-    { whisperModelsDir: SYNTH_WHISPER_MODELS_DIR, env: { ...env, ...fixtureEnv } },
-    FIXTURE,
-  )
+  return createRunner({
+    whisperModelsDir: SYNTH_WHISPER_MODELS_DIR,
+    summaryContextLength: SYNTH_SUMMARY_CONTEXT_LENGTH,
+    env: { ...env, ...fixtureEnv },
+  })
 }
 
 /** lease 남은 시간·deadline을 지금 기준 ms로 둔 claim 응답(기본은 transcribe 잡) */
@@ -307,6 +308,7 @@ function createLease(
     jobKey: summarizeJobKey({ ...transcribeParams, summaryModel: summarizeParams.summaryModel }),
     kind,
     params: summarizeParams,
+    input: summarizeInput,
   }
 }
 

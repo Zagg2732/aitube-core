@@ -1,6 +1,7 @@
 // 잡 자식 진입점(빌드된 dist job-child.js)의 yt2script 실행기: 실행하지 않는 잡과 yt2script 처리 실패는
 // 결과 없이 0이 아닌 코드로 끝나고(부모가 잡을 미룬다), 실패 로그에는 kind·stage만 싣는다.
-// 외부 도구·네트워크를 쓰지 않게 자식 PATH는 빈 폴더이고 모델 폴더는 빈 임시 폴더다(실제 전사는 test/engine).
+// 외부 도구를 쓰지 않게 자식 PATH는 빈 폴더이고 모델 폴더는 빈 임시 폴더다(실제 전사·요약은 test/engine).
+// 요약 잡은 yt2script 기본 Ollama 주소(루프백)에 모델 목록만 묻는다. 합성 모델 이름이라 Ollama가 있어도 없어도 모델 확인에서 끝난다.
 import { fork } from 'node:child_process'
 import { once } from 'node:events'
 import { mkdirSync } from 'node:fs'
@@ -21,6 +22,10 @@ interface ChildRun {
 
 const VIDEO_ID = 'Synth_vid-1'
 const FAILURE_LOG_PATTERN = /kind=[a-z-]+, stage=[a-z-]+/
+const KIND_LOG_PATTERN = /kind=[a-z-]+/
+/** 요약 실행 입력의 합성 제목·문장: 실패 로그에 나오면 안 된다 */
+const SYNTH_TITLE = '합성 비공개 제목'
+const SYNTH_SENTENCE = '합성 비공개 전사 문장'
 
 let dir: string
 let modelsDir: string
@@ -35,18 +40,21 @@ beforeEach(() => {
 afterEach(() => removeTempDir(dir))
 
 describe('잡 자식: yt2script 실행기', () => {
-  it.each<[string, JobChildRequest['kind'], string, string]>([
-    ['요약 잡(Ticket 18 전)', 'summarize', 'large-v3', 'summarize'],
-    ['large-v3가 아닌 whisper 모델', 'transcribe', 'medium', 'medium'],
-  ])(
-    '%s은 yt2script를 부르지 않고 결과 없이 0이 아닌 코드로 끝난다',
-    async (_name, kind, model, reason) => {
-      const run = await runChild(createRequest(kind, model))
-      expect(run.code).toBe(1)
-      expect(run.messages).toEqual([])
-      expect(run.stderr).toContain(reason)
-    },
-  )
+  it('large-v3가 아닌 whisper 모델은 yt2script를 부르지 않고 결과 없이 0이 아닌 코드로 끝난다', async () => {
+    const run = await runChild(createRequest('transcribe', 'medium'))
+    expect(run.code).toBe(1)
+    expect(run.messages).toEqual([])
+    expect(run.stderr).toContain('medium')
+  })
+
+  it('요약 실패(Ollama에 없는 모델)는 결과 없이 0이 아닌 코드로 끝나고 로그에는 kind만 싣는다(제목·전사 문장 없음)', async () => {
+    const run = await runChild(createRequest('summarize', 'large-v3'))
+    expect(run.code).toBe(1)
+    expect(run.messages).toEqual([])
+    expect(run.stderr).toMatch(KIND_LOG_PATTERN)
+    expect(run.stderr).not.toContain(SYNTH_TITLE)
+    expect(run.stderr).not.toContain(SYNTH_SENTENCE)
+  })
 
   it('yt2script 처리 실패(모델 파일 없음)는 결과 없이 0이 아닌 코드로 끝나고 로그에는 kind·stage만 싣는다(모델 경로 없음)', async () => {
     const run = await runChild(createRequest('transcribe', 'large-v3'))
@@ -59,7 +67,12 @@ describe('잡 자식: yt2script 실행기', () => {
 
 function createRequest(kind: JobChildRequest['kind'], whisperModel: string): JobChildRequest {
   const transcribeParams = { videoId: VIDEO_ID, whisperModel }
-  const common = { videoId: VIDEO_ID, outputDir: dir, whisperModelsDir: modelsDir }
+  const common = {
+    videoId: VIDEO_ID,
+    outputDir: dir,
+    whisperModelsDir: modelsDir,
+    summaryContextLength: 4096,
+  }
   if (kind === 'transcribe') {
     return { ...common, kind, jobKey: transcribeJobKey(transcribeParams), params: transcribeParams }
   }
@@ -68,7 +81,8 @@ function createRequest(kind: JobChildRequest['kind'], whisperModel: string): Job
     transcriptJobKey: transcribeJobKey(transcribeParams),
     summaryModel: 'synth-model:1',
   }
-  return { ...common, kind, jobKey: 'summarize-synth', params }
+  const input = { title: SYNTH_TITLE, segments: [{ start: 0, end: 1, text: SYNTH_SENTENCE }] }
+  return { ...common, kind, jobKey: 'summarize-synth', params, input }
 }
 
 /** 빌드된 자식을 띄워 요청 하나를 보내고 종료 코드·stderr·받은 메시지를 모은다 */

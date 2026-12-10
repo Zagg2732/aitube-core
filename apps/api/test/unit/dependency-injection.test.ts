@@ -10,7 +10,10 @@ import { DatabaseModule } from '../../src/common/database/database.module.js'
 import { AdminAuthController } from '../../src/modules/admin-auth/admin-auth.controller.js'
 import { AdminAuthService } from '../../src/modules/admin-auth/admin-auth.service.js'
 import { DiscoveryController } from '../../src/modules/discovery/discovery.controller.js'
-import { DiscoveryService } from '../../src/modules/discovery/discovery.service.js'
+import {
+  DiscoveryService,
+  DiscoveryVideoService,
+} from '../../src/modules/discovery/discovery.service.js'
 import { DiscoveryRepository } from '../../src/modules/discovery/repository/discovery.repository.js'
 import { YouTubeRawLogRepository } from '../../src/modules/discovery/repository/youtube-raw-log.repository.js'
 import { HealthController } from '../../src/modules/health/health.controller.js'
@@ -49,11 +52,13 @@ const CLASS_INJECTIONS: readonly ClassInjection[] = [
   [PipelineInternalController, 1, PipelineCompletionService],
   [PipelineCompletionService, 0, JobCompletionRepository],
   [PipelineLeaseService, 0, PipelineRepository],
+  [PipelineLeaseService, 1, DiscoveryVideoService],
   [PipelineWorkerService, 0, PipelineRepository],
   [WorkerAuthGuard, 0, PipelineWorkerService],
   [DiscoveryController, 0, DiscoveryService],
   [DiscoveryService, 0, DiscoveryRepository],
   [DiscoveryService, 1, YouTubeRawLogRepository],
+  [DiscoveryVideoService, 0, DiscoveryRepository],
 ]
 
 /** ROLE=jobs(JobsAppModule)에서만 등록되는 클래스 주입 */

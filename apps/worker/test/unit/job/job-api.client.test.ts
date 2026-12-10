@@ -15,7 +15,11 @@ import type { WorkerConfig } from '../../../src/common/config/worker-config.js'
 import { WORKER_CONFIG } from '../../../src/common/config/worker-config.module.js'
 import { JobApiClient, JobApiError } from '../../../src/modules/job/client/job-api.client.js'
 import { JobModule } from '../../../src/modules/job/job.module.js'
-import { SYNTH_TOKEN, SYNTH_WHISPER_MODELS_DIR } from '../../support/worker-env.js'
+import {
+  SYNTH_SUMMARY_CONTEXT_LENGTH,
+  SYNTH_TOKEN,
+  SYNTH_WHISPER_MODELS_DIR,
+} from '../../support/worker-env.js'
 
 /** 가짜 api가 받은 요청 */
 interface Received {
@@ -145,6 +149,7 @@ describe('claim 요청(JobApiClient.claim)', () => {
         transcriptJobKey: JOB_KEY,
         summaryModel: 'synth/model:1',
       },
+      input: { title: '', segments: [] },
     }
     reply = () => ({ status: 200, body: summarizeGranted })
     const result = await createClient({ url: `${baseUrl}base` }).claim(jobKey, 2)
@@ -389,7 +394,11 @@ function createConfig(overrides: Partial<WorkerConfig['api']> = {}): WorkerConfi
     api: { url: baseUrl, token: SYNTH_TOKEN, timeoutMs: TIMEOUT_MS, ...overrides },
     redis: { url: 'redis://127.0.0.1:1' },
     queue: { retryDelayMs: 15_000 },
-    child: { whisperModelsDir: SYNTH_WHISPER_MODELS_DIR, env: {} },
+    child: {
+      whisperModelsDir: SYNTH_WHISPER_MODELS_DIR,
+      summaryContextLength: SYNTH_SUMMARY_CONTEXT_LENGTH,
+      env: {},
+    },
     scratchRoot: '/synth/aitube-worker/scratch',
   }
 }

@@ -29,6 +29,8 @@ export interface WorkerQueueConfig {
 export interface WorkerChildConfig {
   /** whisper 모델 폴더(절대 경로, ggml-<모델>.bin). 자식의 yt2script 실행기가 쓴다 */
   readonly whisperModelsDir: string
+  /** 요약 요청의 Ollama context 길이(토큰). 자식의 yt2script 요약이 쓴다 */
+  readonly summaryContextLength: number
   /** 자식 프로세스 환경: 워커 토큰·Redis URL이 자식(과 손자)에게 가지 않게 이 이름들만 넘긴다 */
   readonly env: Readonly<Record<string, string>>
 }
@@ -131,7 +133,11 @@ export function readWorkerConfig(env: Env = process.env): WorkerConfig {
         WORKER_RETRY_DELAY_RANGE,
       ),
     },
-    child: { whisperModelsDir: readWhisperModelsDir(env), env: pickChildEnv(env) },
+    child: {
+      whisperModelsDir: readWhisperModelsDir(env),
+      summaryContextLength: readSummaryContextLength(env),
+      env: pickChildEnv(env),
+    },
     scratchRoot: readScratchRoot(env),
   }
 }
@@ -229,6 +235,17 @@ function readWhisperModelsDir(env: Env): string {
     throw new WorkerConfigError('WORKER_WHISPER_MODELS_DIR는 절대 경로여야 합니다.')
   }
   return dir
+}
+
+/** WORKER_SUMMARY_CONTEXT_LENGTH(필수, 기본값 없음): 양의 10진 정수 */
+function readSummaryContextLength(env: Env): number {
+  const raw = env.WORKER_SUMMARY_CONTEXT_LENGTH
+  if (!raw) throw new WorkerConfigError('WORKER_SUMMARY_CONTEXT_LENGTH가 없습니다.')
+  const value = Number(raw)
+  if (!DIGITS_PATTERN.test(raw) || value < 1) {
+    throw new WorkerConfigError('WORKER_SUMMARY_CONTEXT_LENGTH는 양의 정수여야 합니다.')
+  }
+  return value
 }
 
 /** 자식 환경: CHILD_ENV_NAMES 중 값이 있는 것만 */

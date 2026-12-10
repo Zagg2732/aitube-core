@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { parseTranscriptResult, transcriptResultSchema } from '../src/index.js'
+import { msToSeconds, parseTranscriptResult, transcriptResultSchema } from '../src/index.js'
 import { loadFixture } from './fixture.js'
 
 type Segment = { start: unknown; end: unknown; text: unknown }
@@ -86,6 +86,17 @@ describe('전사 시각 정규화(정수 ms)', () => {
       endMs: 1761,
       text: '합성 강의를 시작하겠습니다',
     })
+  })
+
+  it('정수 ms를 초로 되돌리면 반올림한 값 그대로이고 다시 ms로 바꿔도 같다(1761ms → 1.761초, 요약 입력용)', () => {
+    expect(msToSeconds(1761)).toBe(1.761)
+    for (const ms of [0, 1761, 12875]) {
+      expect(
+        parseTranscriptResult(
+          withSegments([{ start: msToSeconds(ms), end: msToSeconds(ms), text: '왕복' }]),
+        ).segments[0]?.startMs,
+      ).toBe(ms)
+    }
   })
 
   it('형식이 틀린 입력은 정규화 전에 예외로 거절한다', () => {

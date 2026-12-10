@@ -8,7 +8,9 @@ import {
   claimGrantedSchema,
   completeReceiptSchema,
   DEFAULT_SUMMARY_MODEL,
+  msToSeconds,
   resultDigest,
+  secondsToMs,
 } from '@aitube/job-contracts'
 import type { NestExpressApplication } from '@nestjs/platform-express'
 import { Test } from '@nestjs/testing'
@@ -489,6 +491,42 @@ describe('요약(summarize) complete', () => {
     expect(await replay.json()).toEqual(receipt)
     expect(await count('pipeline.summary_revisions')).toBe(1)
     expect(await count('pipeline.completion_receipts', 'job_key = $1', [summarizeKey])).toBe(1)
+  })
+
+  it('summarize claim은 전사 리비전 세그먼트를 초 단위로 싣고, 수집하지 않은 영상의 제목은 빈 문자열이다', async () => {
+    const lease = await claimSummarize()
+    const expectedSegments = transcript().segments.map((segment) => ({
+      start: msToSeconds(secondsToMs(segment.start)),
+      end: msToSeconds(secondsToMs(segment.end)),
+      text: segment.text,
+    }))
+    expect(lease).toMatchObject({
+      kind: 'summarize',
+      input: { title: '', segments: expectedSegments },
+    })
+    // 저장된 ms(1761)를 초로 되돌린 값이다(원래 소수 초 1.7605가 아니다)
+    expect(expectedSegments[1]?.start).toBe(1.761)
+  })
+
+  it('summarize claim은 수집한 영상(discovery.channel_videos)이면 그 제목을 싣는다', async () => {
+    const channelId = 'UC_synthetic_complete'
+    await pool.query(
+      `INSERT INTO discovery.channel_candidates (channel_id, title, description, hidden_subscriber_count, decision, reasons, signals, rule_version, evaluated_at)
+       VALUES ($1, '합성 채널', '', FALSE, 'pass', '[]', '{}', 'synthetic', NOW())`,
+      [channelId],
+    )
+    try {
+      await pool.query(
+        "INSERT INTO discovery.channel_videos (video_id, channel_id, title, description) VALUES ($1, $2, '합성 영상 제목', '')",
+        [videoId, channelId],
+      )
+      const lease = await claimSummarize()
+      expect(lease).toMatchObject({ input: { title: '합성 영상 제목' } })
+    } finally {
+      await pool.query('DELETE FROM discovery.channel_candidates WHERE channel_id = $1', [
+        channelId,
+      ])
+    }
   })
 
   it('completion_receipts CHECK는 revision_id·summary_revision_id가 둘 다 NULL이거나 둘 다 있으면 거절한다', async () => {

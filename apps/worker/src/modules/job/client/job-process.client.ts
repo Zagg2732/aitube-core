@@ -9,6 +9,7 @@ import {
   type ClaimGranted,
   HEARTBEAT_INTERVAL_DIVISOR,
   resultDigest,
+  type SummarizeJobInput,
   type SummarizeJobParams,
   type TranscribeJobParams,
 } from '@aitube/job-contracts'
@@ -22,13 +23,19 @@ import { createJobScratchDir, prepareJobScratchRoot } from './job-scratch-dir.js
 type ChildExit = [code: number | null, signal: NodeJS.Signals | null]
 
 /**
- * 부모 → 자식 IPC 메시지: 잡 실행에 필요한 값, 산출물을 쓸 작업 폴더(자식 cwd와 같다), 실행기 설정(whisper 모델 폴더).
- * lease 토큰·워커 토큰은 보내지 않는다
+ * 부모 → 자식 IPC 메시지: 잡 실행에 필요한 값(요약 잡은 claim 응답의 실행 입력까지), 산출물을 쓸 작업 폴더(자식 cwd와 같다),
+ * 실행기 설정(whisper 모델 폴더·요약 context 길이). lease 토큰·워커 토큰은 보내지 않는다
  */
 export type JobChildRequest = (
   | { kind: 'transcribe'; params: TranscribeJobParams }
-  | { kind: 'summarize'; params: SummarizeJobParams }
-) & { videoId: string; jobKey: string; outputDir: string; whisperModelsDir: string }
+  | { kind: 'summarize'; params: SummarizeJobParams; input: SummarizeJobInput }
+) & {
+  videoId: string
+  jobKey: string
+  outputDir: string
+  whisperModelsDir: string
+  summaryContextLength: number
+}
 
 /** 자식 → 부모 IPC 메시지: 잡 종류의 결과 계약 형태 객체 하나 */
 type JobChildResult = Record<string, unknown>
@@ -96,7 +103,7 @@ export class ChildProcessJobRunner implements JobRunner, OnModuleInit {
     outputDir: string,
     signal: AbortSignal,
   ): Promise<JobChildResult> {
-    const { whisperModelsDir, env } = this.config.child
+    const { whisperModelsDir, summaryContextLength, env } = this.config.child
     // detached: 자식이 새 프로세스 그룹의 리더가 되어 손자까지 kill(-pid) 한 번으로 끝낼 수 있다
     // execArgv: []: 부모의 Node 시작 옵션(--env-file 등)이 자식에서 비밀을 다시 읽지 않게 물려주지 않는다
     const child = fork(this.entry, [], {
@@ -120,10 +127,13 @@ export class ChildProcessJobRunner implements JobRunner, OnModuleInit {
     const request = {
       kind: lease.kind,
       params: lease.params,
+      // 요약 잡만 실행 입력이 있다(transcribe의 undefined는 IPC JSON 직렬화에서 빠진다)
+      input: lease.kind === 'summarize' ? lease.input : undefined,
       videoId: lease.videoId,
       jobKey: lease.jobKey,
       outputDir,
       whisperModelsDir,
+      summaryContextLength,
     } as JobChildRequest
     // 자식이 메시지를 읽기 전에 끝나면 전송이 실패한다. 그 결과는 종료 코드로 판정하므로 전송 오류는 버린다
     child.send(request, () => {})

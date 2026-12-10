@@ -1,10 +1,10 @@
-import type { DispatchPayload } from '@aitube/job-contracts'
+import type { DispatchPayload, NormalizedTranscript } from '@aitube/job-contracts'
 import { Inject, Injectable } from '@nestjs/common'
-import { and, asc, eq, getTableName, isNull, sql } from 'drizzle-orm'
+import { and, asc, desc, eq, getTableName, isNull, sql } from 'drizzle-orm'
 import { type Database, DB } from '../../../common/database/database.module.js'
 import { DbWriteError, dbWrite, pgErrorCode } from '../../../common/database/db-write.js'
 import type { LeaseState } from '../domain/lease.js'
-import { dispatchOutbox, jobs, workers } from '../schema/pipeline.schema.js'
+import { dispatchOutbox, jobs, transcriptRevisions, workers } from '../schema/pipeline.schema.js'
 
 export type NewJob = Pick<typeof jobs.$inferInsert, 'jobKey' | 'kind' | 'videoId' | 'params'>
 
@@ -166,6 +166,22 @@ export class PipelineRepository {
         return { extended: decision.write }
       }),
     )
+  }
+
+  /**
+   * 전사 잡의 최신 세대 리비전 전사(정규화, ms). 리비전은 불변이라 잠그지 않는다.
+   * summarize 잡은 그 전사 리비전을 쓰는 complete 트랜잭션에서만 만들어지므로 summarize 잡의 전사 키에는 리비전이 있다.
+   */
+  async loadLatestTranscript(transcriptJobKey: string): Promise<NormalizedTranscript> {
+    const [revision] = await dbWrite(getTableName(transcriptRevisions), '조회', () =>
+      this.#db
+        .select({ transcript: transcriptRevisions.transcript })
+        .from(transcriptRevisions)
+        .where(eq(transcriptRevisions.jobKey, transcriptJobKey))
+        .orderBy(desc(transcriptRevisions.generation))
+        .limit(1),
+    )
+    return (revision as NonNullable<typeof revision>).transcript
   }
 
   /** 토큰 해시가 일치하고 폐기되지 않은(enabled) 워커의 ID. 없으면 null */

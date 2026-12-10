@@ -1,5 +1,5 @@
 // 잡 자식 프로세스 진입점: ChildProcessJobRunner가 잡마다 별도 프로세스 그룹으로 fork한다.
-// 부모가 IPC로 보낸 잡 하나를 yt2script 실행기로 실행해 결과 객체 하나를 IPC로 돌려준다. lease·워커 토큰은 받지 않는다
+// 부모가 IPC로 보낸 잡 하나(전사 또는 요약)를 yt2script 실행기로 실행해 결과 객체 하나를 IPC로 돌려준다. lease·워커 토큰은 받지 않는다
 // (complete는 부모가 한다). 실행하지 않았거나 실패하면 결과 없이 0이 아닌 코드로 끝나 잡이 미뤄진다.
 import type { JobChildRequest } from './job-process.client.js'
 import { createYt2scriptJobResult, describeYt2scriptFailure } from './yt2script-job-executor.js'

@@ -7,6 +7,7 @@ import {
 } from '../../../src/modules/discovery/domain/channel-filter.js'
 import {
   type ChannelRow,
+  type EvaluatedChannel,
   toChannelInput,
   toChannelValues,
   toVideoValues,
@@ -37,20 +38,6 @@ const full: ChannelInput = {
     viewCount: '9876543210',
   },
 }
-
-const stored = (input: ChannelInput) => ({
-  ...evaluateChannel(input),
-  ruleVersion: RULE_VERSION,
-  evaluatedAt: T1,
-})
-
-/** toChannelValues 결과를 DB가 돌려줄 행 모양으로(관리 컬럼만 채움) */
-const asRow = (values: ReturnType<typeof toChannelValues>): ChannelRow => ({
-  ...values,
-  firstSeenAt: T1,
-  lastFetchedAt: T1,
-  updatedAt: T1,
-})
 
 describe('discovery 행 매퍼(discovery-row.mapper)', () => {
   it('판정 결과를 행 값으로 바꾼다(게시일은 Date, 관리 컬럼은 싣지 않음)', () => {
@@ -122,3 +109,12 @@ describe('discovery 행 매퍼(discovery-row.mapper)', () => {
     ).toEqual({ title: '합성 영상', description: '', thumbnailUrl: null, publishedAt: null })
   })
 })
+
+function stored(input: ChannelInput): EvaluatedChannel {
+  return { ...evaluateChannel(input), ruleVersion: RULE_VERSION, evaluatedAt: T1 }
+}
+
+/** toChannelValues 결과를 DB가 돌려줄 행 모양으로(관리 컬럼만 채움) */
+function asRow(values: ReturnType<typeof toChannelValues>): ChannelRow {
+  return { ...values, firstSeenAt: T1, lastFetchedAt: T1, updatedAt: T1 }
+}

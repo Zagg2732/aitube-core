@@ -16,24 +16,9 @@ export interface BootstrapOptions {
 }
 
 /** 본문 한도를 넓히는 경로: 워커 complete(POST /internal/jobs/:jobKey/complete). 쿼리는 허용, 하위 경로·끝 슬래시는 제외 */
-const COMPLETE_PATH = /^\/internal\/jobs\/[^/?#]+\/complete(?:\?|$)/
-
-const header = (request: IncomingMessage, name: string) => {
-  const value = request.headers[name]
-  return typeof value === 'string' ? value : ''
-}
-
-/**
- * 16MB 파서가 읽을 요청: complete 경로의 POST·JSON이고 Bearer 헤더 형식을 갖춘 요청
- */
-function isCompleteJsonRequest(request: IncomingMessage): boolean {
-  return (
-    request.method === 'POST' &&
-    COMPLETE_PATH.test(request.url ?? '') &&
-    header(request, 'content-type').split(';')[0]?.trim().toLowerCase() === 'application/json' &&
-    /^Bearer \S+$/.test(header(request, 'authorization'))
-  )
-}
+const COMPLETE_PATH_PATTERN = /^\/internal\/jobs\/[^/?#]+\/complete(?:\?|$)/
+const BEARER_HEADER_PATTERN = /^Bearer \S+$/
+const JSON_MEDIA_TYPE = 'application/json'
 
 /**
  * JSON 본문 파서를 경로별 한도로 등록한다
@@ -47,10 +32,9 @@ export function configureBodyParsers(app: NestExpressApplication): void {
 /** ROLE에 맞는 앱을 띄운다. api는 listen까지 한 HTTP 앱, jobs는 relay가 도는 애플리케이션 컨텍스트를 돌려준다 */
 export async function bootstrap(options: BootstrapOptions = {}): Promise<INestApplicationContext> {
   const role = readRole()
-  // abortOnError: false -> 설정 누락 등 부팅 오류는 process.exit 대신 throw 되어 테스에서 잡을 수 있다
+  // abortOnError: false -> 설정 누락 등 부팅 오류는 process.exit 대신 throw 되어 테스트에서 잡을 수 있다
   const nestOptions = { ...options, abortOnError: false }
   if (role === 'jobs') {
-    // HTTP 서버(포트 리스닝)를 열지 않는 독립형 애플리케이션 컨텍스트만 띄운다.
     const app = await NestFactory.createApplicationContext(JobsAppModule, nestOptions)
     app.enableShutdownHooks()
     return app
@@ -61,6 +45,23 @@ export async function bootstrap(options: BootstrapOptions = {}): Promise<INestAp
   const { host, port } = app.get<HttpConfig>(HTTP_CONFIG)
   await app.listen(port, host)
   return app
+}
+
+/**
+ * 16MB 파서가 읽을 요청: complete 경로의 POST·JSON이고 Bearer 헤더 형식을 갖춘 요청
+ */
+function isCompleteJsonRequest(request: IncomingMessage): boolean {
+  return (
+    request.method === 'POST' &&
+    COMPLETE_PATH_PATTERN.test(request.url ?? '') &&
+    readHeader(request, 'content-type').split(';')[0]?.trim().toLowerCase() === JSON_MEDIA_TYPE &&
+    BEARER_HEADER_PATTERN.test(readHeader(request, 'authorization'))
+  )
+}
+
+function readHeader(request: IncomingMessage, name: string): string {
+  const value = request.headers[name]
+  return typeof value === 'string' ? value : ''
 }
 
 // main.ts를 직접 node로 띄우면 bootstrap()을 실행한다. 테스트에서 import하면 실행하지 않는다.

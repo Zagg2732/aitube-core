@@ -21,13 +21,13 @@ export interface CliOutput {
   error(line: string): void
 }
 
+type ContextImports = NonNullable<ModuleMetadata['imports']>
+
 /** 모듈 목록으로 애플리케이션 컨텍스트를 만든다(테스트에서 바꾼다) */
-export type CreateContext = (
-  imports: NonNullable<ModuleMetadata['imports']>,
-) => Promise<INestApplicationContext>
+export type CreateContext = (imports: ContextImports) => Promise<INestApplicationContext>
 
 interface Command {
-  imports: NonNullable<ModuleMetadata['imports']>
+  imports: ContextImports
   /** 명령 뒤에 받는 위치 인자 이름(개수가 정확히 맞아야 실행한다) */
   params?: readonly string[]
   run(app: INestApplicationContext, out: CliOutput, args: readonly string[]): Promise<number>
@@ -38,9 +38,6 @@ const DISCOVERY_IMPORTS = [DatabaseModule, MongoModule, DiscoveryModule]
 const WORKER_IMPORTS = [DatabaseModule, PipelineWorkerModule]
 // pipeline 설정 변경: DB만
 const SETTINGS_IMPORTS = [DatabaseModule, PipelineSettingsModule]
-
-const tally = (counts: DecisionCounts) =>
-  `pass ${counts.pass} · review ${counts.review} · reject ${counts.reject}`
 
 /** 명령 이름 → 필요한 모듈 + 실행 함수. 반환값은 종료 코드. */
 export const COMMANDS: Record<string, Command> = {
@@ -62,7 +59,7 @@ export const COMMANDS: Record<string, Command> = {
         `검색 결과 ${result.searchCount}건 · 고유 채널 ${result.uniqueChannelCount}개 · 상세 ${result.evaluatedCount}개`,
       )
       out.log(
-        `판정 ${tally(result.counts)} · DB 저장 ${result.written}개` +
+        `판정 ${formatDecisionCounts(result.counts)} · DB 저장 ${result.written}개` +
           (skipped > 0 ? ` (더 최근 수집본이 있어 건너뜀 ${skipped}개)` : ''),
       )
       out.log(`사용 쿼터 추정: ${result.estimatedQuotaUnits} units`)
@@ -93,8 +90,8 @@ export const COMMANDS: Record<string, Command> = {
       out.log(
         `재평가 ${result.evaluatedCount}개 (규칙 ${result.ruleVersion}) · 갱신 ${result.updatedCount} · 건너뜀 ${result.skipped}(읽은 뒤 다시 수집됨) · 판정 변경 ${result.changedCount}개`,
       )
-      out.log(`이전: ${tally(result.before)}`)
-      out.log(`이후: ${tally(result.after)}`)
+      out.log(`이전: ${formatDecisionCounts(result.before)}`)
+      out.log(`이후: ${formatDecisionCounts(result.after)}`)
       return 0
     },
   },
@@ -140,29 +137,11 @@ export const USAGE = `사용법: node apps/api/dist/cli.js <명령> [인자]\n�
   .map(([name, command]) => [name, ...(command.params ?? [])].join(' '))
   .join(', ')}`
 
-@Module({})
-class CliModule {}
-
-/** 기본 컨텍스트: Nest 로그를 끄고(출력 유지), 부팅 오류는 process.exit 대신 throw(abortOnError: false) */
-const createContext: CreateContext = (imports) =>
-  NestFactory.createApplicationContext(
-    { module: CliModule, imports },
-    { logger: false, abortOnError: false },
-  )
-
-/**
- * 출력해도 안전한 오류 메시지. Drizzle 쿼리 오류는 메시지에 SQL이 들어 있어 오류 코드만 남긴다.
- * 그 밖의 오류는 각 계층이 이미 정제한 메시지(DbWriteError·Mongo URI 정제·키 치환)를 그대로 쓴다. cause·stack은 출력하지 않는다.
- */
-export function safeErrorMessage(error: unknown): string {
-  if (typeof (error as { query?: unknown } | null)?.query === 'string') {
-    return `Postgres 쿼리 실패(코드 ${pgErrorCode(error)})`
-  }
-  return String((error as Error | null)?.message ?? error)
-}
-
 /** 종료(연결 정리) 실패 메시지. 드라이버 오류에는 접속 정보가 섞일 수 있어 원래 메시지는 싣지 않는다. */
 export const CLOSE_FAILED_MESSAGE = '애플리케이션 종료(DB·Mongo 연결 정리)에 실패했습니다.'
+
+@Module({})
+class CliModule {}
 
 /**
  * 명령을 실행하고 종료 코드를 돌려준다. 이 함수는 throw하지 않는다.
@@ -172,7 +151,7 @@ export const CLOSE_FAILED_MESSAGE = '애플리케이션 종료(DB·Mongo 연결 
 export async function runCli(
   args: readonly string[],
   out: CliOutput = console,
-  create: CreateContext = createContext,
+  create: CreateContext = createDefaultContext,
 ): Promise<number> {
   const [name, ...params] = args
   const command = name !== undefined && Object.hasOwn(COMMANDS, name) ? COMMANDS[name] : null
@@ -186,7 +165,7 @@ export async function runCli(
     app = await create(command.imports)
     code = await command.run(app, out, params)
   } catch (error) {
-    out.error(safeErrorMessage(error))
+    out.error(formatErrorMessage(error))
     code = 1
   }
   try {
@@ -197,6 +176,29 @@ export async function runCli(
     code = 1
   }
   return code
+}
+
+/** 기본 컨텍스트: Nest 로그를 끄고(출력 유지), 부팅 오류는 process.exit 대신 throw(abortOnError: false) */
+function createDefaultContext(imports: ContextImports): Promise<INestApplicationContext> {
+  return NestFactory.createApplicationContext(
+    { module: CliModule, imports },
+    { logger: false, abortOnError: false },
+  )
+}
+
+/**
+ * 출력해도 안전한 오류 메시지. Drizzle 쿼리 오류는 메시지에 SQL이 들어 있어 오류 코드만 남긴다.
+ * 그 밖의 오류는 각 계층이 이미 정제한 메시지(DbWriteError·Mongo URI 정제·키 치환)를 그대로 쓴다. cause·stack은 출력하지 않는다.
+ */
+function formatErrorMessage(error: unknown): string {
+  if (typeof (error as { query?: unknown } | null)?.query === 'string') {
+    return `Postgres 쿼리 실패(코드 ${pgErrorCode(error)})`
+  }
+  return String((error as Error | null)?.message ?? error)
+}
+
+function formatDecisionCounts(counts: DecisionCounts): string {
+  return `pass ${counts.pass} · review ${counts.review} · reject ${counts.reject}`
 }
 
 if (import.meta.main) {

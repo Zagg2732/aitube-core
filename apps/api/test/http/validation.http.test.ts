@@ -33,13 +33,6 @@ class SyntheticValidationController {
 let app: INestApplication
 let endpointUrl: URL
 
-const postJson = (payload: unknown) =>
-  fetch(endpointUrl, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(payload),
-  })
-
 beforeAll(async () => {
   const moduleRef = await Test.createTestingModule({
     imports: [AppModule],
@@ -86,3 +79,11 @@ describe('전역 ValidationPipe와 데코레이터 메타데이터 검증', () =
     })
   })
 })
+
+function postJson(payload: unknown): Promise<Response> {
+  return fetch(endpointUrl, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(payload),
+  })
+}

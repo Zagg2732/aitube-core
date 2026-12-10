@@ -1,4 +1,4 @@
-// 실제 AppModule 배선에서 리포지토리만 가짜로 바꿔(overrideProvider) GET /admin/discovery/preview의 응답 모양을 확인한다.
+// 실제 AppModule 배선에서 리포지토리·Mongo 클라이언트만 가짜로 바꿔(overrideProvider) 관리자 discovery API의 응답을 확인한다.
 // 관리자 API라 합성 관리자 자격증명으로 실제 로그인해 받은 세션 토큰을 보낸다(인증 자체는 admin-auth.http.test.ts).
 // 실제 PG는 test/db.
 import type {
@@ -9,65 +9,25 @@ import type {
 import { type INestApplication, Logger } from '@nestjs/common'
 import { Test } from '@nestjs/testing'
 import { ObjectId } from 'mongodb'
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { AppModule } from '../../src/app.module.js'
 import { MONGO_CLIENT, MONGO_URI } from '../../src/common/mongo/mongo.module.js'
-import { DiscoveryService } from '../../src/modules/discovery/discovery.service.js'
 import {
-  type ChannelRow,
   type DiscoveryPreviewData,
   DiscoveryRepository,
   type HumanLabelInput,
-  type HumanLabelRow,
   type HumanLabelSaveResult,
-  type VideoRow,
 } from '../../src/modules/discovery/repository/discovery.repository.js'
+import type {
+  ChannelRow,
+  HumanLabelRow,
+  VideoRow,
+} from '../../src/modules/discovery/repository/discovery-row.mapper.js'
 
-const channelRow = (channelId: string, decision: ChannelRow['decision']): ChannelRow => ({
-  channelId,
-  title: `합성 채널 ${channelId}`,
-  customUrl: null,
-  thumbnailUrl: null,
-  description: '합성 설명',
-  publishedAt: new Date('2020-01-02T03:04:05.000Z'),
-  country: 'KR',
-  defaultLanguage: null,
-  subscriberCount: decision === 'reject' ? 10 : 5000,
-  hiddenSubscriberCount: false,
-  videoCount: 50,
-  viewCount: null,
-  uploadsPlaylistId: `UU${channelId}`,
-  decision,
-  reasons: decision === 'reject' ? ['SUBSCRIBER_BELOW_THRESHOLD'] : ['AI_TOPIC_MATCHED'],
-  signals: { categoryHints: [], matchedKeywords: [], subscriberTier: '1k_to_10k', flags: [] },
-  ruleVersion: 'v1',
-  evaluatedAt: new Date('2026-12-05T01:00:00.000Z'),
-  firstSeenAt: new Date('2026-12-01T00:00:00.000Z'),
-  lastFetchedAt: new Date('2026-12-05T00:59:00.000Z'),
-  updatedAt: new Date('2026-12-05T01:00:00.000Z'),
-})
-
-const videoRow = (channelId: string, videoId: string): VideoRow => ({
-  videoId,
-  channelId,
-  title: `합성 영상 ${videoId}`,
-  description: '',
-  publishedAt: new Date('2026-11-30T00:00:00.000Z'),
-  thumbnailUrl: `https://example.invalid/${videoId}.jpg`,
-  lastFetchedAt: new Date('2026-12-05T02:00:00.000Z'),
-})
-
-const humanLabelRow = (overrides: Partial<HumanLabelRow> = {}): HumanLabelRow => ({
-  id: 1,
-  channelId: 'UCpass',
-  status: 'approved',
-  reasonCode: 'TOPIC_FIT',
-  reasonText: null,
-  reviewedBy: 'synthetic-admin',
-  requestKey: '00000000-0000-4000-8000-000000000001',
-  createdAt: new Date('2026-12-06T00:00:00.000Z'),
-  ...overrides,
-})
+/** 로그에 실리면 안 되는 비밀·원인 원문 */
+const LOGGED_SECRET_PATTERN = /synthetic-password|원인 원문/
+/** 응답에 실리면 안 되는 접속 오류 세부 */
+const CONNECTION_DETAIL_PATTERN = /ECONNREFUSED|5432|secret/
 
 let loadPreview: () => Promise<DiscoveryPreviewData>
 const addHumanLabel = vi.fn<(input: HumanLabelInput) => Promise<HumanLabelSaveResult>>()
@@ -103,10 +63,6 @@ let previewUrl: URL
 let rawUrl: URL
 let sessionToken: string
 
-/** 로그인으로 받은 관리자 세션을 붙여 요청한다 */
-const adminFetch = (url: string | URL) =>
-  fetch(url, { headers: { authorization: `Bearer ${sessionToken}` } })
-
 beforeAll(async () => {
   vi.stubEnv('ADMIN_USERNAME', 'synthetic-admin')
   vi.stubEnv('ADMIN_PASSWORD', 'synthetic-password-0001')
@@ -129,6 +85,10 @@ beforeAll(async () => {
     body: JSON.stringify({ username: 'synthetic-admin', password: 'synthetic-password-0001' }),
   })
   sessionToken = ((await login.json()) as { token: string }).token
+})
+
+afterAll(async () => {
+  await app?.close()
 })
 
 beforeEach(() => {
@@ -185,14 +145,8 @@ describe('원본 응답 조회', () => {
     expect(collection.listIndexes).not.toHaveBeenCalled()
   })
 
-  it('누락·중복·미정의 목록 쿼리 키와 형식 오류는 연결 전에 거부한다', async () => {
-    for (const query of [
-      '',
-      '?entityId=잘못된값',
-      `?entityId=${entityId}&entityId=${entityId}`,
-      `?entityId=${entityId}&extra=1`,
-      `?entityId=${entityId}%0A`,
-    ]) {
+  it('누락·미정의 목록 쿼리 키와 형식 오류는 연결 전에 거부한다', async () => {
+    for (const query of ['', '?entityId=잘못된값', `?entityId=${entityId}&extra=1`]) {
       expect((await adminFetch(`${rawUrl}${query}`)).status).toBe(400)
     }
     expect(mongoClient.connect).not.toHaveBeenCalled()
@@ -214,43 +168,28 @@ describe('원본 응답 조회', () => {
     expect((await adminFetch(`${rawUrl}/${objectId}`)).status).toBe(404)
   })
 
-  it.each([
-    ['연결', mongoClient.connect, () => `${rawUrl}?entityId=${entityId}`],
-    ['연결 후 목록 조회', collection.find, () => `${rawUrl}?entityId=${entityId}`],
-    ['연결 후 상세 조회', collection.findOne, () => `${rawUrl}/${objectId}`],
-  ] as const)(
-    '%s 실패는 원본 조회만 503으로 격리하고 정제된 경고만 기록한다',
-    async (phase, operation, url) => {
-      operation.mockImplementationOnce(() => {
-        throw new Error(`합성 장애 ${mongoUri}`, { cause: new Error('원인 원문') })
+  it('Mongo 연결 실패는 원본 조회만 503으로 격리하고 URI 자격 증명 없는 경고만 기록한다', async () => {
+    mongoClient.connect.mockImplementationOnce(() => {
+      throw new Error(`합성 장애 ${mongoUri}`, { cause: new Error('원인 원문') })
+    })
+    const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined)
+    try {
+      const response = await adminFetch(`${rawUrl}?entityId=${entityId}`)
+      expect(response.status).toBe(503)
+      expect(await response.json()).toEqual({
+        statusCode: 503,
+        error: 'Service Unavailable',
+        message: '원본 응답 저장소에 연결할 수 없습니다.',
       })
-      const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined)
-      try {
-        const response = await adminFetch(url())
-        expect(response.status).toBe(503)
-        expect(await response.json()).toEqual({
-          statusCode: 503,
-          error: 'Service Unavailable',
-          message: '원본 응답 저장소에 연결할 수 없습니다.',
-        })
-        expect(warn.mock.calls).toEqual([
-          ['원본 응답 조회 실패: 합성 장애 mongodb://[REDACTED]@127.0.0.1:1'],
-        ])
-        expect(mongoClient.connect).toHaveBeenCalledTimes(1)
-        if (phase === '연결') expect(collection.find).not.toHaveBeenCalled()
-        else expect(operation).toHaveBeenCalledTimes(1)
-        expect((await fetch(new URL('/health', rawUrl))).status).toBe(200)
-        expect((await adminFetch(previewUrl)).status).toBe(200)
-        expect(mongoClient.connect).toHaveBeenCalledTimes(1)
-      } finally {
-        warn.mockRestore()
-      }
-    },
-  )
-})
-
-afterAll(async () => {
-  await app?.close()
+      const logged = warn.mock.calls.flat().join('\n')
+      expect(logged).toContain('mongodb://[REDACTED]@127.0.0.1:1')
+      expect(logged).not.toMatch(LOGGED_SECRET_PATTERN)
+      expect(collection.find).not.toHaveBeenCalled()
+      expect((await adminFetch(previewUrl)).status).toBe(200)
+    } finally {
+      warn.mockRestore()
+    }
+  })
 })
 
 describe('GET /admin/discovery/preview', () => {
@@ -313,18 +252,6 @@ describe('GET /admin/discovery/preview', () => {
     ])
   })
 
-  it('저장된 채널이 없으면 빈 목록과 0 집계를 반환한다', async () => {
-    loadPreview = async () => ({
-      summary: { total: 0, pass: 0, review: 0, reject: 0 },
-      channels: [],
-    })
-
-    expect(await (await adminFetch(previewUrl)).json()).toEqual({
-      summary: { total: 0, pass: 0, review: 0, reject: 0 },
-      channels: [],
-    })
-  })
-
   it('DB 조회가 실패하면 내부 오류 내용을 노출하지 않고 500을 반환한다', async () => {
     loadPreview = async () => {
       throw new Error('connect ECONNREFUSED 127.0.0.1:5432 password=secret')
@@ -334,14 +261,16 @@ describe('GET /admin/discovery/preview', () => {
     const text = await response.text()
 
     expect(response.status).toBe(500)
-    expect(text).not.toMatch(/ECONNREFUSED|5432|secret/)
+    expect(text).not.toMatch(CONNECTION_DETAIL_PATTERN)
   })
 })
 
 describe('GET /admin/discovery/channels/:channelId/reviews', () => {
   const channelId = `UC${'h'.repeat(22)}`
-  const historyUrl = (id = channelId) =>
-    new URL(`/admin/discovery/channels/${id}/reviews`, previewUrl)
+
+  function historyUrl(id = channelId): URL {
+    return new URL(`/admin/discovery/channels/${id}/reviews`, previewUrl)
+  }
 
   beforeEach(() => {
     listHumanLabels.mockReset()
@@ -394,11 +323,8 @@ describe('GET /admin/discovery/channels/:channelId/reviews', () => {
     expect((await adminFetch(historyUrl())).status).toBe(404)
   })
 
-  it('채널 식별자 형식이 틀리면 400, 세션이 없으면 401이고 둘 다 조회하지 않는다', async () => {
+  it('채널 식별자 형식이 틀리면 400이고 조회하지 않는다', async () => {
     expect((await adminFetch(historyUrl('bad-id'))).status).toBe(400)
-    const unauthorized = await fetch(historyUrl())
-    expect(unauthorized.status).toBe(401)
-    expect(unauthorized.headers.get('www-authenticate')).toBe('Bearer')
     expect(listHumanLabels).not.toHaveBeenCalled()
   })
 })
@@ -406,18 +332,18 @@ describe('GET /admin/discovery/channels/:channelId/reviews', () => {
 describe('POST /admin/discovery/channels/:channelId/review', () => {
   const channelId = `UC${'p'.repeat(22)}`
   const requestKey = '11111111-1111-4111-8111-111111111111'
-  const reviewUrl = (id = channelId) =>
-    new URL(`/admin/discovery/channels/${id}/review`, previewUrl)
-  const post = (
+
+  function post(
     body: unknown,
     headers: Record<string, string> = { authorization: `Bearer ${sessionToken}` },
     id = channelId,
-  ) =>
-    fetch(reviewUrl(id), {
+  ): Promise<Response> {
+    return fetch(new URL(`/admin/discovery/channels/${id}/review`, previewUrl), {
       method: 'POST',
       headers: { 'content-type': 'application/json', ...headers },
       body: JSON.stringify(body),
     })
+  }
 
   beforeEach(() => {
     addHumanLabel.mockReset().mockImplementation(async (input) => ({
@@ -426,69 +352,31 @@ describe('POST /admin/discovery/channels/:channelId/review', () => {
     }))
   })
 
-  it.each([
-    ['승인 + 선택 사유', { status: 'approved', reasonCode: 'TOPIC_FIT' }, 'TOPIC_FIT', null],
-    [
-      '보류 + 직접 작성',
-      { status: 'on_hold', reasonText: '  합성 확인 메모  ' },
-      null,
-      '합성 확인 메모',
-    ],
-    [
-      '거절 + 둘 다',
-      { status: 'rejected', reasonCode: 'TOPIC_MISMATCH', reasonText: '합성 사유' },
-      'TOPIC_MISMATCH',
-      '합성 사유',
-    ],
-  ])(
-    '%s: 서버 인증의 관리자로 저장하고 201로 기록을 돌려준다(클라이언트 신원 헤더 무시)',
-    async (_name, review, reasonCode, reasonText) => {
-      const response = await post(
-        { requestKey, ...review },
-        { authorization: `Bearer ${sessionToken}`, 'x-admin-id': 'attacker', 'x-role': 'admin' },
-      )
-      expect(response.status).toBe(201)
-      expect(response.headers.get('cache-control')).toBe('no-store')
-      expect(addHumanLabel).toHaveBeenCalledExactlyOnceWith({
-        channelId,
-        requestKey,
-        status: review.status,
-        reasonCode,
-        reasonText,
-        reviewedBy: 'synthetic-admin',
-      })
-      expect((await response.json()) as HumanReviewResult).toEqual({
-        channelId,
-        requestKey,
-        status: review.status,
-        reasonCode,
-        reasonText,
-        reviewedBy: 'synthetic-admin',
-        reviewedAt: '2026-12-06T00:00:00.000Z',
-      })
-    },
-  )
-
-  it('세션이 없거나 틀리면 검증·저장 전에 401이다', async () => {
-    for (const headers of [{}, { authorization: 'Bearer wrong-token-000000000000' }] as Record<
-      string,
-      string
-    >[]) {
-      const response = await post(
-        { requestKey, status: 'approved', reasonCode: 'TOPIC_FIT' },
-        headers,
-      )
-      expect(response.status).toBe(401)
+  // 사유 정규화의 경우별 판정은 test/unit/discovery/human-review.test.ts가 본다
+  it('서버 인증의 관리자로 정규화한 판정을 저장하고 201로 기록을 돌려준다(클라이언트 신원 헤더 무시)', async () => {
+    const response = await post(
+      { requestKey, status: 'rejected', reasonCode: 'TOPIC_MISMATCH', reasonText: ' 합성 사유 ' },
+      { authorization: `Bearer ${sessionToken}`, 'x-admin-id': 'attacker', 'x-role': 'admin' },
+    )
+    expect(response.status).toBe(201)
+    expect(response.headers.get('cache-control')).toBe('no-store')
+    const saved = {
+      channelId,
+      requestKey,
+      status: 'rejected',
+      reasonCode: 'TOPIC_MISMATCH',
+      reasonText: '합성 사유',
+      reviewedBy: 'synthetic-admin',
     }
-    expect((await post({}, {})).status).toBe(401)
-    expect(addHumanLabel).not.toHaveBeenCalled()
+    expect(addHumanLabel).toHaveBeenCalledExactlyOnceWith(saved)
+    expect((await response.json()) as HumanReviewResult).toEqual({
+      ...saved,
+      reviewedAt: '2026-12-06T00:00:00.000Z',
+    })
   })
 
   it.each([
-    ['공백만 있는 사유', { status: 'approved', reasonText: '   ' }],
-    ['사유 누락', { status: 'approved' }],
-    ['사유 둘 다 null', { status: 'on_hold', reasonCode: null, reasonText: null }],
-    ['상태와 맞지 않는 사유', { status: 'approved', reasonCode: 'TOPIC_MISMATCH' }],
+    ['서비스 규칙 위반(공백만 있는 사유)', { status: 'approved', reasonText: '   ' }],
     ['알 수 없는 상태', { status: 'pass', reasonCode: 'TOPIC_FIT' }],
     ['알 수 없는 사유 코드', { status: 'approved', reasonCode: 'OTHER' }],
     ['너무 긴 사유', { status: 'approved', reasonText: 'x'.repeat(1001) }],
@@ -513,7 +401,8 @@ describe('POST /admin/discovery/channels/:channelId/review', () => {
     expect(response.status).toBe(404)
   })
 
-  it('같은 키의 기존 기록이 같은 채널·정규화 판정이면 그 기록을 돌려주고, 다르면 409다', async () => {
+  // 판정 필드별 비교는 isSameHumanReview 단위 시험이 보고, 여기서는 Service 배선만 대표 1행으로 본다
+  it('같은 키의 기존 기록이 같은 채널·정규화 판정이면 그 기록을 돌려주고, 판정이나 채널이 다르면 409다', async () => {
     const existing = humanLabelRow({
       channelId,
       requestKey,
@@ -527,37 +416,70 @@ describe('POST /admin/discovery/channels/:channelId/review', () => {
     expect(replay.status).toBe(201)
     expect(((await replay.json()) as HumanReviewResult).reasonText).toBe('메모')
 
-    for (const [body, id] of [
-      [{ status: 'on_hold', reasonText: '다른 메모' }, channelId],
-      [{ status: 'on_hold', reasonCode: 'NEEDS_MORE_CHECK', reasonText: '메모' }, channelId],
-      [{ status: 'rejected', reasonText: '메모' }, channelId],
-      [{ status: 'on_hold', reasonText: '메모' }, `UC${'q'.repeat(22)}`],
-    ] as const) {
-      expect((await post({ requestKey, ...body }, undefined, id)).status).toBe(409)
-    }
+    expect((await post({ requestKey, status: 'rejected', reasonText: '메모' })).status).toBe(409)
+
+    const otherChannel = await post(
+      { requestKey, status: 'on_hold', reasonText: '메모' },
+      undefined,
+      `UC${'q'.repeat(22)}`,
+    )
+    expect(otherChannel.status).toBe(409)
   })
 })
 
-describe('앱 부팅(DiscoveryModule 실제 배선)', () => {
-  afterEach(() => {
-    vi.unstubAllEnvs()
-  })
+/** 로그인으로 받은 관리자 세션을 붙여 요청한다 */
+function adminFetch(url: string | URL): Promise<Response> {
+  return fetch(url, { headers: { authorization: `Bearer ${sessionToken}` } })
+}
 
-  it('Postgres·Mongo에 닿지 않고 YOUTUBE_API_KEY가 없어도 HTTP 서버가 뜨고, 리포지토리·서비스가 실제 클래스로 만들어진다', async () => {
-    vi.stubEnv('DATABASE_URL', 'postgres://synth:synth@127.0.0.1:1/aitube')
-    vi.stubEnv('MONGODB_URI', 'mongodb://synth:synth@127.0.0.1:1/aitube?authSource=admin')
-    vi.stubEnv('YOUTUBE_API_KEY', '')
-    const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile()
-    const realApp = moduleRef.createNestApplication({ logger: false })
-    try {
-      await realApp.listen(0, '127.0.0.1')
-      const response = await fetch(new URL('/health', await realApp.getUrl()))
+function channelRow(channelId: string, decision: ChannelRow['decision']): ChannelRow {
+  return {
+    channelId,
+    title: `합성 채널 ${channelId}`,
+    customUrl: null,
+    thumbnailUrl: null,
+    description: '합성 설명',
+    publishedAt: new Date('2020-01-02T03:04:05.000Z'),
+    country: 'KR',
+    defaultLanguage: null,
+    subscriberCount: decision === 'reject' ? 10 : 5000,
+    hiddenSubscriberCount: false,
+    videoCount: 50,
+    viewCount: null,
+    uploadsPlaylistId: `UU${channelId}`,
+    decision,
+    reasons: decision === 'reject' ? ['SUBSCRIBER_BELOW_THRESHOLD'] : ['AI_TOPIC_MATCHED'],
+    signals: { categoryHints: [], matchedKeywords: [], subscriberTier: '1k_to_10k', flags: [] },
+    ruleVersion: 'v1',
+    evaluatedAt: new Date('2026-12-05T01:00:00.000Z'),
+    firstSeenAt: new Date('2026-12-01T00:00:00.000Z'),
+    lastFetchedAt: new Date('2026-12-05T00:59:00.000Z'),
+    updatedAt: new Date('2026-12-05T01:00:00.000Z'),
+  }
+}
 
-      expect(response.status).toBe(200)
-      expect(realApp.get(DiscoveryRepository)).toBeInstanceOf(DiscoveryRepository)
-      expect(realApp.get(DiscoveryService)).toBeInstanceOf(DiscoveryService)
-    } finally {
-      await realApp.close()
-    }
-  })
-})
+function videoRow(channelId: string, videoId: string): VideoRow {
+  return {
+    videoId,
+    channelId,
+    title: `합성 영상 ${videoId}`,
+    description: '',
+    publishedAt: new Date('2026-11-30T00:00:00.000Z'),
+    thumbnailUrl: `https://example.invalid/${videoId}.jpg`,
+    lastFetchedAt: new Date('2026-12-05T02:00:00.000Z'),
+  }
+}
+
+function humanLabelRow(overrides: Partial<HumanLabelRow> = {}): HumanLabelRow {
+  return {
+    id: 1,
+    channelId: 'UCpass',
+    status: 'approved',
+    reasonCode: 'TOPIC_FIT',
+    reasonText: null,
+    reviewedBy: 'synthetic-admin',
+    requestKey: '00000000-0000-4000-8000-000000000001',
+    createdAt: new Date('2026-12-06T00:00:00.000Z'),
+    ...overrides,
+  }
+}

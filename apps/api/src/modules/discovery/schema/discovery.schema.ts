@@ -26,9 +26,11 @@ import {
   HUMAN_REVIEW_STATUSES,
 } from '../domain/human-review.js'
 
-export const discoverySchema = pgSchema('discovery')
+export type RunStatus = (typeof RUN_STATUSES)[number]
+export type RunFailureStage = (typeof RUN_FAILURE_STAGES)[number]
+export type RunFailureCode = (typeof RUN_FAILURE_CODES)[number]
 
-const timestamptz = (name: string) => timestamp(name, { withTimezone: true })
+export const discoverySchema = pgSchema('discovery')
 
 /** 1차 필터 대상 채널: 채널 입력값 + 판정 결과(ChannelEvaluation 기준) */
 export const channelCandidates = discoverySchema.table(
@@ -86,11 +88,9 @@ export const channelVideos = discoverySchema.table(
 
 /** 실행 상태. started는 종료가 기록되지 않은 실행(진행 중이거나 강제 종료·종료 기록 실패로 종료 미확인) */
 export const RUN_STATUSES = ['started', 'succeeded', 'failed'] as const
-export type RunStatus = (typeof RUN_STATUSES)[number]
 
 /** 실패한 단계: 검색(search.list) → 상세(channels.list) → 1차 필터 → 후보 저장 */
 export const RUN_FAILURE_STAGES = ['search', 'channels', 'evaluate', 'save'] as const
-export type RunFailureStage = (typeof RUN_FAILURE_STAGES)[number]
 
 /** 출력해도 안전한 실패 분류(원본 예외·응답·URI·키는 저장하지 않는다) */
 export const RUN_FAILURE_CODES = [
@@ -100,10 +100,6 @@ export const RUN_FAILURE_CODES = [
   'db_write_failed',
   'unexpected',
 ] as const
-export type RunFailureCode = (typeof RUN_FAILURE_CODES)[number]
-
-const inList = (values: readonly string[]) =>
-  sql.raw(values.map((value) => `'${value}'`).join(', '))
 
 /**
  * 수동 discovery:fetch 실행 기록(실행마다 1행). 건수 컬럼의 null은 확인하지 못한 값이고 0은 확인한 0이다.
@@ -217,3 +213,12 @@ export const humanLabels = discoverySchema.table(
     ),
   ],
 )
+
+function timestamptz(name: string) {
+  return timestamp(name, { withTimezone: true })
+}
+
+/** 코드 상수 목록 → SQL IN 목록 리터럴(CHECK 제약용, 사용자 입력 아님) */
+function inList(values: readonly string[]) {
+  return sql.raw(values.map((value) => `'${value}'`).join(', '))
+}

@@ -13,10 +13,7 @@ export type ChannelRow = typeof channelCandidates.$inferSelect
 export type VideoRow = typeof channelVideos.$inferSelect
 export type HumanLabelRow = typeof humanLabels.$inferSelect
 
-const toDate = (value: string | null) => (value ? new Date(value) : null)
-
 /** 판정 1건 → channel_candidates 행 값(channel_id 포함, 관리 컬럼 제외). 게시일 ISO 문자열은 Date로. */
-
 export function toChannelValues(channel: EvaluatedChannel) {
   return {
     channelId: channel.channelId,
@@ -74,4 +71,8 @@ export function toVideoValues(video: RecentVideo) {
     thumbnailUrl: video.thumbnailUrl,
     publishedAt: toDate(video.publishedAt),
   }
+}
+
+function toDate(value: string | null): Date | null {
+  return value ? new Date(value) : null
 }

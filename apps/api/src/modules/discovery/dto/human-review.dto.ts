@@ -6,8 +6,10 @@ import {
   REASON_TEXT_MAX_LENGTH,
 } from '../domain/human-review.js'
 
+const CHANNEL_ID_PATTERN = /^UC[A-Za-z0-9_-]{22}$/
+
 export class ChannelReviewParams {
-  @Matches(/^UC[A-Za-z0-9_-]{22}$/, { message: '채널 식별자 형식이 아닙니다.' })
+  @Matches(CHANNEL_ID_PATTERN, { message: '채널 식별자 형식이 아닙니다.' })
   channelId!: string
 }
 

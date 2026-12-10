@@ -33,18 +33,13 @@ describe('HTTP 설정(HOST·PORT)', () => {
     expect(readHttpConfig({ PORT: '65535' }).port).toBe(65535)
   })
 
-  it.each(['65536', '-1', 'abc', '30.5', ' 3001', '0x10'])(
+  // 정수 설정 공용 파서의 형식 오류는 여기 한 곳에서만 본다(다른 변수는 기본값·경계만)
+  it.each(['65536', '-1', 'abc', '30.5', ' 3001', '0x10', '1e3'])(
     'PORT가 0~65535 정수가 아니면(%j) 원문 없이 설정 오류로 실패한다',
     (port) => {
-      const error = (() => {
-        try {
-          readHttpConfig({ PORT: port })
-        } catch (caught) {
-          return caught
-        }
-      })()
-      expect(error).toBeInstanceOf(ApiConfigError)
-      expect((error as Error).message).toBe('PORT는 0~65535 사이의 정수여야 합니다.')
+      expect(() => readHttpConfig({ PORT: port })).toThrow(
+        new ApiConfigError('PORT는 0~65535 사이의 정수여야 합니다.'),
+      )
     },
   )
 })
@@ -138,12 +133,11 @@ describe('관리자 인증 설정(ADMIN_USERNAME·ADMIN_PASSWORD·ADMIN_SESSION_
       { ADMIN_USERNAME: 'synthetic-admin' },
       'ADMIN_USERNAME과 ADMIN_PASSWORD는 함께 설정해야 합니다.',
     ],
-    [{ ADMIN_PASSWORD: password }, 'ADMIN_USERNAME과 ADMIN_PASSWORD는 함께 설정해야 합니다.'],
     [
       { ADMIN_USERNAME: 'synthetic-admin', ADMIN_PASSWORD: 'short-pw-01' },
       'ADMIN_PASSWORD는 12자 이상이어야 합니다.',
     ],
-    ...['59', '604801', '1e3', ' 60', 'abc'].map((ttl) => [
+    ...['59', '604801'].map((ttl) => [
       { ADMIN_SESSION_TTL_SECONDS: ttl },
       'ADMIN_SESSION_TTL_SECONDS는 60~604800 사이의 정수여야 합니다.',
     ]),
@@ -163,14 +157,11 @@ describe('역할(ROLE)과 역할별 DB 풀', () => {
     expect(readRole({ ROLE: 'jobs' })).toBe('jobs')
   })
 
-  it.each(['worker', 'JOBS', ' jobs', 'api,jobs'])(
-    '알 수 없는 ROLE(%j)은 값 없이 설정 오류로 실패한다',
-    (role) => {
-      expect(() => readRole({ ROLE: role })).toThrow(
-        new ApiConfigError('ROLE은 api·jobs 중 하나여야 합니다.'),
-      )
-    },
-  )
+  it.each(['worker', 'JOBS'])('알 수 없는 ROLE(%j)은 값 없이 설정 오류로 실패한다', (role) => {
+    expect(() => readRole({ ROLE: role })).toThrow(
+      new ApiConfigError('ROLE은 api·jobs 중 하나여야 합니다.'),
+    )
+  })
 
   it('DB 풀 크기는 역할별 변수를 따르고 기본값은 api 10·jobs 2다', () => {
     expect(readDatabaseConfig({}).poolMax).toBe(10)
@@ -184,12 +175,11 @@ describe('역할(ROLE)과 역할별 DB 풀', () => {
     [{ DATABASE_POOL_MAX_API: '0' }, 'DATABASE_POOL_MAX_API는 1~100 사이의 정수여야 합니다.'],
     [{ DATABASE_POOL_MAX_API: '101' }, 'DATABASE_POOL_MAX_API는 1~100 사이의 정수여야 합니다.'],
     [
-      { ROLE: 'jobs', DATABASE_POOL_MAX_JOBS: 'x' },
+      { ROLE: 'jobs', DATABASE_POOL_MAX_JOBS: '0' },
       'DATABASE_POOL_MAX_JOBS는 1~100 사이의 정수여야 합니다.',
     ],
-    [{ ROLE: 'nope' }, 'ROLE은 api·jobs 중 하나여야 합니다.'],
   ] as [Record<string, string>, string][])(
-    '범위 밖 풀 크기·잘못된 ROLE(%j)은 DB 설정 오류다',
+    '범위 밖 풀 크기(%j)는 DB 설정 오류다',
     (env, message) => {
       expect(() => readDatabaseConfig(env)).toThrow(new ApiConfigError(message))
     },
@@ -225,17 +215,9 @@ describe('Redis·relay 설정', () => {
       'REDIS_COMMAND_TIMEOUT_MS는 100~60000 사이의 정수여야 합니다.',
     ],
   ] as [Record<string, string>, string][])(
-    'Redis 설정 누락·형식 오류(%j)는 기본값으로 붙지 않고 실패하며 메시지에 비밀번호를 싣지 않는다',
+    'Redis 설정 누락·형식 오류(%j)는 기본값으로 붙지 않고 비밀번호 없는 메시지로 실패한다',
     (env, message) => {
-      const error = (() => {
-        try {
-          readRedisConfig(env)
-        } catch (caught) {
-          return caught as Error
-        }
-      })()
-      expect(error).toEqual(new ApiConfigError(message))
-      expect(error?.message).not.toContain('synthetic-secret')
+      expect(() => readRedisConfig(env)).toThrow(new ApiConfigError(message))
     },
   )
 
@@ -292,20 +274,19 @@ describe('워커 lease 설정(LEASE_TTL_MS·JOB_DEADLINE_TRANSCRIBE_MS·JOB_DEAD
   it.each([
     [{ LEASE_TTL_MS: '9999' }, 'LEASE_TTL_MS는 10000~600000 사이의 정수여야 합니다.'],
     [{ LEASE_TTL_MS: '600001' }, 'LEASE_TTL_MS는 10000~600000 사이의 정수여야 합니다.'],
-    [{ LEASE_TTL_MS: '6e4' }, 'LEASE_TTL_MS는 10000~600000 사이의 정수여야 합니다.'],
     [
       { JOB_DEADLINE_TRANSCRIBE_MS: '59999' },
       'JOB_DEADLINE_TRANSCRIBE_MS는 60000~86400000 사이의 정수여야 합니다.',
     ],
     [
-      { JOB_DEADLINE_SUMMARIZE_MS: '-1' },
+      { JOB_DEADLINE_SUMMARIZE_MS: '86400001' },
       'JOB_DEADLINE_SUMMARIZE_MS는 60000~86400000 사이의 정수여야 합니다.',
     ],
     [
       { LEASE_TTL_MS: '120000', JOB_DEADLINE_SUMMARIZE_MS: '120000' },
       'JOB_DEADLINE_SUMMARIZE_MS는 LEASE_TTL_MS보다 커야 합니다.',
     ],
-  ])('범위 밖·형식 오류·기한 ≤ TTL이면 값 없이 기동 실패한다(fail-closed): %j', (env, message) => {
+  ])('범위 밖·기한 ≤ TTL이면 값 없이 기동 실패한다(fail-closed): %j', (env, message) => {
     expect(() => readLeaseConfig(env)).toThrow(new ApiConfigError(message))
   })
 

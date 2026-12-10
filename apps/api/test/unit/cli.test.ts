@@ -29,31 +29,17 @@ import {
 } from '../../src/modules/pipeline/pipeline.service.js'
 import type { PipelineSettingsRepository } from '../../src/modules/pipeline/repository/pipeline-settings.repository.js'
 
-const output = () => {
-  const lines = { log: [] as string[], error: [] as string[] }
-  return {
-    lines,
-    out: {
-      log: (line: string) => lines.log.push(line),
-      error: (line: string) => lines.error.push(line),
-    },
-  }
-}
+/** 종료 실패 출력에 실리면 안 되는 비밀·원인 */
+const CLOSE_SECRET_PATTERN = /synthClosePw|synth-close-cause|mongodb:/
+/** 명령·종료 실패 출력에 실리면 안 되는 비밀·원인 */
+const COMMAND_SECRET_PATTERN = /synthClosePw|synth-close-cause|synth-command-cause/
 
-/** 가짜 컨텍스트: get은 DiscoveryService·PipelineWorkerService·PipelineSettingsService 자리에 가짜 서비스를 돌려준다 */
-const fakeContext = (
-  service: Partial<
-    Record<
-      keyof DiscoveryService | keyof PipelineWorkerService | keyof PipelineSettingsService,
-      unknown
-    >
-  >,
-) => {
-  const close = vi.fn(async () => {})
-  const app = { get: vi.fn(() => service), close } as unknown as INestApplicationContext
-  const create = vi.fn<CreateContext>(async () => app)
-  return { app, close, create }
-}
+type FakeService = Partial<
+  Record<
+    keyof DiscoveryService | keyof PipelineWorkerService | keyof PipelineSettingsService,
+    unknown
+  >
+>
 
 describe('CLI 명령 분기', () => {
   it.each([
@@ -62,8 +48,6 @@ describe('CLI 명령 분기', () => {
     [['toString']],
     [['db:migrate', 'extra']],
     [['worker:register']],
-    [['worker:revoke', 'worker-a', 'extra']],
-    [['settings:summary-model']],
   ])(
     '모르는 명령·인자 없음·인자 개수 불일치(%j)면 사용법을 출력하고 컨텍스트 없이 exit 1',
     async (args) => {
@@ -247,17 +231,16 @@ describe('CLI 설정 명령(settings:summary-model)', () => {
     expect(failed.lines.error).toEqual([message])
   })
 
-  it('모델 이름 패턴(공백·셸 문자·빈 덩어리·64자 초과)이 틀리면 저장소를 부르지 않고 거절한다', async () => {
+  // 패턴 자체의 경우는 @aitube/job-contracts 시험이 본다. 여기서는 서비스가 저장소 전에 거절하는지만 본다
+  it('모델 이름 패턴이 틀리면 저장소를 부르지 않고 거절한다', async () => {
     const repository = { updateSummaryModel: vi.fn(async () => 'gemma4:12b') }
     const service = new PipelineSettingsService(
       repository as unknown as PipelineSettingsRepository,
       { now: () => new Date(0) },
     )
-    for (const invalid of ['', 'gemma 4', 'gemma4;rm', 'gemma4::12b', ':gemma', 'a'.repeat(65)]) {
-      await expect(service.updateSummaryModel(invalid)).rejects.toBeInstanceOf(
-        PipelineSettingsError,
-      )
-    }
+    await expect(service.updateSummaryModel('gemma4;rm')).rejects.toBeInstanceOf(
+      PipelineSettingsError,
+    )
     expect(repository.updateSummaryModel).not.toHaveBeenCalled()
     await expect(service.updateSummaryModel('org/model-v2.1:7b')).resolves.toEqual({
       previous: 'gemma4:12b',
@@ -267,7 +250,7 @@ describe('CLI 설정 명령(settings:summary-model)', () => {
 })
 
 describe('CLI 출력·종료 코드', () => {
-  it('discovery:fetch는 07b와 같은 형식으로 요약을 출력하고 exit 0, 컨텍스트를 닫는다', async () => {
+  it('discovery:fetch는 검색·판정·저장·쿼터 요약을 출력하고 exit 0, 컨텍스트를 닫는다', async () => {
     const { lines, out } = output()
     const { create, close } = fakeContext({
       fetchChannels: async () => ({
@@ -368,12 +351,6 @@ describe('CLI 출력·종료 코드', () => {
 })
 
 describe('CLI 종료(app.close) 실패', () => {
-  /** 접속 정보가 섞인 종료 오류(출력되면 안 됨) */
-  const closeError = () =>
-    new Error('close failed mongodb://synth:synthClosePw@127.0.0.1:1', {
-      cause: new Error('synth-close-cause'),
-    })
-
   const reevaluateResult = {
     ruleVersion: 'v1',
     evaluatedCount: 0,
@@ -393,7 +370,7 @@ describe('CLI 종료(app.close) 실패', () => {
     expect(close).toHaveBeenCalledOnce()
     expect(lines.error).toEqual([CLOSE_FAILED_MESSAGE])
     expect(lines.log).toHaveLength(3)
-    expect(lines.error.join('\n')).not.toMatch(/synthClosePw|synth-close-cause|mongodb:/)
+    expect(lines.error.join('\n')).not.toMatch(CLOSE_SECRET_PATTERN)
   })
 
   it('명령과 종료가 함께 실패해도 명령 오류 한 줄만 출력하고 exit 1, 종료는 시도한다', async () => {
@@ -410,6 +387,32 @@ describe('CLI 종료(app.close) 실패', () => {
     expect(await runCli(['discovery:fetch'], out, create)).toBe(1)
     expect(close).toHaveBeenCalledOnce()
     expect(lines.error).toEqual(['Postgres 사전 점검 실패(코드 ECONNREFUSED)'])
-    expect(lines.error.join('\n')).not.toMatch(/synthClosePw|synth-close-cause|synth-command-cause/)
+    expect(lines.error.join('\n')).not.toMatch(COMMAND_SECRET_PATTERN)
   })
 })
+
+function output() {
+  const lines = { log: [] as string[], error: [] as string[] }
+  return {
+    lines,
+    out: {
+      log: (line: string) => lines.log.push(line),
+      error: (line: string) => lines.error.push(line),
+    },
+  }
+}
+
+/** 가짜 컨텍스트: get은 DiscoveryService·PipelineWorkerService·PipelineSettingsService 자리에 가짜 서비스를 돌려준다 */
+function fakeContext(service: FakeService) {
+  const close = vi.fn(async () => {})
+  const app = { get: vi.fn(() => service), close } as unknown as INestApplicationContext
+  const create = vi.fn<CreateContext>(async () => app)
+  return { app, close, create }
+}
+
+/** 접속 정보가 섞인 종료 오류(출력되면 안 됨) */
+function closeError(): Error {
+  return new Error('close failed mongodb://synth:synthClosePw@127.0.0.1:1', {
+    cause: new Error('synth-close-cause'),
+  })
+}

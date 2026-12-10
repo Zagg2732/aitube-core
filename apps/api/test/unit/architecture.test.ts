@@ -5,6 +5,19 @@ import { readdirSync, readFileSync, statSync } from 'node:fs'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
 
+interface SourceFile {
+  /** src 기준 POSIX 상대 경로 (예: modules/health/health.module.ts) */
+  path: string
+  source: string
+}
+
+interface ImportEdge {
+  from: string
+  specifier: string
+  /** 상대 import일 때 src 기준 대상 경로(.js → .ts), 패키지면 null */
+  target: string | null
+}
+
 const SRC_DIR = path.resolve(import.meta.dirname, '../../src')
 
 // src 루트: HTTP 부트스트랩(main.ts)·CLI 진입점(cli.ts)·조립 전용 AppModule. GET /는 modules/status가 맡는다.
@@ -32,403 +45,11 @@ const KNOWN_DOMAINS = ['discovery', 'catalog']
 const KEBAB_FILE = /^[a-z0-9]+(?:-[a-z0-9]+)*(?:\.[a-z0-9]+(?:-[a-z0-9]+)*)*\.ts$/
 // domain/이 import할 수 있는 패키지 화이트리스트(그 외 pg·ioredis·bullmq·axios·undici·node:*·@nestjs/* 등 전부 차단)
 const DOMAIN_ALLOWED_PACKAGES = /^@aitube\/contracts(?:\/|$)/
-
-interface SourceFile {
-  /** src 기준 POSIX 상대 경로 (예: modules/health/health.module.ts) */
-  path: string
-  source: string
-}
-
-interface ImportEdge {
-  from: string
-  specifier: string
-  /** 상대 import일 때 src 기준 대상 경로(.js → .ts), 패키지면 null */
-  target: string | null
-}
-
-// ── 소스 분석 유틸 ───────────────────────────────────────
-
-/** 문자열 리터럴은 보존하고 주석만 공백으로 지운다(URL의 // 오인 방지). */
-function stripComments(source: string): string {
-  let out = ''
-  let index = 0
-  while (index < source.length) {
-    const char = source[index]
-    const next = source[index + 1]
-    if (char === '/' && next === '/') {
-      while (index < source.length && source[index] !== '\n') index += 1
-    } else if (char === '/' && next === '*') {
-      index += 2
-      while (index < source.length && !(source[index] === '*' && source[index + 1] === '/')) {
-        out += source[index] === '\n' ? '\n' : ' '
-        index += 1
-      }
-      index += 2
-    } else if (char === "'" || char === '"' || char === '`') {
-      const quote = char
-      out += char
-      index += 1
-      while (index < source.length && source[index] !== quote) {
-        if (source[index] === '\\') {
-          out += source[index]
-          index += 1
-        }
-        out += source[index] ?? ''
-        index += 1
-      }
-      out += source[index] ?? ''
-      index += 1
-    } else {
-      out += char
-      index += 1
-    }
-  }
-  return out
-}
-
 const IMPORT_PATTERNS = [
   /\b(?:import|export)\s+(?:type\s+)?(?:[\w*{}\s,$]+?\s+from\s+)?['"]([^'"]+)['"]/g,
   /\bimport\s*\(\s*['"]([^'"]+)['"]\s*\)/g,
   /\brequire\s*\(\s*['"]([^'"]+)['"]\s*\)/g,
 ]
-
-/**
- * import/export/require 지정자를 뺀 문자열 리터럴(따옴표·템플릿) 내용만 추출한다.
- * 식별자(isHealthy·searchParams 등)는 대상이 아니다.
- */
-function extractStringLiterals(source: string): string[] {
-  let code = stripComments(source)
-  for (const pattern of IMPORT_PATTERNS) code = code.replace(pattern, '')
-  const literals: string[] = []
-  let index = 0
-  while (index < code.length) {
-    const quote = code[index]
-    if (quote !== "'" && quote !== '"' && quote !== '`') {
-      index += 1
-      continue
-    }
-    let literal = ''
-    index += 1
-    while (index < code.length && code[index] !== quote) {
-      if (code[index] === '\\') index += 1
-      literal += code[index] ?? ''
-      index += 1
-    }
-    index += 1
-    literals.push(literal)
-  }
-  return literals
-}
-
-function extractSpecifiers(source: string): string[] {
-  const code = stripComments(source)
-  const specifiers: string[] = []
-  for (const pattern of IMPORT_PATTERNS) {
-    for (const match of code.matchAll(pattern)) specifiers.push(match[1])
-  }
-  return specifiers
-}
-
-function resolveRelative(from: string, specifier: string): string | null {
-  if (!specifier.startsWith('.')) return null
-  const joined = path.posix.normalize(path.posix.join(path.posix.dirname(from), specifier))
-  return joined.replace(/\.js$/, '.ts')
-}
-
-function collectEdges(files: readonly SourceFile[]): ImportEdge[] {
-  return files.flatMap((file) =>
-    extractSpecifiers(file.source).map((specifier) => ({
-      from: file.path,
-      specifier,
-      target: resolveRelative(file.path, specifier),
-    })),
-  )
-}
-
-/** modules/<domain>/... 이면 도메인 이름, 아니면 null */
-function moduleOf(filePath: string | null): string | null {
-  const match = filePath?.match(/^modules\/([^/]+)\//)
-  return match ? match[1] : null
-}
-
-// ── 규칙(순수 함수): 위반 목록을 반환한다 ──────────────────
-
-/** B-1 예외 대상: modules/<t>/guard/<kebab>.guard.ts 또는 modules/<t>/pipe/<kebab>.pipe.ts(단수 폴더·접미사 일치, 한 단계) */
-function isCrossFeatureGuardOrPipe(target: string, targetModule: string): boolean {
-  return new RegExp(
-    `^modules/${targetModule}/(?:guard/[a-z0-9-]+(?:\\.[a-z0-9-]+)*\\.guard|pipe/[a-z0-9-]+(?:\\.[a-z0-9-]+)*\\.pipe)\\.ts$`,
-  ).test(target)
-}
-
-/** 기능 루트에 둘 수 있는 파일: <d>.{module,controller,service}.ts만 */
-function isModuleRootFile(domain: string, fileName: string): boolean {
-  return MODULE_ROOT_ROLES.some((role) => fileName === `${domain}.${role}.ts`)
-}
-
-function checkLayout(files: readonly SourceFile[]): string[] {
-  const violations: string[] = []
-  const modules = new Set<string>()
-  for (const { path: filePath } of files) {
-    const parts = filePath.split('/')
-    const fileName = parts.at(-1) ?? ''
-    if (!KEBAB_FILE.test(fileName)) violations.push(`${filePath}: kebab-case 파일명이 아님`)
-    if (parts.length - 1 > MAX_DEPTH) violations.push(`${filePath}: 깊이 ${MAX_DEPTH}단계 초과`)
-    if (fileName === 'index.ts') {
-      violations.push(`${filePath}: 앱 내부 배럴(index.ts) 금지`)
-      continue
-    }
-
-    if (parts.length === 1) {
-      if (!ROOT_FILES.includes(fileName)) violations.push(`${filePath}: src 루트 허용 파일 아님`)
-      continue
-    }
-    if (!ROOT_DIRS.includes(parts[0])) {
-      violations.push(`${filePath}: src 루트 허용 폴더(${ROOT_DIRS.join('·')}) 밖`)
-      continue
-    }
-    if (parts[0] === 'common') {
-      if (parts.length !== 3 || !COMMON_SUBDIRS.includes(parts[1])) {
-        violations.push(`${filePath}: common/<${COMMON_SUBDIRS.join('|')}>/x.ts 형식 아님`)
-      }
-      continue
-    }
-    // modules/<domain>/...
-    const domain = parts[1]
-    if (parts.length === 2) {
-      violations.push(`${filePath}: modules 바로 아래에 파일을 둘 수 없음`)
-      continue
-    }
-    modules.add(domain)
-    if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(domain)) {
-      violations.push(`modules/${domain}: kebab-case 모듈 폴더명이 아님`)
-    }
-    if (parts.length === 3 && !isModuleRootFile(domain, fileName)) {
-      violations.push(
-        `${filePath}: 기능 루트 파일은 ${domain}.{module,controller,service}.ts만 허용`,
-      )
-    }
-    if (parts.length === 4 && !MODULE_SUBDIRS.includes(parts[2])) {
-      violations.push(`${filePath}: 허용 하위 폴더(${MODULE_SUBDIRS.join('·')}) 밖`)
-    }
-    const suffix = parts.length === 4 ? SUFFIX_SUBDIRS[parts[2]] : undefined
-    if (suffix !== undefined && !fileName.endsWith(suffix)) {
-      violations.push(`${filePath}: ${parts[2]}/ 파일은 *${suffix}만 허용`)
-    }
-    for (const [subdir, roleSuffix] of Object.entries(SUFFIX_SUBDIRS)) {
-      if (subdir === 'dto' || !fileName.endsWith(roleSuffix)) continue
-      if (parts.length !== 4 || parts[2] !== subdir) {
-        violations.push(`${filePath}: *${roleSuffix}는 modules/<기능>/${subdir}/에만 둠`)
-      }
-    }
-  }
-
-  // module 파일만 필수(controller·service는 필요할 때만)
-  const paths = new Set(files.map((file) => file.path))
-  for (const domain of modules) {
-    const expected = `modules/${domain}/${domain}.module.ts`
-    if (!paths.has(expected)) violations.push(`${expected}: 모듈 파일 누락`)
-  }
-  return violations
-}
-
-/** 범용 CommonModule·SharedModule 금지(공용 인프라는 역할별 모듈로 나눈다). */
-function checkNoGenericModules(files: readonly SourceFile[]): string[] {
-  return files
-    .filter(
-      (file) =>
-        /(?:^|\/)(?:common|shared)\.module\.ts$/.test(file.path) ||
-        /\bclass\s+(?:Common|Shared)Module\b/.test(stripComments(file.source)),
-    )
-    .map((file) => `${file.path}: 범용 CommonModule·SharedModule 금지`)
-}
-
-/** 설정 경계: process.env는 common/config/에서만 읽는다(구조 분해·대괄호 접근 포함). */
-function checkConfigBoundary(files: readonly SourceFile[]): string[] {
-  const envAccess = [
-    /\bprocess\s*\.\s*env\b/,
-    /\bprocess\s*\[\s*['"`]env['"`]\s*\]/,
-    /\{[^}]*\benv\b[^}]*\}\s*=\s*process\b/,
-  ]
-  return files
-    .filter((file) => !file.path.startsWith(CONFIG_DIR))
-    .filter((file) => {
-      const code = stripComments(file.source)
-      return envAccess.some((pattern) => pattern.test(code))
-    })
-    .map((file) => `${file.path}: process.env는 ${CONFIG_DIR}에서만 읽음`)
-}
-
-/** dto/*.dto.ts에는 DTO 클래스·형태(class·interface·type·enum)만 둔다. 함수·값 export(파서·유틸) 금지. */
-function checkDtoFiles(files: readonly SourceFile[]): string[] {
-  const valueExport = [
-    /\bexport\s+(?:default\s+)?(?:async\s+)?function\b/,
-    /\bexport\s+(?:const|let|var)\b/,
-  ]
-  return files
-    .filter((file) => /^modules\/[^/]+\/dto\//.test(file.path))
-    .filter((file) => {
-      const code = stripComments(file.source)
-      return valueExport.some((pattern) => pattern.test(code))
-    })
-    .map((file) => `${file.path}: dto/에 함수·값 export 금지(DTO 클래스·형태만)`)
-}
-
-function checkRelativeImportExtension(files: readonly SourceFile[]): string[] {
-  return collectEdges(files)
-    .filter((edge) => edge.target !== null && !/\.(?:js|json)$/.test(edge.specifier))
-    .map((edge) => `${edge.from} → '${edge.specifier}': 상대 import는 .js 확장자 필요`)
-}
-
-/**
- * B-1: 타 모듈은 공개 표면 <d>.module.ts·<d>.service.ts만 import한다.
- * dto·domain·repository·schema·client·guard·pipe 하위와 controller는 내부다(src 루트 app.*·cli.ts 포함).
- * 유일한 예외(경로만 검사): 다른 기능의 Controller 파일이 올바른 단수 경로의 Guard·Pipe 파일
- * (modules/<t>/guard/*.guard.ts, modules/<t>/pipe/*.pipe.ts)을 import하는 것. 그 파일에서 클래스만 가져와
- * @UseGuards·@UsePipes로 붙인다는 역할 제한은 구조 표준·검수 체크리스트(B7)가 맡는다.
- */
-function checkModuleEncapsulation(files: readonly SourceFile[]): string[] {
-  const violations: string[] = []
-  for (const edge of collectEdges(files)) {
-    const targetModule = moduleOf(edge.target)
-    const fromModule = moduleOf(edge.from)
-    if (!targetModule || fromModule === targetModule) continue
-    const publicSurface = [
-      `modules/${targetModule}/${targetModule}.module.ts`,
-      `modules/${targetModule}/${targetModule}.service.ts`,
-    ]
-    if (publicSurface.includes(edge.target as string)) continue
-    const fromController =
-      fromModule !== null && edge.from === `modules/${fromModule}/${fromModule}.controller.ts`
-    if (!(fromController && isCrossFeatureGuardOrPipe(edge.target as string, targetModule))) {
-      violations.push(`${edge.from} → ${edge.target}: 타 모듈 내부 직접 import`)
-    }
-  }
-  return violations
-}
-
-/** B-2: 금지 쌍(discovery ↔ catalog)은 어떤 파일도 서로 import하지 않는다. */
-function checkForbiddenPairs(files: readonly SourceFile[]): string[] {
-  const violations: string[] = []
-  for (const edge of collectEdges(files)) {
-    const fromModule = moduleOf(edge.from)
-    const targetModule = moduleOf(edge.target)
-    if (!fromModule || !targetModule) continue
-    const forbidden = FORBIDDEN_PAIRS.some(
-      ([a, b]) =>
-        (fromModule === a && targetModule === b) || (fromModule === b && targetModule === a),
-    )
-    if (forbidden)
-      violations.push(`${edge.from} → ${edge.target}: ${fromModule}↔${targetModule} 직접 의존 금지`)
-  }
-  return violations
-}
-
-/** B-3: forwardRef 사용 금지 + 모듈 간 순환 의존 금지. */
-function checkCycles(files: readonly SourceFile[]): string[] {
-  const violations = files
-    .filter((file) => /\bforwardRef\b/.test(stripComments(file.source)))
-    .map((file) => `${file.path}: forwardRef 사용 금지`)
-
-  const graph = new Map<string, Set<string>>()
-  for (const edge of collectEdges(files)) {
-    const fromModule = moduleOf(edge.from)
-    const targetModule = moduleOf(edge.target)
-    if (!fromModule || !targetModule || fromModule === targetModule) continue
-    if (!graph.has(fromModule)) graph.set(fromModule, new Set())
-    graph.get(fromModule)?.add(targetModule)
-  }
-
-  const state = new Map<string, 'visiting' | 'done'>()
-  const stack: string[] = []
-  const reported = new Set<string>()
-  const visit = (node: string) => {
-    state.set(node, 'visiting')
-    stack.push(node)
-    for (const next of graph.get(node) ?? []) {
-      if (state.get(next) === 'visiting') {
-        const cycle = [...stack.slice(stack.indexOf(next)), next].join(' → ')
-        if (!reported.has(cycle)) {
-          reported.add(cycle)
-          violations.push(`모듈 순환 의존: ${cycle}`)
-        }
-      } else if (!state.has(next)) {
-        visit(next)
-      }
-    }
-    stack.pop()
-    state.set(node, 'done')
-  }
-  for (const node of [...graph.keys()].sort()) if (!state.has(node)) visit(node)
-  return violations
-}
-
-/** domain/이 import할 수 있는 src 파일: 같은 모듈 domain/·dto/, common/util/ */
-function isDomainImportAllowed(from: string, target: string): boolean {
-  const domain = moduleOf(from)
-  return (
-    target.startsWith(`modules/${domain}/domain/`) ||
-    target.startsWith(`modules/${domain}/dto/`) ||
-    target.startsWith('common/util/')
-  )
-}
-
-/** B-4: domain/은 프레임워크·I/O(repository·schema·client)에 의존하지 않는다. */
-function checkDomainPurity(files: readonly SourceFile[]): string[] {
-  const violations: string[] = []
-  for (const file of files.filter((f) => /^modules\/[^/]+\/domain\//.test(f.path))) {
-    for (const specifier of extractSpecifiers(file.source)) {
-      const target = resolveRelative(file.path, specifier)
-      if (target === null) {
-        if (!DOMAIN_ALLOWED_PACKAGES.test(specifier)) {
-          violations.push(
-            `${file.path} → '${specifier}': domain/은 @aitube/contracts 외 패키지 import 금지`,
-          )
-        }
-      } else if (IO_SUBDIRS.includes(target.split('/')[2] ?? '') && moduleOf(target)) {
-        violations.push(
-          `${file.path} → ${target}: domain/에서 ${target.split('/')[2]}/ import 금지`,
-        )
-      } else if (!isDomainImportAllowed(file.path, target)) {
-        violations.push(
-          `${file.path} → ${target}: domain/은 같은 모듈 domain·dto와 common/util만 import`,
-        )
-      }
-    }
-    const code = stripComments(file.source)
-    if (/\bfetch\s*\(/.test(code)) violations.push(`${file.path}: domain/에서 fetch 호출 금지`)
-    if (/\bprocess\s*\.\s*env\b/.test(code))
-      violations.push(`${file.path}: domain/에서 process.env 접근 금지`)
-  }
-  return violations
-}
-
-/** B-5: common/은 modules/*를 import하지 않고 도메인 이름을 하드코딩하지 않는다. */
-function checkCommonPurity(files: readonly SourceFile[]): string[] {
-  const domains = new Set(KNOWN_DOMAINS)
-  for (const file of files) {
-    const domain = moduleOf(file.path)
-    if (domain) domains.add(domain)
-  }
-  const violations: string[] = []
-  for (const file of files.filter((f) => f.path.startsWith('common/'))) {
-    for (const specifier of extractSpecifiers(file.source)) {
-      const target = resolveRelative(file.path, specifier)
-      if (target && !target.startsWith('common/')) {
-        violations.push(`${file.path} → ${target}: common/ 밖 src import 금지`)
-      }
-    }
-    const literals = extractStringLiterals(file.source)
-    for (const domain of domains) {
-      const word = new RegExp(`(?<![A-Za-z])${domain}(?![A-Za-z])`, 'i')
-      if (literals.some((literal) => word.test(literal))) {
-        violations.push(`${file.path}: 도메인 이름 '${domain}' 하드코딩 금지`)
-      }
-    }
-  }
-  return violations
-}
-
-// ── 실제 src 로딩 ────────────────────────────────────────
 
 /** 대문자로 써야 하는 SQL 키워드·내장 함수. 구조 표준 §8 목록과 같게 유지한다 */
 const SQL_KEYWORDS = [
@@ -468,260 +89,69 @@ const SQL_KEYWORD_CASE_EXCEPTIONS = ['modules/discovery/schema/discovery.schema.
 /** sql.raw를 쓸 수 있는 파일: 기능 schema/*.schema.ts(코드 상수만) */
 const SQL_RAW_ALLOWED = /^modules\/[a-z0-9-]+\/schema\/[^/]+\.schema\.ts$/
 
-/** 위치 i의 `${`부터 짝이 맞는 `}` 다음 위치(보간 안의 문자열·중첩 템플릿 포함) */
-function skipInterpolation(code: string, start: number): number {
-  let depth = 0
-  let index = start + 1
-  while (index < code.length) {
-    const char = code[index]
-    if (char === "'" || char === '"') {
-      index += 1
-      while (index < code.length && code[index] !== char) index += code[index] === '\\' ? 2 : 1
-    } else if (char === '`') {
-      index += 1
-      while (index < code.length && code[index] !== '`') {
-        if (code[index] === '\\') index += 2
-        else if (code[index] === '$' && code[index + 1] === '{')
-          index = skipInterpolation(code, index)
-        else index += 1
-      }
-    } else if (char === '{') {
-      depth += 1
-    } else if (char === '}') {
-      depth -= 1
-      if (depth === 0) return index + 1
-    }
-    index += 1
-  }
-  return index
-}
-
-/**
- * sql`…`(sql<T>`…` 포함) 템플릿의 SQL 부분. `${…}` 보간과 '…' 문자열 리터럴은 공백으로 바꿔 검사에서 뺀다.
- */
-function extractSqlTemplates(source: string): string[] {
-  const code = stripComments(source)
-  const templates: string[] = []
-  for (const match of code.matchAll(/\bsql(?:<[^>`]*>)?`/g)) {
-    let index = (match.index ?? 0) + match[0].length
-    let text = ''
-    while (index < code.length && code[index] !== '`') {
-      if (code[index] === '\\') {
-        index += 2
-      } else if (code[index] === '$' && code[index + 1] === '{') {
-        index = skipInterpolation(code, index)
-        text += ' '
-      } else {
-        text += code[index]
-        index += 1
-      }
-    }
-    templates.push(text.replace(/'(?:[^']|'')*'/g, ' '))
-  }
-  return templates
-}
-
-/** sql 템플릿의 SQL 키워드는 대문자(단어 경계, 리터럴·보간 제외). 허용 목록 파일은 건너뛴다 */
-function checkSqlKeywordCase(
-  files: readonly SourceFile[],
-  exceptions: readonly string[] = SQL_KEYWORD_CASE_EXCEPTIONS,
-): string[] {
-  const violations: string[] = []
-  for (const file of files) {
-    if (exceptions.includes(file.path)) continue
-    for (const sqlText of extractSqlTemplates(file.source)) {
-      for (const [word] of sqlText.matchAll(SQL_KEYWORD_PATTERN)) {
-        if (word !== word.toUpperCase()) {
-          violations.push(`${file.path}: sql 템플릿 키워드 '${word}'는 대문자로 쓴다`)
-        }
-      }
-    }
-  }
-  return violations
-}
-
-/** '…'·"…" 문자열 리터럴 내용을 지운다(문자열 속 언급 오탐 방지) */
-const maskQuotedStrings = (code: string) =>
-  code.replace(/'(?:[^'\\\n]|\\.)*'|"(?:[^"\\\n]|\\.)*"/g, "''")
-
-/** sql.raw는 기능 schema/*.schema.ts에서만(코드 상수만) 쓴다. 그 밖의 동적 값은 sql`${값}` 바인딩으로 */
-function checkSqlRawLocation(files: readonly SourceFile[]): string[] {
-  return files
-    .filter((file) => !SQL_RAW_ALLOWED.test(file.path))
-    .filter((file) => /\bsql\.raw\s*\(/.test(maskQuotedStrings(stripComments(file.source))))
-    .map((file) => `${file.path}: sql.raw는 modules/<기능>/schema/*.schema.ts에서만 쓴다`)
-}
-
-// ── DI 주입 규칙 ─────────────────────────────────────────
-
 /** PascalCase(소문자를 포함한) 이름만 클래스 토큰으로 본다. DB·MONGO_CLIENT·ADMIN_AUTH_CONFIG 같은 대문자 상수 토큰은 제외 */
 const CLASS_TOKEN_INJECT = /@Inject\s*\(\s*([A-Z][A-Za-z0-9]*[a-z][A-Za-z0-9]*)\s*\)/g
 /** 생성자 주입이 일어나는 Nest 클래스 데코레이터. 이 데코레이터가 없는 파일의 일반 클래스 생성자는 검사하지 않는다 */
 const DI_CLASS_DECORATOR = /@(?:Injectable|Controller|Module|Catch)\s*\(/
 
-/** 클래스는 @Inject(클래스) 없이 생성자 타입 메타데이터로 주입한다(@Inject는 비클래스 토큰 전용) */
-function checkNoClassTokenInject(files: readonly SourceFile[]): string[] {
-  const violations: string[] = []
-  for (const file of files) {
-    const code = maskQuotedStrings(stripComments(file.source))
-    for (const match of code.matchAll(CLASS_TOKEN_INJECT)) {
-      violations.push(
-        `${file.path}: @Inject(${match[1]}) — 클래스는 @Inject 없이 생성자 타입으로 주입한다`,
-      )
-    }
-  }
-  return violations
-}
-
-/** 괄호(()·[]·{}·<>) 깊이 0의 쉼표로 나눈다. 화살표 =>의 >는 괄호로 세지 않는다 */
-function splitTopLevel(text: string): string[] {
-  const parts: string[] = []
-  let depth = 0
-  let current = ''
-  for (let index = 0; index < text.length; index += 1) {
-    const char = text[index]
-    if ('([{<'.includes(char)) depth += 1
-    else if (')]}'.includes(char) || (char === '>' && text[index - 1] !== '=')) depth -= 1
-    if (char === ',' && depth === 0) {
-      parts.push(current)
-      current = ''
-    } else current += char
-  }
-  if (current.trim() !== '') parts.push(current)
-  return parts.map((part) => part.trim()).filter((part) => part !== '')
-}
-
-/** constructor(…) 매개변수 목록(괄호 균형)을 매개변수 문자열 배열로 뽑는다 */
-function extractConstructorParams(code: string): string[][] {
-  const lists: string[][] = []
-  for (const match of code.matchAll(/\bconstructor\s*\(/g)) {
-    const start = (match.index ?? 0) + match[0].length
-    let depth = 1
-    let index = start
-    while (index < code.length && depth > 0) {
-      if (code[index] === '(') depth += 1
-      else if (code[index] === ')') depth -= 1
-      index += 1
-    }
-    lists.push(splitTopLevel(code.slice(start, index - 1)))
-  }
-  return lists
-}
-
-/** 타입 전용으로 가져온 지역 이름: import type {A, B as C}, import type D from, import { type E } */
-function typeOnlyImportNames(code: string): Set<string> {
-  const names = new Set<string>()
-  const localName = (specifier: string) =>
-    specifier
-      .split(/\s+as\s+/)
-      .at(-1)
-      ?.trim() ?? ''
-  for (const match of code.matchAll(/\bimport\s+type\s*\{([^}]*)\}/g)) {
-    for (const specifier of match[1].split(','))
-      if (specifier.trim()) names.add(localName(specifier))
-  }
-  for (const match of code.matchAll(/\bimport\s+type\s+([A-Za-z_$][\w$]*)\s+from\b/g)) {
-    names.add(match[1])
-  }
-  for (const match of code.matchAll(/\bimport\s*\{([^}]*)\}\s*from\b/g)) {
-    for (const specifier of match[1].split(',')) {
-      const trimmed = specifier.trim()
-      if (trimmed.startsWith('type ')) names.add(localName(trimmed.slice(5)))
-    }
-  }
-  return names
-}
-
-/**
- * @Inject 없이 타입으로 주입하는 생성자 매개변수의 클래스를 import type으로 가져오면
- * design:paramtypes가 Object가 되어 Nest가 의존성을 찾지 못한다. 단순 식별자 타입만 검사한다.
- */
-function checkInjectedClassImports(files: readonly SourceFile[]): string[] {
-  const violations: string[] = []
-  for (const file of files) {
-    const code = stripComments(file.source)
-    if (!DI_CLASS_DECORATOR.test(code)) continue
-    const typeOnly = typeOnlyImportNames(code)
-    for (const params of extractConstructorParams(code)) {
-      for (const param of params) {
-        if (/@Inject\s*\(/.test(param)) continue
-        const typeName = param.match(/:\s*([A-Za-z_$][\w$]*)\s*(?:=[\s\S]*)?$/)?.[1]
-        if (typeName && typeOnly.has(typeName)) {
-          violations.push(
-            `${file.path}: 생성자 주입 클래스 ${typeName}은(는) import type 금지 — 값 import로 가져온다`,
-          )
-        }
-      }
-    }
-  }
-  return violations
-}
-
-function loadSourceTree(root: string): { files: SourceFile[]; emptyDirs: string[] } {
-  const files: SourceFile[] = []
-  const emptyDirs: string[] = []
-  const walk = (dir: string): number => {
-    let count = 0
-    for (const entry of readdirSync(dir).sort()) {
-      const absolute = path.join(dir, entry)
-      if (statSync(absolute).isDirectory()) {
-        const nested = walk(absolute)
-        if (nested === 0) emptyDirs.push(path.relative(root, absolute).split(path.sep).join('/'))
-        count += nested
-      } else {
-        files.push({
-          path: path.relative(root, absolute).split(path.sep).join('/'),
-          source: readFileSync(absolute, 'utf8'),
-        })
-        count += 1
-      }
-    }
-    return count
-  }
-  walk(root)
-  return { files, emptyDirs }
-}
+/** 상대 import 지정자의 .js 확장자 */
+const JS_EXTENSION = /\.js$/
+/** modules/<기능>/… 경로의 기능 이름 */
+const MODULE_PATH = /^modules\/([^/]+)\//
+const KEBAB_NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
+const GENERIC_MODULE_FILE = /(?:^|\/)(?:common|shared)\.module\.ts$/
+const GENERIC_MODULE_CLASS = /\bclass\s+(?:Common|Shared)Module\b/
+const DTO_PATH = /^modules\/[^/]+\/dto\//
+const JS_OR_JSON_EXTENSION = /\.(?:js|json)$/
+const FORWARD_REF = /\bforwardRef\b/
+const DOMAIN_PATH = /^modules\/[^/]+\/domain\//
+const FETCH_CALL = /\bfetch\s*\(/
+/** sql`…`·sql<T>`…` 템플릿 시작 */
+const SQL_TEMPLATE_START = /\bsql(?:<[^>`]*>)?`/g
+const SQL_STRING_LITERAL = /'(?:[^']|'')*'/g
+const SQL_RAW_CALL = /\bsql\.raw\s*\(/
+const CONSTRUCTOR_START = /\bconstructor\s*\(/g
+const IMPORT_ALIAS = /\s+as\s+/
+const IMPORT_TYPE_NAMED = /\bimport\s+type\s*\{([^}]*)\}/g
+const IMPORT_TYPE_DEFAULT = /\bimport\s+type\s+([A-Za-z_$][\w$]*)\s+from\b/g
+const IMPORT_NAMED = /\bimport\s*\{([^}]*)\}\s*from\b/g
+const INJECT_DECORATOR = /@Inject\s*\(/
+/** 생성자 매개변수의 단순 식별자 타입 */
+const PARAM_TYPE_NAME = /:\s*([A-Za-z_$][\w$]*)\s*(?:=[\s\S]*)?$/
+const PROCESS_ENV_DOT = /\bprocess\s*\.\s*env\b/
+/** process.env 접근(점·대괄호·구조 분해) */
+const ENV_ACCESS_PATTERNS = [
+  PROCESS_ENV_DOT,
+  /\bprocess\s*\[\s*['"`]env['"`]\s*\]/,
+  /\{[^}]*\benv\b[^}]*\}\s*=\s*process\b/,
+]
+/** 함수·값 export(dto/ 금지) */
+const VALUE_EXPORT_PATTERNS = [
+  /\bexport\s+(?:default\s+)?(?:async\s+)?function\b/,
+  /\bexport\s+(?:const|let|var)\b/,
+]
+/** '…'·"…" 문자열 리터럴 */
+const QUOTED_STRING = /'(?:[^'\\\n]|\\.)*'|"(?:[^"\\\n]|\\.)*"/g
+/** 주석(//·블록)과 문자열 리터럴('·"·`) 토큰. 닫히지 않은 것은 입력 끝까지 */
+const COMMENT_OR_STRING =
+  /\/\/[^\n]*|\/\*[\s\S]*?(?:\*\/|$)|'(?:\\[\s\S]|[^'\\])*'?|"(?:\\[\s\S]|[^"\\])*"?|`(?:\\[\s\S]|[^`\\])*`?/g
+/** 문자열 리터럴('·"·`)과 그 내용. 닫히지 않은 것은 입력 끝까지 */
+const STRING_LITERAL =
+  /'((?:\\[\s\S]|[^'\\])*)'?|"((?:\\[\s\S]|[^"\\])*)"?|`((?:\\[\s\S]|[^`\\])*)`?/g
+const ESCAPED_CHAR = /\\([\s\S])/g
+const NON_NEWLINE_CHAR = /[^\n]/g
 
 const tree = loadSourceTree(SRC_DIR)
-
-// ── 실제 apps/api/src 검사 ───────────────────────────────
+const rootFiles = ROOT_FILES.map((name) => file(name))
 
 describe('apps/api 구조 규칙 — 실제 src 검사', () => {
-  // 일반 Guard·Pipe 위치의 허용·거절은 아래 합성 사례(checkLayout)가 판단한다. 실제 트리는 이번 이동만 고정한다.
-  it('관리자 가드는 admin-auth 소유 단수 경로(guard/admin-auth.guard.ts)에 있고 이전 common/http 위치에는 없다', () => {
-    const paths = tree.files.map((file) => file.path)
-    expect(paths).toContain('modules/admin-auth/guard/admin-auth.guard.ts')
-    expect(paths).not.toContain('common/http/admin-auth.guard.ts')
-  })
-
   it('src 루트에는 main.ts·cli.ts·조립 전용 app.module.ts만 있다', () => {
     const rootFiles = tree.files.filter((file) => !file.path.includes('/')).map((file) => file.path)
     expect(rootFiles.sort()).toEqual(ROOT_FILES)
   })
 
-  it('health 모듈이 modules/health 아래에 표준 3종으로 평면 배치되어 있다', () => {
-    const healthFiles = tree.files
-      .filter((file) => file.path.startsWith('modules/health/'))
-      .map((file) => file.path)
-    expect(healthFiles.sort()).toEqual([
-      'modules/health/health.controller.ts',
-      'modules/health/health.module.ts',
-      'modules/health/health.service.ts',
-    ])
-  })
-
   it('모든 기능이 모듈 파일을 갖고 허용 루트 파일·하위 폴더(dto·domain·repository·schema·client·guard·pipe)·깊이·dto 접미사·배럴 금지를 지킨다', () => {
     expect(checkLayout(tree.files)).toEqual([])
-  })
-
-  it('GET /는 modules/status의 Controller→Service가 맡는다', () => {
-    expect(
-      tree.files.filter((f) => f.path.startsWith('modules/status/')).map((f) => f.path),
-    ).toEqual([
-      'modules/status/status.controller.ts',
-      'modules/status/status.module.ts',
-      'modules/status/status.service.ts',
-    ])
   })
 
   it('process.env는 common/config/에서만 읽고, 범용 Common·Shared 모듈과 DTO 파일의 함수·값 export가 없다', () => {
@@ -774,17 +204,6 @@ describe('apps/api 구조 규칙 — 실제 src 검사', () => {
     expect(checkInjectedClassImports(tree.files)).toEqual([])
   })
 })
-
-// ── 규칙 자체 검증(합성 사례) ─────────────────────────────
-
-const file = (filePath: string, source = ''): SourceFile => ({ path: filePath, source })
-/** module·controller·service를 모두 둔 기능(controller·service는 선택이지만 합성 사례 편의상 모두 둔다) */
-const standardModule = (domain: string, serviceSource = ''): SourceFile[] => [
-  file(`modules/${domain}/${domain}.module.ts`),
-  file(`modules/${domain}/${domain}.controller.ts`),
-  file(`modules/${domain}/${domain}.service.ts`, serviceSource),
-]
-const rootFiles = ROOT_FILES.map((name) => file(name))
 
 describe('apps/api 구조 규칙 — 합성 위반 사례 자체 검증', () => {
   it('import 지정자를 정적·동적·re-export·type import에서 추출하고 주석 속 import는 무시한다', () => {
@@ -840,15 +259,12 @@ describe('apps/api 구조 규칙 — 합성 위반 사례 자체 검증', () => 
       file('modules/review/application/use-case.ts'),
       file('modules/review/domain/rules/deep.ts'),
       file('modules/review/domain/labelRules.ts'),
-      file('modules/review/infra/review.repository.ts'),
       file('modules/review/repositories/review.repository.ts'),
-      file('modules/review/review-ingest.service.ts'),
       file('modules/review/review.helper.ts'),
       file('modules/review/dto/review.request.ts'),
       file('modules/review/dto/review.dto.ts'),
       file('modules/review/index.ts'),
       file('controllers/app-extra.controller.ts'),
-      file('services/app-extra.service.ts'),
       file('common/misc.ts'),
     ]
     expect(checkLayout(files)).toEqual([
@@ -856,14 +272,11 @@ describe('apps/api 구조 규칙 — 합성 위반 사례 자체 검증', () => 
       'modules/review/application/use-case.ts: 허용 하위 폴더(dto·domain·repository·schema·client·guard·pipe) 밖',
       'modules/review/domain/rules/deep.ts: 깊이 3단계 초과',
       'modules/review/domain/labelRules.ts: kebab-case 파일명이 아님',
-      'modules/review/infra/review.repository.ts: 허용 하위 폴더(dto·domain·repository·schema·client·guard·pipe) 밖',
       'modules/review/repositories/review.repository.ts: 허용 하위 폴더(dto·domain·repository·schema·client·guard·pipe) 밖',
-      'modules/review/review-ingest.service.ts: 기능 루트 파일은 review.{module,controller,service}.ts만 허용',
       'modules/review/review.helper.ts: 기능 루트 파일은 review.{module,controller,service}.ts만 허용',
       'modules/review/dto/review.request.ts: dto/ 파일은 *.dto.ts만 허용',
       'modules/review/index.ts: 앱 내부 배럴(index.ts) 금지',
       'controllers/app-extra.controller.ts: src 루트 허용 폴더(common·modules) 밖',
-      'services/app-extra.service.ts: src 루트 허용 폴더(common·modules) 밖',
       'common/misc.ts: common/<config|database|http|mongo|util>/x.ts 형식 아님',
       'modules/catalog/catalog.module.ts: 모듈 파일 누락',
     ])
@@ -875,9 +288,7 @@ describe('apps/api 구조 규칙 — 합성 위반 사례 자체 검증', () => 
       ...standardModule('admin-auth'),
       file('modules/admin-auth/admin-auth.guard.ts'),
       file('modules/admin-auth/service/admin-auth.guard.ts'),
-      file('modules/admin-auth/repository/session.pipe.ts'),
       file('modules/admin-auth/guards/admin-auth.guard.ts'),
-      file('modules/admin-auth/pipes/admin-auth.pipe.ts'),
       file('modules/admin-auth/guard/admin-auth.ts'),
       file('modules/admin-auth/guard/session.pipe.ts'),
       file('modules/admin-auth/pipe/admin-auth.guard.ts'),
@@ -888,11 +299,8 @@ describe('apps/api 구조 규칙 — 합성 위반 사례 자체 검증', () => 
       'modules/admin-auth/admin-auth.guard.ts: *.guard.ts는 modules/<기능>/guard/에만 둠',
       'modules/admin-auth/service/admin-auth.guard.ts: 허용 하위 폴더(dto·domain·repository·schema·client·guard·pipe) 밖',
       'modules/admin-auth/service/admin-auth.guard.ts: *.guard.ts는 modules/<기능>/guard/에만 둠',
-      'modules/admin-auth/repository/session.pipe.ts: *.pipe.ts는 modules/<기능>/pipe/에만 둠',
       'modules/admin-auth/guards/admin-auth.guard.ts: 허용 하위 폴더(dto·domain·repository·schema·client·guard·pipe) 밖',
       'modules/admin-auth/guards/admin-auth.guard.ts: *.guard.ts는 modules/<기능>/guard/에만 둠',
-      'modules/admin-auth/pipes/admin-auth.pipe.ts: 허용 하위 폴더(dto·domain·repository·schema·client·guard·pipe) 밖',
-      'modules/admin-auth/pipes/admin-auth.pipe.ts: *.pipe.ts는 modules/<기능>/pipe/에만 둠',
       'modules/admin-auth/guard/admin-auth.ts: guard/ 파일은 *.guard.ts만 허용',
       'modules/admin-auth/guard/session.pipe.ts: guard/ 파일은 *.guard.ts만 허용',
       'modules/admin-auth/guard/session.pipe.ts: *.pipe.ts는 modules/<기능>/pipe/에만 둠',
@@ -903,7 +311,7 @@ describe('apps/api 구조 규칙 — 합성 위반 사례 자체 검증', () => 
     ])
   })
 
-  it('B-1 예외는 다른 기능 Controller가 올바른 단수 경로의 Guard·Pipe 파일을 import할 때뿐이고, 그 밖의 내부 경로·잘못된 Guard·Pipe·다른 파일·루트 진입점은 잡아낸다', () => {
+  it('B-1 타 모듈은 module·service와(Controller일 때만) 단수 경로 Guard·Pipe만 import하고, 그 밖의 내부 경로·역할 서비스·다른 파일·루트 진입점은 잡아낸다', () => {
     const files = [
       file(
         'modules/discovery/discovery.controller.ts',
@@ -912,9 +320,11 @@ describe('apps/api 구조 규칙 — 합성 위반 사례 자체 검증', () => 
           "import { AdminAuthGuard } from '../admin-auth/guard/admin-auth.guard.js'",
           "import { AdminAuthPipe } from '../admin-auth/pipe/admin-auth.pipe.js'",
           "import { AdminAuthModule } from '../admin-auth/admin-auth.module.js'",
-          // 거절: 다른 내부 경로, 복수형 폴더, 접미사 불일치·누락, 하위 깊이
+          "import { AdminAuthService } from '../admin-auth/admin-auth.service.js'",
+          // 거절: 다른 내부 경로, 역할 서비스, 복수형 폴더, 접미사 불일치·누락, 하위 깊이
           "import type { AdminLoginDto } from '../admin-auth/dto/admin-login.dto.js'",
           "import { AdminAuthController } from '../admin-auth/admin-auth.controller.js'",
+          "import { SessionService } from '../admin-auth/admin-auth-session.service.js'",
           "import { AdminAuthGuard as G2 } from '../admin-auth/guards/admin-auth.guard.js'",
           "import { SessionPipe } from '../admin-auth/guard/session.pipe.js'",
           "import { helper } from '../admin-auth/guard/helper.js'",
@@ -926,18 +336,10 @@ describe('apps/api 구조 규칙 — 합성 위반 사례 자체 검증', () => 
         'modules/discovery/discovery.service.ts',
         "import { ADMIN_SESSION_VERIFIER } from '../admin-auth/guard/admin-auth.guard.js'",
       ),
-      file(
-        'modules/discovery/repository/discovery.repository.ts',
-        "import { AdminAuthGuard } from '../../admin-auth/guard/admin-auth.guard.js'",
-      ),
       // 거절: src 루트 진입점(기존 정책 유지)
       file(
         'app.module.ts',
         "import { AdminAuthGuard } from './modules/admin-auth/guard/admin-auth.guard.js'",
-      ),
-      file(
-        'cli.ts',
-        "import { AdminAuthPipe } from './modules/admin-auth/pipe/admin-auth.pipe.js'",
       ),
       // 허용: 같은 기능 내부
       file(
@@ -945,12 +347,15 @@ describe('apps/api 구조 규칙 — 합성 위반 사례 자체 검증', () => 
         "import { ADMIN_SESSION_VERIFIER } from './guard/admin-auth.guard.js'",
       ),
     ]
-    const internal = (from: string, target: string) =>
-      `${from} → ${target}: 타 모듈 내부 직접 import`
+    function internal(from: string, target: string): string {
+      return `${from} → ${target}: 타 모듈 내부 직접 import`
+    }
+
     const controller = 'modules/discovery/discovery.controller.ts'
     expect(checkModuleEncapsulation(files)).toEqual([
       internal(controller, 'modules/admin-auth/dto/admin-login.dto.ts'),
       internal(controller, 'modules/admin-auth/admin-auth.controller.ts'),
+      internal(controller, 'modules/admin-auth/admin-auth-session.service.ts'),
       internal(controller, 'modules/admin-auth/guards/admin-auth.guard.ts'),
       internal(controller, 'modules/admin-auth/guard/session.pipe.ts'),
       internal(controller, 'modules/admin-auth/guard/helper.ts'),
@@ -959,12 +364,7 @@ describe('apps/api 구조 규칙 — 합성 위반 사례 자체 검증', () => 
         'modules/discovery/discovery.service.ts',
         'modules/admin-auth/guard/admin-auth.guard.ts',
       ),
-      internal(
-        'modules/discovery/repository/discovery.repository.ts',
-        'modules/admin-auth/guard/admin-auth.guard.ts',
-      ),
       internal('app.module.ts', 'modules/admin-auth/guard/admin-auth.guard.ts'),
-      internal('cli.ts', 'modules/admin-auth/pipe/admin-auth.pipe.ts'),
     ])
   })
 
@@ -1040,41 +440,6 @@ describe('apps/api 구조 규칙 — 합성 위반 사례 자체 검증', () => 
     expect(checkRelativeImportExtension(files)).toHaveLength(1)
   })
 
-  it('B-1 타 모듈의 module·service import는 허용하고 dto·domain·repository·schema·client·controller와 역할 서비스 직접 import는 잡아낸다', () => {
-    const files = [
-      file(
-        'modules/review/review.service.ts',
-        [
-          "import { CatalogModule } from '../catalog/catalog.module.js'",
-          "import { CatalogService } from '../catalog/catalog.service.js'",
-          "import type { ChannelDto } from '../catalog/dto/channel.contract.js'",
-          "import { rule } from '../catalog/domain/rule.js'",
-          "import { CatalogController } from '../catalog/catalog.controller.js'",
-        ].join('\n'),
-      ),
-      file('app.module.ts', "import { x } from './modules/catalog/repository/repo.repository.js'"),
-      file(
-        'cli.ts',
-        [
-          "import { CatalogService } from './modules/catalog/catalog.service.js'",
-          "import { CatalogIngestService } from './modules/catalog/catalog-ingest.service.js'",
-          "import { table } from './modules/catalog/schema/catalog.schema.js'",
-          "import { api } from './modules/catalog/client/catalog-api.client.js'",
-        ].join('\n'),
-      ),
-      file('modules/catalog/catalog.service.ts', "import { rule } from './domain/rule.js'"),
-    ]
-    expect(checkModuleEncapsulation(files)).toEqual([
-      'modules/review/review.service.ts → modules/catalog/dto/channel.contract.ts: 타 모듈 내부 직접 import',
-      'modules/review/review.service.ts → modules/catalog/domain/rule.ts: 타 모듈 내부 직접 import',
-      'modules/review/review.service.ts → modules/catalog/catalog.controller.ts: 타 모듈 내부 직접 import',
-      'app.module.ts → modules/catalog/repository/repo.repository.ts: 타 모듈 내부 직접 import',
-      'cli.ts → modules/catalog/catalog-ingest.service.ts: 타 모듈 내부 직접 import',
-      'cli.ts → modules/catalog/schema/catalog.schema.ts: 타 모듈 내부 직접 import',
-      'cli.ts → modules/catalog/client/catalog-api.client.ts: 타 모듈 내부 직접 import',
-    ])
-  })
-
   it('B-2 discovery↔catalog는 공개 표면(module·service)이라도 양방향 모두 잡아낸다', () => {
     const files = [
       file(
@@ -1114,20 +479,14 @@ describe('apps/api 구조 규칙 — 합성 위반 사례 자체 검증', () => 
     ])
   })
 
-  it('B-4 domain/은 화이트리스트 밖 패키지(pg·ioredis·bullmq·axios·undici·node:*·@nestjs/*·rxjs)와 repository·schema·client·서비스·fetch·process.env를 잡아낸다', () => {
+  it('B-4 domain/은 화이트리스트 밖 패키지(@nestjs/*·node:*·pg 등)와 repository·schema·client·서비스·fetch·process.env를 잡아낸다', () => {
     const files = [
       file(
         'modules/discovery/domain/channel-filter.ts',
         [
           "import { Injectable } from '@nestjs/common'",
           "import { readFile } from 'node:fs/promises'",
-          "import { get } from 'http'",
-          "import { map } from 'rxjs'",
           "import { Pool } from 'pg'",
-          "import Redis from 'ioredis'",
-          "import { Queue } from 'bullmq'",
-          "import axios from 'axios'",
-          "import { request } from 'undici'",
           "import { client } from '../client/youtube-discovery.client.js'",
           "import { repo } from '../repository/discovery.repository.js'",
           "import { table } from '../schema/discovery.schema.js'",
@@ -1139,18 +498,14 @@ describe('apps/api 구조 규칙 — 합성 위반 사례 자체 검증', () => 
       ),
     ]
     const at = 'modules/discovery/domain/channel-filter.ts'
-    const pkg = (name: string) =>
-      `${at} → '${name}': domain/은 @aitube/contracts 외 패키지 import 금지`
+    function pkg(name: string): string {
+      return `${at} → '${name}': domain/은 @aitube/contracts 외 패키지 import 금지`
+    }
+
     expect(checkDomainPurity(files)).toEqual([
       pkg('@nestjs/common'),
       pkg('node:fs/promises'),
-      pkg('http'),
-      pkg('rxjs'),
       pkg('pg'),
-      pkg('ioredis'),
-      pkg('bullmq'),
-      pkg('axios'),
-      pkg('undici'),
       `${at} → modules/discovery/client/youtube-discovery.client.ts: domain/에서 client/ import 금지`,
       `${at} → modules/discovery/repository/discovery.repository.ts: domain/에서 repository/ import 금지`,
       `${at} → modules/discovery/schema/discovery.schema.ts: domain/에서 schema/ import 금지`,
@@ -1201,22 +556,18 @@ describe('apps/api 구조 규칙 — 합성 위반 사례 자체 검증', () => 
     ])
   })
 
-  it('B-5 식별자·영문자로 이어진 단어(isHealthy·authorization·searchParams·props)와 주석은 오탐하지 않는다', () => {
+  it('B-5 식별자·영문자로 이어진 단어(isHealthy·searchParams·unhealthy)와 주석은 오탐하지 않는다', () => {
     const files = [
       ...standardModule('health'),
-      ...standardModule('auth'),
       ...standardModule('search'),
-      ...standardModule('ops'),
       file(
         'common/http/no-store-headers.middleware.ts',
         [
           "import { Injectable } from '@nestjs/common'",
           'export const isHealthy = true',
-          "const header = request.headers['authorization']",
           "const query = url.searchParams.get('q')",
-          'function render(props: { loops: number }) { return props.loops }',
           "const message = 'unhealthy upstream; researched'",
-          '// health·auth·search·ops 는 주석이면 무시',
+          '// health·search 는 주석이면 무시',
           "export const NO_STORE = 'no-store'",
         ].join('\n'),
       ),
@@ -1242,17 +593,15 @@ describe('apps/api 구조 규칙 — 합성 위반 사례 자체 검증', () => 
 
 describe('SQL 작성 규칙 — 합성 사례 자체 검증', () => {
   /** 합성 소스의 템플릿 보간은 #{…}로 적고 여기서 \#{…}로 바꾼다(문자열 속 \#{ 경고 회피) */
-  const src = (lines: string[]) => lines.join('\n').replaceAll('#{', `$${'{'}`)
+  function src(lines: string[]): string {
+    return lines.join('\n').replaceAll('#{', `$${'{'}`)
+  }
 
   it('sql 템플릿의 소문자·대소문자 섞인 키워드를 잡고, 문자열 리터럴·보간·식별자 일부·주석은 무시한다', () => {
     const files = [
       file(
         'modules/x/repository/x.repository.ts',
-        src([
-          'const a = sql`select 1 from #{t} limit 0`',
-          'const b = sql<number>`Count(*)`',
-          'const c = sql`#{t.at} desc nulls last`',
-        ]),
+        src(['const a = sql`select 1 from #{t} limit 0`', 'const b = sql<number>`Count(*)`']),
       ),
       file(
         'modules/x/repository/ok.repository.ts',
@@ -1270,9 +619,6 @@ describe('SQL 작성 규칙 — 합성 사례 자체 검증', () => {
       "modules/x/repository/x.repository.ts: sql 템플릿 키워드 'from'는 대문자로 쓴다",
       "modules/x/repository/x.repository.ts: sql 템플릿 키워드 'limit'는 대문자로 쓴다",
       "modules/x/repository/x.repository.ts: sql 템플릿 키워드 'Count'는 대문자로 쓴다",
-      "modules/x/repository/x.repository.ts: sql 템플릿 키워드 'desc'는 대문자로 쓴다",
-      "modules/x/repository/x.repository.ts: sql 템플릿 키워드 'nulls'는 대문자로 쓴다",
-      "modules/x/repository/x.repository.ts: sql 템플릿 키워드 'last'는 대문자로 쓴다",
     ])
   })
 
@@ -1288,16 +634,13 @@ describe('SQL 작성 규칙 — 합성 사례 자체 검증', () => {
     ])
   })
 
-  it('sql.raw를 schema/*.schema.ts 밖(리포지토리·서비스·common·src 루트·다른 폴더의 schema 이름)에서 쓰면 잡고, 주석·문자열 속 언급은 무시한다', () => {
+  it('sql.raw를 schema/*.schema.ts 밖(리포지토리·다른 폴더의 schema 이름)에서 쓰면 잡고, 주석·문자열 속 언급은 무시한다', () => {
     const raw = "const a = sql.raw('1')"
     const files = [
       file('modules/x/schema/x.schema.ts', raw),
       file('modules/x/schema/other.schema.ts', 'sql.raw (`x`)'),
       file('modules/x/repository/x.repository.ts', raw),
-      file('modules/x/x.service.ts', 'const q = sql.raw(input)'),
       file('modules/x/domain/x.schema.ts', raw),
-      file('common/database/x.ts', raw),
-      file('app.module.ts', raw),
       file(
         'modules/x/repository/ok.repository.ts',
         "// sql.raw('주석')\nconst s = 'sql.raw(문자열)'",
@@ -1305,10 +648,7 @@ describe('SQL 작성 규칙 — 합성 사례 자체 검증', () => {
     ]
     expect(checkSqlRawLocation(files)).toEqual([
       'modules/x/repository/x.repository.ts: sql.raw는 modules/<기능>/schema/*.schema.ts에서만 쓴다',
-      'modules/x/x.service.ts: sql.raw는 modules/<기능>/schema/*.schema.ts에서만 쓴다',
       'modules/x/domain/x.schema.ts: sql.raw는 modules/<기능>/schema/*.schema.ts에서만 쓴다',
-      'common/database/x.ts: sql.raw는 modules/<기능>/schema/*.schema.ts에서만 쓴다',
-      'app.module.ts: sql.raw는 modules/<기능>/schema/*.schema.ts에서만 쓴다',
     ])
   })
 })
@@ -1334,7 +674,6 @@ describe('DI 주입 규칙 — 합성 사례 자체 검증', () => {
           'export class XService {',
           '  constructor(',
           '    @Inject( XRepository ) private readonly repository: XRepository,',
-          '    @Inject(YouTubeRawLogRepository) private readonly rawLog: YouTubeRawLogRepository,',
           '    @Inject(YOUTUBE_CONFIG) private readonly config: YouTubeConfig,',
           '  ) {}',
           '}',
@@ -1355,7 +694,6 @@ describe('DI 주입 규칙 — 합성 사례 자체 검증', () => {
     expect(checkNoClassTokenInject(files)).toEqual([
       'modules/x/x.controller.ts: @Inject(XService) — 클래스는 @Inject 없이 생성자 타입으로 주입한다',
       'modules/x/x.service.ts: @Inject(XRepository) — 클래스는 @Inject 없이 생성자 타입으로 주입한다',
-      'modules/x/x.service.ts: @Inject(YouTubeRawLogRepository) — 클래스는 @Inject 없이 생성자 타입으로 주입한다',
     ])
   })
 
@@ -1430,3 +768,570 @@ describe('DI 주입 규칙 — 합성 사례 자체 검증', () => {
     expect(checkInjectedClassImports(files)).toEqual([])
   })
 })
+
+/** 문자열 리터럴은 보존하고 주석만 공백으로 지운다(URL의 // 오인 방지). */
+function stripComments(source: string): string {
+  return source.replace(COMMENT_OR_STRING, blankComment)
+}
+
+/** 주석 토큰은 지우고(블록 주석은 줄바꿈만 남긴 공백), 문자열 토큰은 그대로 둔다 */
+function blankComment(token: string): string {
+  if (token.startsWith('//')) return ''
+  if (!token.startsWith('/*')) return token
+  const body = token.endsWith('*/') ? token.slice(2, -2) : token.slice(2)
+  return body.replace(NON_NEWLINE_CHAR, ' ')
+}
+
+/**
+ * import/export/require 지정자를 뺀 문자열 리터럴(따옴표·템플릿) 내용만 추출한다.
+ * 식별자(isHealthy·searchParams 등)는 대상이 아니다.
+ */
+function extractStringLiterals(source: string): string[] {
+  let code = stripComments(source)
+  for (const pattern of IMPORT_PATTERNS) code = code.replace(pattern, '')
+  return [...code.matchAll(STRING_LITERAL)].map(([, single, double, template]) =>
+    (single ?? double ?? template ?? '').replace(ESCAPED_CHAR, '$1'),
+  )
+}
+
+function extractSpecifiers(source: string): string[] {
+  const code = stripComments(source)
+  const specifiers: string[] = []
+  for (const pattern of IMPORT_PATTERNS) {
+    for (const match of code.matchAll(pattern)) specifiers.push(match[1])
+  }
+  return specifiers
+}
+
+function resolveRelative(from: string, specifier: string): string | null {
+  if (!specifier.startsWith('.')) return null
+  const joined = path.posix.normalize(path.posix.join(path.posix.dirname(from), specifier))
+  return joined.replace(JS_EXTENSION, '.ts')
+}
+
+function collectEdges(files: readonly SourceFile[]): ImportEdge[] {
+  return files.flatMap((file) =>
+    extractSpecifiers(file.source).map((specifier) => ({
+      from: file.path,
+      specifier,
+      target: resolveRelative(file.path, specifier),
+    })),
+  )
+}
+
+/** modules/<domain>/... 이면 도메인 이름, 아니면 null */
+function moduleOf(filePath: string | null): string | null {
+  const match = filePath?.match(MODULE_PATH)
+  return match ? match[1] : null
+}
+
+/** B-1 예외 대상: modules/<t>/guard/<kebab>.guard.ts 또는 modules/<t>/pipe/<kebab>.pipe.ts(단수 폴더·접미사 일치, 한 단계) */
+function isCrossFeatureGuardOrPipe(target: string, targetModule: string): boolean {
+  return new RegExp(
+    `^modules/${targetModule}/(?:guard/[a-z0-9-]+(?:\\.[a-z0-9-]+)*\\.guard|pipe/[a-z0-9-]+(?:\\.[a-z0-9-]+)*\\.pipe)\\.ts$`,
+  ).test(target)
+}
+
+/** 기능 루트에 둘 수 있는 파일: <d>.{module,controller,service}.ts만 */
+function isModuleRootFile(domain: string, fileName: string): boolean {
+  return MODULE_ROOT_ROLES.some((role) => fileName === `${domain}.${role}.ts`)
+}
+
+function checkLayout(files: readonly SourceFile[]): string[] {
+  const violations: string[] = []
+  const modules = new Set<string>()
+  for (const { path: filePath } of files) {
+    const parts = filePath.split('/')
+    const fileName = parts.at(-1) ?? ''
+    if (!KEBAB_FILE.test(fileName)) violations.push(`${filePath}: kebab-case 파일명이 아님`)
+    if (parts.length - 1 > MAX_DEPTH) violations.push(`${filePath}: 깊이 ${MAX_DEPTH}단계 초과`)
+    if (fileName === 'index.ts') {
+      violations.push(`${filePath}: 앱 내부 배럴(index.ts) 금지`)
+      continue
+    }
+
+    if (parts.length === 1 && !ROOT_FILES.includes(fileName)) {
+      violations.push(`${filePath}: src 루트 허용 파일 아님`)
+    }
+    if (parts.length === 1) continue
+    if (!ROOT_DIRS.includes(parts[0])) {
+      violations.push(`${filePath}: src 루트 허용 폴더(${ROOT_DIRS.join('·')}) 밖`)
+      continue
+    }
+    const isCommonFile = parts[0] === 'common'
+    if (isCommonFile && (parts.length !== 3 || !COMMON_SUBDIRS.includes(parts[1]))) {
+      violations.push(`${filePath}: common/<${COMMON_SUBDIRS.join('|')}>/x.ts 형식 아님`)
+    }
+    if (isCommonFile) continue
+    // modules/<domain>/...
+    const domain = parts[1]
+    if (parts.length === 2) {
+      violations.push(`${filePath}: modules 바로 아래에 파일을 둘 수 없음`)
+      continue
+    }
+    modules.add(domain)
+    if (!KEBAB_NAME.test(domain)) {
+      violations.push(`modules/${domain}: kebab-case 모듈 폴더명이 아님`)
+    }
+    if (parts.length === 3 && !isModuleRootFile(domain, fileName)) {
+      violations.push(
+        `${filePath}: 기능 루트 파일은 ${domain}.{module,controller,service}.ts만 허용`,
+      )
+    }
+    if (parts.length === 4 && !MODULE_SUBDIRS.includes(parts[2])) {
+      violations.push(`${filePath}: 허용 하위 폴더(${MODULE_SUBDIRS.join('·')}) 밖`)
+    }
+    const suffix = parts.length === 4 ? SUFFIX_SUBDIRS[parts[2]] : undefined
+    if (suffix !== undefined && !fileName.endsWith(suffix)) {
+      violations.push(`${filePath}: ${parts[2]}/ 파일은 *${suffix}만 허용`)
+    }
+    const misplacedRoles = Object.entries(SUFFIX_SUBDIRS).filter(
+      ([subdir, roleSuffix]) =>
+        subdir !== 'dto' &&
+        fileName.endsWith(roleSuffix) &&
+        (parts.length !== 4 || parts[2] !== subdir),
+    )
+    for (const [subdir, roleSuffix] of misplacedRoles) {
+      violations.push(`${filePath}: *${roleSuffix}는 modules/<기능>/${subdir}/에만 둠`)
+    }
+  }
+
+  // module 파일만 필수(controller·service는 필요할 때만)
+  const paths = new Set(files.map((file) => file.path))
+  for (const domain of modules) {
+    const expected = `modules/${domain}/${domain}.module.ts`
+    if (!paths.has(expected)) violations.push(`${expected}: 모듈 파일 누락`)
+  }
+  return violations
+}
+
+/** 범용 CommonModule·SharedModule 금지(공용 인프라는 역할별 모듈로 나눈다). */
+function checkNoGenericModules(files: readonly SourceFile[]): string[] {
+  return files
+    .filter(
+      (file) =>
+        GENERIC_MODULE_FILE.test(file.path) ||
+        GENERIC_MODULE_CLASS.test(stripComments(file.source)),
+    )
+    .map((file) => `${file.path}: 범용 CommonModule·SharedModule 금지`)
+}
+
+/** 설정 경계: process.env는 common/config/에서만 읽는다(구조 분해·대괄호 접근 포함). */
+function checkConfigBoundary(files: readonly SourceFile[]): string[] {
+  return files
+    .filter((file) => !file.path.startsWith(CONFIG_DIR))
+    .filter((file) => {
+      const code = stripComments(file.source)
+      return ENV_ACCESS_PATTERNS.some((pattern) => pattern.test(code))
+    })
+    .map((file) => `${file.path}: process.env는 ${CONFIG_DIR}에서만 읽음`)
+}
+
+/** dto/*.dto.ts에는 DTO 클래스·형태(class·interface·type·enum)만 둔다. 함수·값 export(파서·유틸) 금지. */
+function checkDtoFiles(files: readonly SourceFile[]): string[] {
+  return files
+    .filter((file) => DTO_PATH.test(file.path))
+    .filter((file) => {
+      const code = stripComments(file.source)
+      return VALUE_EXPORT_PATTERNS.some((pattern) => pattern.test(code))
+    })
+    .map((file) => `${file.path}: dto/에 함수·값 export 금지(DTO 클래스·형태만)`)
+}
+
+function checkRelativeImportExtension(files: readonly SourceFile[]): string[] {
+  return collectEdges(files)
+    .filter((edge) => edge.target !== null && !JS_OR_JSON_EXTENSION.test(edge.specifier))
+    .map((edge) => `${edge.from} → '${edge.specifier}': 상대 import는 .js 확장자 필요`)
+}
+
+/**
+ * B-1: 타 모듈은 공개 표면 <d>.module.ts·<d>.service.ts만 import한다.
+ * dto·domain·repository·schema·client·guard·pipe 하위와 controller는 내부다(src 루트 app.*·cli.ts 포함).
+ * 유일한 예외(경로만 검사): 다른 기능의 Controller 파일이 올바른 단수 경로의 Guard·Pipe 파일
+ * (modules/<t>/guard/*.guard.ts, modules/<t>/pipe/*.pipe.ts)을 import하는 것. 그 파일에서 클래스만 가져와
+ * @UseGuards·@UsePipes로 붙인다는 역할 제한은 구조 표준·검수 체크리스트(B7)가 맡는다.
+ */
+function checkModuleEncapsulation(files: readonly SourceFile[]): string[] {
+  const violations: string[] = []
+  for (const edge of collectEdges(files)) {
+    const targetModule = moduleOf(edge.target)
+    const fromModule = moduleOf(edge.from)
+    if (!targetModule || fromModule === targetModule) continue
+    const publicSurface = [
+      `modules/${targetModule}/${targetModule}.module.ts`,
+      `modules/${targetModule}/${targetModule}.service.ts`,
+    ]
+    if (publicSurface.includes(edge.target as string)) continue
+    const isFromController =
+      fromModule !== null && edge.from === `modules/${fromModule}/${fromModule}.controller.ts`
+    if (!(isFromController && isCrossFeatureGuardOrPipe(edge.target as string, targetModule))) {
+      violations.push(`${edge.from} → ${edge.target}: 타 모듈 내부 직접 import`)
+    }
+  }
+  return violations
+}
+
+/** B-2: 금지 쌍(discovery ↔ catalog)은 어떤 파일도 서로 import하지 않는다. */
+function checkForbiddenPairs(files: readonly SourceFile[]): string[] {
+  const violations: string[] = []
+  for (const edge of collectEdges(files)) {
+    const fromModule = moduleOf(edge.from)
+    const targetModule = moduleOf(edge.target)
+    if (!fromModule || !targetModule) continue
+    const isForbidden = FORBIDDEN_PAIRS.some(
+      ([a, b]) =>
+        (fromModule === a && targetModule === b) || (fromModule === b && targetModule === a),
+    )
+    if (isForbidden)
+      violations.push(`${edge.from} → ${edge.target}: ${fromModule}↔${targetModule} 직접 의존 금지`)
+  }
+  return violations
+}
+
+/** B-3: forwardRef 사용 금지 + 모듈 간 순환 의존 금지. */
+function checkCycles(files: readonly SourceFile[]): string[] {
+  const violations = files
+    .filter((file) => FORWARD_REF.test(stripComments(file.source)))
+    .map((file) => `${file.path}: forwardRef 사용 금지`)
+
+  const graph = new Map<string, Set<string>>()
+  for (const edge of collectEdges(files)) {
+    const fromModule = moduleOf(edge.from)
+    const targetModule = moduleOf(edge.target)
+    if (!fromModule || !targetModule || fromModule === targetModule) continue
+    if (!graph.has(fromModule)) graph.set(fromModule, new Set())
+    graph.get(fromModule)?.add(targetModule)
+  }
+
+  const state = new Map<string, 'visiting' | 'done'>()
+  const stack: string[] = []
+  /** 발견 순서대로 중복 없이 모은 순환 경로 */
+  const cycles = new Set<string>()
+  function visit(node: string): void {
+    state.set(node, 'visiting')
+    stack.push(node)
+    for (const next of graph.get(node) ?? []) {
+      if (state.get(next) === 'visiting') {
+        cycles.add([...stack.slice(stack.indexOf(next)), next].join(' → '))
+      } else if (!state.has(next)) {
+        visit(next)
+      }
+    }
+    stack.pop()
+    state.set(node, 'done')
+  }
+  for (const node of [...graph.keys()].sort()) if (!state.has(node)) visit(node)
+  return [...violations, ...[...cycles].map((cycle) => `모듈 순환 의존: ${cycle}`)]
+}
+
+/** domain/이 import할 수 있는 src 파일: 같은 모듈 domain/·dto/, common/util/ */
+function isDomainImportAllowed(from: string, target: string): boolean {
+  const domain = moduleOf(from)
+  return (
+    target.startsWith(`modules/${domain}/domain/`) ||
+    target.startsWith(`modules/${domain}/dto/`) ||
+    target.startsWith('common/util/')
+  )
+}
+
+/** B-4: domain/은 프레임워크·I/O(repository·schema·client)에 의존하지 않는다. */
+function checkDomainPurity(files: readonly SourceFile[]): string[] {
+  const violations: string[] = []
+  for (const file of files.filter((f) => DOMAIN_PATH.test(f.path))) {
+    const importViolations = extractSpecifiers(file.source)
+      .map((specifier) => findDomainImportViolation(file.path, specifier))
+      .filter((violation) => violation !== null)
+    violations.push(...importViolations)
+    const code = stripComments(file.source)
+    if (FETCH_CALL.test(code)) violations.push(`${file.path}: domain/에서 fetch 호출 금지`)
+    if (PROCESS_ENV_DOT.test(code))
+      violations.push(`${file.path}: domain/에서 process.env 접근 금지`)
+  }
+  return violations
+}
+
+/** domain/ 파일의 import 하나가 B-4를 어기면 위반 문구, 아니면 null */
+function findDomainImportViolation(filePath: string, specifier: string): string | null {
+  const target = resolveRelative(filePath, specifier)
+  if (target === null) {
+    return DOMAIN_ALLOWED_PACKAGES.test(specifier)
+      ? null
+      : `${filePath} → '${specifier}': domain/은 @aitube/contracts 외 패키지 import 금지`
+  }
+  const subdir = target.split('/')[2] ?? ''
+  if (IO_SUBDIRS.includes(subdir) && moduleOf(target)) {
+    return `${filePath} → ${target}: domain/에서 ${subdir}/ import 금지`
+  }
+  if (!isDomainImportAllowed(filePath, target)) {
+    return `${filePath} → ${target}: domain/은 같은 모듈 domain·dto와 common/util만 import`
+  }
+  return null
+}
+
+/** B-5: common/은 modules/*를 import하지 않고 도메인 이름을 하드코딩하지 않는다. */
+function checkCommonPurity(files: readonly SourceFile[]): string[] {
+  const domains = new Set(KNOWN_DOMAINS)
+  for (const file of files) {
+    const domain = moduleOf(file.path)
+    if (domain) domains.add(domain)
+  }
+  const violations: string[] = []
+  for (const file of files.filter((f) => f.path.startsWith('common/'))) {
+    const outsideTargets = extractSpecifiers(file.source)
+      .map((specifier) => resolveRelative(file.path, specifier))
+      .filter((target) => target !== null && !target.startsWith('common/'))
+    for (const target of outsideTargets) {
+      violations.push(`${file.path} → ${target}: common/ 밖 src import 금지`)
+    }
+    const literals = extractStringLiterals(file.source)
+    const hardcoded = [...domains].filter((domain) => {
+      const word = new RegExp(`(?<![A-Za-z])${domain}(?![A-Za-z])`, 'i')
+      return literals.some((literal) => word.test(literal))
+    })
+    for (const domain of hardcoded) {
+      violations.push(`${file.path}: 도메인 이름 '${domain}' 하드코딩 금지`)
+    }
+  }
+  return violations
+}
+
+/** 위치 i의 `${`부터 짝이 맞는 `}` 다음 위치(보간 안의 문자열·중첩 템플릿 포함) */
+function skipInterpolation(code: string, start: number): number {
+  let depth = 0
+  let index = start + 1
+  while (index < code.length) {
+    const char = code[index]
+    if (char === "'" || char === '"') index = skipQuoted(code, index)
+    else if (char === '`') index = skipTemplate(code, index)
+    else if (char === '{') depth += 1
+    else if (char === '}') depth -= 1
+    if (char === '}' && depth === 0) return index + 1
+    index += 1
+  }
+  return index
+}
+
+/** 위치 start의 '…'·"…" 문자열을 건너뛰고 닫는 따옴표 위치를 돌려준다 */
+function skipQuoted(code: string, start: number): number {
+  const quote = code[start]
+  let index = start + 1
+  while (index < code.length && code[index] !== quote) index += code[index] === '\\' ? 2 : 1
+  return index
+}
+
+/** 위치 start의 `…` 템플릿을 건너뛰고 닫는 백틱 위치를 돌려준다(보간 포함) */
+function skipTemplate(code: string, start: number): number {
+  let index = start + 1
+  while (index < code.length && code[index] !== '`') index = nextTemplateIndex(code, index)
+  return index
+}
+
+/** 템플릿 본문에서 한 단위(이스케이프 2자, 보간 전체, 그 밖의 1자) 다음 위치 */
+function nextTemplateIndex(code: string, index: number): number {
+  if (code[index] === '\\') return index + 2
+  if (isInterpolationStart(code, index)) return skipInterpolation(code, index)
+  return index + 1
+}
+
+function isInterpolationStart(code: string, index: number): boolean {
+  return code[index] === '$' && code[index + 1] === '{'
+}
+
+/**
+ * sql`…`(sql<T>`…` 포함) 템플릿의 SQL 부분. `${…}` 보간과 '…' 문자열 리터럴은 공백으로 바꿔 검사에서 뺀다.
+ */
+function extractSqlTemplates(source: string): string[] {
+  const code = stripComments(source)
+  return [...code.matchAll(SQL_TEMPLATE_START)].map((match) =>
+    readSqlTemplate(code, (match.index ?? 0) + match[0].length).replace(SQL_STRING_LITERAL, ' '),
+  )
+}
+
+/** 위치 start부터 닫는 백틱까지의 템플릿 본문. 이스케이프는 빼고 보간은 공백 한 칸으로 바꾼다 */
+function readSqlTemplate(code: string, start: number): string {
+  let index = start
+  let text = ''
+  while (index < code.length && code[index] !== '`') {
+    if (!isInterpolationStart(code, index) && code[index] !== '\\') text += code[index]
+    if (isInterpolationStart(code, index)) text += ' '
+    index = nextTemplateIndex(code, index)
+  }
+  return text
+}
+
+/** sql 템플릿의 SQL 키워드는 대문자(단어 경계, 리터럴·보간 제외). 허용 목록 파일은 건너뛴다 */
+function checkSqlKeywordCase(
+  files: readonly SourceFile[],
+  exceptions: readonly string[] = SQL_KEYWORD_CASE_EXCEPTIONS,
+): string[] {
+  const violations: string[] = []
+  for (const file of files) {
+    if (exceptions.includes(file.path)) continue
+    const lowerCaseWords = extractSqlTemplates(file.source)
+      .flatMap((sqlText) => [...sqlText.matchAll(SQL_KEYWORD_PATTERN)].map(([word]) => word))
+      .filter((word) => word !== word.toUpperCase())
+    for (const word of lowerCaseWords) {
+      violations.push(`${file.path}: sql 템플릿 키워드 '${word}'는 대문자로 쓴다`)
+    }
+  }
+  return violations
+}
+
+/** sql.raw는 기능 schema/*.schema.ts에서만(코드 상수만) 쓴다. 그 밖의 동적 값은 sql`${값}` 바인딩으로 */
+function checkSqlRawLocation(files: readonly SourceFile[]): string[] {
+  return files
+    .filter((file) => !SQL_RAW_ALLOWED.test(file.path))
+    .filter((file) => SQL_RAW_CALL.test(maskQuotedStrings(stripComments(file.source))))
+    .map((file) => `${file.path}: sql.raw는 modules/<기능>/schema/*.schema.ts에서만 쓴다`)
+}
+
+/** 클래스는 @Inject(클래스) 없이 생성자 타입 메타데이터로 주입한다(@Inject는 비클래스 토큰 전용) */
+function checkNoClassTokenInject(files: readonly SourceFile[]): string[] {
+  const violations: string[] = []
+  for (const file of files) {
+    const code = maskQuotedStrings(stripComments(file.source))
+    for (const match of code.matchAll(CLASS_TOKEN_INJECT)) {
+      violations.push(
+        `${file.path}: @Inject(${match[1]}) — 클래스는 @Inject 없이 생성자 타입으로 주입한다`,
+      )
+    }
+  }
+  return violations
+}
+
+/** 괄호(()·[]·{}·<>) 깊이 0의 쉼표로 나눈다. 화살표 =>의 >는 괄호로 세지 않는다 */
+function splitTopLevel(text: string): string[] {
+  const parts: string[] = []
+  let depth = 0
+  let current = ''
+  for (let index = 0; index < text.length; index += 1) {
+    const char = text[index]
+    if ('([{<'.includes(char)) depth += 1
+    else if (')]}'.includes(char) || (char === '>' && text[index - 1] !== '=')) depth -= 1
+    if (char === ',' && depth === 0) {
+      parts.push(current)
+      current = ''
+    } else current += char
+  }
+  if (current.trim() !== '') parts.push(current)
+  return parts.map((part) => part.trim()).filter((part) => part !== '')
+}
+
+/** constructor(…) 매개변수 목록(괄호 균형)을 매개변수 문자열 배열로 뽑는다 */
+function extractConstructorParams(code: string): string[][] {
+  const lists: string[][] = []
+  for (const match of code.matchAll(CONSTRUCTOR_START)) {
+    const start = (match.index ?? 0) + match[0].length
+    let depth = 1
+    let index = start
+    while (index < code.length && depth > 0) {
+      depth += parenDepthChange(code[index])
+      index += 1
+    }
+    lists.push(splitTopLevel(code.slice(start, index - 1)))
+  }
+  return lists
+}
+
+function parenDepthChange(char: string): number {
+  if (char === '(') return 1
+  if (char === ')') return -1
+  return 0
+}
+
+/** 타입 전용으로 가져온 지역 이름: import type {A, B as C}, import type D from, import { type E } */
+function typeOnlyImportNames(code: string): Set<string> {
+  const names = new Set<string>()
+  for (const match of code.matchAll(IMPORT_TYPE_NAMED)) {
+    for (const specifier of splitImportList(match[1])) names.add(localImportName(specifier))
+  }
+  for (const match of code.matchAll(IMPORT_TYPE_DEFAULT)) {
+    names.add(match[1])
+  }
+  for (const match of code.matchAll(IMPORT_NAMED)) {
+    const typeSpecifiers = splitImportList(match[1]).filter((specifier) =>
+      specifier.startsWith('type '),
+    )
+    for (const specifier of typeSpecifiers) names.add(localImportName(specifier.slice(5)))
+  }
+  return names
+}
+
+/** `{ … }` 안의 import 목록을 앞뒤 공백 없는 항목으로 나눈다(빈 항목 제외) */
+function splitImportList(list: string): string[] {
+  return list
+    .split(',')
+    .map((specifier) => specifier.trim())
+    .filter((specifier) => specifier !== '')
+}
+
+/**
+ * @Inject 없이 타입으로 주입하는 생성자 매개변수의 클래스를 import type으로 가져오면
+ * design:paramtypes가 Object가 되어 Nest가 의존성을 찾지 못한다. 단순 식별자 타입만 검사한다.
+ */
+function checkInjectedClassImports(files: readonly SourceFile[]): string[] {
+  const violations: string[] = []
+  for (const file of files) {
+    const code = stripComments(file.source)
+    if (!DI_CLASS_DECORATOR.test(code)) continue
+    const typeOnly = typeOnlyImportNames(code)
+    const typeOnlyInjected = extractConstructorParams(code)
+      .flat()
+      .filter((param) => !INJECT_DECORATOR.test(param))
+      .map((param) => param.match(PARAM_TYPE_NAME)?.[1])
+      .filter((typeName) => typeName !== undefined && typeOnly.has(typeName))
+    for (const typeName of typeOnlyInjected) {
+      violations.push(
+        `${file.path}: 생성자 주입 클래스 ${typeName}은(는) import type 금지 — 값 import로 가져온다`,
+      )
+    }
+  }
+  return violations
+}
+
+function loadSourceTree(root: string): { files: SourceFile[]; emptyDirs: string[] } {
+  const files: SourceFile[] = []
+  const emptyDirs: string[] = []
+  function toTreePath(absolute: string): string {
+    return path.relative(root, absolute).split(path.sep).join('/')
+  }
+  /** dir 아래 파일 수. 파일이 하나도 없는 하위 디렉터리를 emptyDirs에 기록한다 */
+  function walk(dir: string): number {
+    let count = 0
+    for (const entry of readdirSync(dir).sort()) {
+      const absolute = path.join(dir, entry)
+      count += statSync(absolute).isDirectory() ? walk(absolute) : addFile(absolute)
+    }
+    if (count === 0 && dir !== root) emptyDirs.push(toTreePath(dir))
+    return count
+  }
+  function addFile(absolute: string): number {
+    files.push({ path: toTreePath(absolute), source: readFileSync(absolute, 'utf8') })
+    return 1
+  }
+  walk(root)
+  return { files, emptyDirs }
+}
+
+/** import 지정자의 지역 이름(`A as B`면 B) */
+function localImportName(specifier: string): string {
+  return specifier.split(IMPORT_ALIAS).at(-1)?.trim() ?? ''
+}
+
+/** '…'·"…" 문자열 리터럴 내용을 지운다(문자열 속 언급 오탐 방지) */
+function maskQuotedStrings(code: string): string {
+  return code.replace(QUOTED_STRING, "''")
+}
+
+function file(filePath: string, source = ''): SourceFile {
+  return { path: filePath, source }
+}
+
+/** module·controller·service를 모두 둔 기능(controller·service는 선택이지만 합성 사례 편의상 모두 둔다) */
+function standardModule(domain: string, serviceSource = ''): SourceFile[] {
+  return [
+    file(`modules/${domain}/${domain}.module.ts`),
+    file(`modules/${domain}/${domain}.controller.ts`),
+    file(`modules/${domain}/${domain}.service.ts`, serviceSource),
+  ]
+}

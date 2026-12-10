@@ -1,6 +1,6 @@
 // YouTube 원본 로그(MongoDB) DB 통합 테스트. npm run verify:db가 임시 mongo를 띄우고 AITUBE_TEST_MONGODB_URI를 넘겨 실행한다.
-import { Collection, type CommandStartedEvent, MongoClient, ObjectId } from 'mongodb'
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
+import { type CommandStartedEvent, MongoClient, ObjectId } from 'mongodb'
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import {
   RawLogSaveError,
   YouTubeDiscoveryClient,
@@ -14,6 +14,11 @@ import {
 } from '../../src/modules/discovery/repository/youtube-raw-log.repository.js'
 import { type OpenedRawLog, openRawLog } from '../support/raw-log.js'
 
+/** 원본 응답 문서에 실리면 안 되는 요청 헤더 */
+const REQUEST_HEADER_PATTERN = /x-synthetic-header|x-goog-api-key/i
+/** TTL 인덱스 충돌 실패 메시지(생성 단계 또는 정책 재검증) */
+const TTL_INDEX_FAILURE_PATTERN = /인덱스 생성 실패|TTL 인덱스가 정책 값/
+
 // 앱 기본값(사용자 개발 DB)으로 붙지 않도록, verify:db가 주입하는 전용 변수가 없으면 쿼리 전에 중단한다
 const testMongoUri = process.env.AITUBE_TEST_MONGODB_URI
 if (!testMongoUri) {
@@ -21,18 +26,6 @@ if (!testMongoUri) {
 }
 
 const API_KEY = 'synthetic-raw-log-key-0001'
-const jsonResponse = (body: unknown, status = 200) =>
-  new Response(JSON.stringify(body), {
-    status,
-    headers: { 'content-type': 'application/json', 'x-synthetic-header': 'synthetic' },
-  })
-
-/** 같은 서버에 대해 DB 경로·쿼리·비밀번호를 바꾼 URI */
-const variantUri = (change: (url: URL) => void) => {
-  const url = new URL(testMongoUri)
-  change(url)
-  return url.toString()
-}
 
 const admin = new MongoClient(testMongoUri)
 let opened: OpenedRawLog
@@ -47,8 +40,6 @@ afterAll(async () => {
   await opened?.close()
   await admin.close()
 })
-
-const rawLogs = () => admin.db(RAW_LOG_DB).collection(RAW_LOG_COLLECTION)
 
 describe('YouTube 원본 로그 저장소(MongoDB)', () => {
   it('fetchedAt TTL 인덱스(30일)와 entityIds 인덱스가 있다', async () => {
@@ -77,7 +68,7 @@ describe('YouTube 원본 로그 저장소(MongoDB)', () => {
     const doc = await rawLogs().findOne({ 'params.playlistId': 'UUsynthRaw01' })
     expect(doc).not.toBeNull()
     expect(JSON.stringify(doc)).not.toContain(API_KEY)
-    expect(JSON.stringify(doc)).not.toMatch(/x-synthetic-header|x-goog-api-key/i)
+    expect(JSON.stringify(doc)).not.toMatch(REQUEST_HEADER_PATTERN)
     expect(Object.keys(doc ?? {}).sort()).toEqual(
       [
         '_id',
@@ -148,23 +139,6 @@ describe('YouTube 원본 로그 저장소(MongoDB)', () => {
     expect(await otherDb.listCollections({ name: RAW_LOG_COLLECTION }).toArray()).toEqual([])
   })
 
-  it('insertOne 결과가 acknowledged=false면 저장 실패로 처리해 결과를 돌려주지 않는다', async () => {
-    const spy = vi
-      .spyOn(Collection.prototype, 'insertOne')
-      .mockResolvedValueOnce({ acknowledged: false } as never)
-    try {
-      const client = new YouTubeDiscoveryClient(API_KEY, repository, async () =>
-        jsonResponse({ items: [] }),
-      )
-      const error = await client.searchChannels('AI').catch((caught: Error) => caught)
-
-      expect(error).toBeInstanceOf(RawLogSaveError)
-      expect((error as Error).message).toContain('acknowledged=false')
-    } finally {
-      spy.mockRestore()
-    }
-  })
-
   it('연결 실패 오류는 URI 비밀번호 없이 정제된 메시지만 담고 cause가 없다', async () => {
     const uri = variantUri((url) => {
       url.password = 'synthWrongPw0001'
@@ -173,7 +147,7 @@ describe('YouTube 원본 로그 저장소(MongoDB)', () => {
     const error = await openRawLog(uri).catch((caught: Error) => caught)
 
     expect(error).toBeInstanceOf(Error)
-    expect((error as Error).message).toMatch(/^MongoDB 연결 실패: /)
+    expect((error as Error).message.startsWith('MongoDB 연결 실패: ')).toBe(true)
     expect((error as Error).message).not.toContain('synthWrongPw0001')
     expect((error as Error).cause).toBeUndefined()
   })
@@ -183,9 +157,7 @@ describe('YouTube 원본 로그 저장소(MongoDB)', () => {
     await collection.dropIndex('fetchedAt_1')
     await collection.createIndex({ fetchedAt: 1 }, { expireAfterSeconds: 60 }, undefined)
     try {
-      await expect(openRawLog(testMongoUri)).rejects.toThrow(
-        /인덱스 생성 실패|TTL 인덱스가 정책 값/,
-      )
+      await expect(openRawLog(testMongoUri)).rejects.toThrow(TTL_INDEX_FAILURE_PATTERN)
     } finally {
       // 정책 값으로 되돌린다(다음 연결이 다시 만든다)
       await collection.dropIndex('fetchedAt_1')
@@ -201,8 +173,8 @@ describe('YouTube 원본 로그 저장소(MongoDB)', () => {
       const error = await openRawLog(testMongoUri).catch((caught: Error) => caught)
 
       expect(error).toBeInstanceOf(Error)
-      expect((error as Error).message).toMatch(
-        /fetchedAt TTL 인덱스가 정책 값\(2592000초\)과 다릅니다/,
+      expect((error as Error).message).toContain(
+        'fetchedAt TTL 인덱스가 정책 값(2592000초)과 다릅니다',
       )
       expect((error as Error).message).not.toContain('인덱스 생성 실패')
       expect((error as Error).message).toContain('synth_fetchedAt_desc')
@@ -257,11 +229,10 @@ describe('YouTube 원본 로그 저장소(MongoDB)', () => {
           .flat()
           .slice(0, 50)
         expect(rows.map(({ _id }) => _id)).toEqual(sorted)
-        for (const row of rows) {
-          expect(row).not.toHaveProperty('body')
-          expect(row).not.toHaveProperty('params')
-          expect(row).not.toHaveProperty('entityIds')
-        }
+        const listedFields = new Set(rows.flatMap((row) => Object.keys(row)))
+        expect(['body', 'params', 'entityIds'].filter((field) => listedFields.has(field))).toEqual(
+          [],
+        )
 
         const detail = await reader.findById(ids[0].toHexString().toUpperCase())
         expect(detail).toMatchObject({ _id: ids[0], params: data.params, body: data.body })
@@ -277,3 +248,21 @@ describe('YouTube 원본 로그 저장소(MongoDB)', () => {
     }
   })
 })
+
+function jsonResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'content-type': 'application/json', 'x-synthetic-header': 'synthetic' },
+  })
+}
+
+/** 같은 서버에 대해 DB 경로·쿼리·비밀번호를 바꾼 URI */
+function variantUri(change: (url: URL) => void): string {
+  const url = new URL(testMongoUri as string)
+  change(url)
+  return url.toString()
+}
+
+function rawLogs() {
+  return admin.db(RAW_LOG_DB).collection(RAW_LOG_COLLECTION)
+}

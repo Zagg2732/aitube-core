@@ -22,32 +22,6 @@ afterAll(async () => {
   await pool.end()
 })
 
-const candidate = (channelId: string): typeof channelCandidates.$inferInsert => ({
-  channelId,
-  title: '테스트 채널',
-  customUrl: '@test-channel',
-  thumbnailUrl: 'https://example.com/thumb.jpg',
-  description: '설명',
-  publishedAt: new Date('2020-01-02T03:04:05.000Z'),
-  country: 'KR',
-  defaultLanguage: 'ko',
-  subscriberCount: 123456789012,
-  hiddenSubscriberCount: false,
-  videoCount: 42,
-  viewCount: 9876543210,
-  uploadsPlaylistId: 'UU_fake_001',
-  decision: 'pass',
-  reasons: ['MEETS_SUBSCRIBER_THRESHOLD', 'AI_TOPIC_MATCHED'],
-  signals: {
-    categoryHints: ['ai_dev'],
-    matchedKeywords: ['LLM'],
-    subscriberTier: '100k_plus',
-    flags: ['KOREAN_METADATA'],
-  },
-  ruleVersion: 'v1',
-  evaluatedAt: new Date('2026-12-05T01:02:03.000Z'),
-})
-
 describe('discovery 스키마', () => {
   it('discovery 스키마에 네 테이블(후보·영상·실행 기록·관리자 판정)과 최근 영상 인덱스가 있다', async () => {
     const tables = await pool.query(
@@ -96,3 +70,31 @@ describe('discovery 스키마', () => {
     })
   })
 })
+
+function candidate(channelId: string): typeof channelCandidates.$inferInsert {
+  return {
+    channelId,
+    title: '테스트 채널',
+    customUrl: '@test-channel',
+    thumbnailUrl: 'https://example.com/thumb.jpg',
+    description: '설명',
+    publishedAt: new Date('2020-01-02T03:04:05.000Z'),
+    country: 'KR',
+    defaultLanguage: 'ko',
+    subscriberCount: 123456789012,
+    hiddenSubscriberCount: false,
+    videoCount: 42,
+    viewCount: 9876543210,
+    uploadsPlaylistId: 'UU_fake_001',
+    decision: 'pass',
+    reasons: ['MEETS_SUBSCRIBER_THRESHOLD', 'AI_TOPIC_MATCHED'],
+    signals: {
+      categoryHints: ['ai_dev'],
+      matchedKeywords: ['LLM'],
+      subscriberTier: '100k_plus',
+      flags: ['KOREAN_METADATA'],
+    },
+    ruleVersion: 'v1',
+    evaluatedAt: new Date('2026-12-05T01:02:03.000Z'),
+  }
+}

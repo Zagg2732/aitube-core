@@ -20,7 +20,9 @@ import {
 import type { YouTubeConfig } from '../../common/config/api-config.js'
 import { YOUTUBE_CONFIG } from '../../common/config/api-config.module.js'
 import { DbWriteError } from '../../common/database/db-write.js'
+import type { YouTubePlaylistItem } from './client/youtube.types.js'
 import {
+  type FetchedList,
   RawLogSaveError,
   toRecentVideo,
   YOUTUBE_CLIENT_FACTORY,
@@ -33,23 +35,14 @@ import {
   isSameHumanReview,
   normalizeHumanReview,
 } from './domain/human-review.js'
-import {
-  DiscoveryRepository,
-  type HumanLabelRow,
-  type RunFailure,
-} from './repository/discovery.repository.js'
+import { DiscoveryRepository, type RunFailure } from './repository/discovery.repository.js'
+import type { HumanLabelRow } from './repository/discovery-row.mapper.js'
 import {
   RAW_LOG_TTL_SECONDS,
   type RawLogMetadata,
   RawLogReadError,
   YouTubeRawLogRepository,
 } from './repository/youtube-raw-log.repository.js'
-
-const QUERY =
-  '"AI 개발"|"LLM 개발"|"인공지능"|"랭체인"|"AI 에이전트"|"클로드" -부업 -수익화 -음악 -Tamil -Hindi'
-
-export const MISSING_API_KEY_MESSAGE =
-  'YOUTUBE_API_KEY를 aitube-core/.env.local에 설정한 뒤 다시 실행하세요. (API를 호출하지 않았습니다)'
 
 export type DecisionCounts = Record<Decision, number>
 
@@ -63,16 +56,31 @@ export interface FetchChannelsResult {
   estimatedQuotaUnits: number
 }
 
+export interface UploadFailure {
+  channelId: string
+  reason: string
+}
+
+/** quotaExceeded로 중단했을 때: 메시지와 중단한 순번(1부터) */
+export interface QuotaStop {
+  message: string
+  at: number
+}
+
 export interface FetchUploadsResult {
   targetCount: number
   succeeded: number
-  failures: { channelId: string; reason: string }[]
+  failures: UploadFailure[]
   /** 실제로 쓴 영상 행 수 */
   videoCount: number
   calls: number
-  /** quotaExceeded로 중단했을 때: 메시지와 중단한 순번(1부터) */
-  quotaStop: { message: string; at: number } | null
+  quotaStop: QuotaStop | null
 }
+
+type UploadsOutcome =
+  | { fetched: FetchedList<YouTubePlaylistItem> }
+  | { quotaStop: string }
+  | { failure: string }
 
 export interface ReevaluateResult {
   ruleVersion: string
@@ -84,50 +92,18 @@ export interface ReevaluateResult {
   after: DecisionCounts
 }
 
+export const MISSING_API_KEY_MESSAGE =
+  'YOUTUBE_API_KEY를 aitube-core/.env.local에 설정한 뒤 다시 실행하세요. (API를 호출하지 않았습니다)'
+
 /** 판정 이력 조회 상한(append-only라 채널당 행이 적다. 넘으면 최신 100건만) */
 export const HUMAN_REVIEW_HISTORY_LIMIT = 100
 
-const toHumanReview = (row: HumanLabelRow): HumanReview => ({
-  status: row.status,
-  reasonCode: row.reasonCode,
-  reasonText: row.reasonText,
-  reviewedBy: row.reviewedBy,
-  reviewedAt: row.createdAt.toISOString(),
-})
-
-const tally = (decisions: readonly Decision[]): DecisionCounts => {
-  const counts = { pass: 0, review: 0, reject: 0 }
-  for (const decision of decisions) counts[decision] += 1
-  return counts
-}
-
-/**
- * 실패 기록용 안전한 분류. 원본 메시지·예외는 실행 행에 싣지 않는다.
- * 클라이언트는 쿼터 초과·원본 저장 실패 외의 API 오류(HTTP 오류·JSON 아님·네트워크)를 일반 오류로 던지므로,
- * YouTube 호출 단계의 그 밖의 오류는 youtube_api_error로 본다.
- */
-function failureCode(error: unknown, stage: RunFailure['stage']): RunFailure['code'] {
-  if (error instanceof RawLogSaveError) return 'raw_log_save_failed'
-  if (error instanceof YouTubeQuotaExceededError) return 'quota_exceeded'
-  if (error instanceof DbWriteError) return 'db_write_failed'
-  if (stage === 'search' || stage === 'channels') return 'youtube_api_error'
-  return 'unexpected'
-}
-
-const iso = (value: Date | null) => value?.toISOString() ?? null
-
-function rawLogSummary(row: RawLogMetadata): RawLogSummary {
-  return {
-    id: row._id.toHexString(),
-    resource: row.resource,
-    status: row.status,
-    ok: row.ok,
-    fetchedAt: row.fetchedAt.toISOString(),
-    expiresAt: new Date(row.fetchedAt.getTime() + RAW_LOG_TTL_SECONDS * 1000).toISOString(),
-    durationMs: row.durationMs,
-    ...(row.bodyReadError === undefined ? {} : { bodyReadError: row.bodyReadError }),
-  }
-}
+const QUERY =
+  '"AI 개발"|"LLM 개발"|"인공지능"|"랭체인"|"AI 에이전트"|"클로드" -부업 -수익화 -음악 -Tamil -Hindi'
+/** 쿼터 단가(units): search.list 100, channels.list 1 */
+const SEARCH_QUOTA_UNITS = 100
+const CHANNELS_QUOTA_UNITS = 1
+const MS_PER_SECOND = 1000
 
 /**
  * 발굴 모듈의 공개 서비스.
@@ -149,23 +125,13 @@ export class DiscoveryService {
 
   async getRawLogList(entityId: string): Promise<RawLogListResponse> {
     const rows = await this.#readRawLog(() => this.rawLog.listByEntityId(entityId))
-    return { entityId, items: rows.map(rawLogSummary) }
+    return { entityId, items: rows.map(toRawLogSummary) }
   }
 
   async getRawLog(id: string): Promise<RawLogDetail> {
     const row = await this.#readRawLog(() => this.rawLog.findById(id))
     if (row === null) throw new NotFoundException('보관 중인 원본 응답을 찾을 수 없습니다.')
-    return { ...rawLogSummary(row), params: row.params, body: row.body }
-  }
-
-  async #readRawLog<T>(read: () => Promise<T>): Promise<T> {
-    try {
-      return await read()
-    } catch (error) {
-      if (!(error instanceof RawLogReadError)) throw error
-      this.#logger.warn(`원본 응답 조회 실패: ${error.message}`)
-      throw new ServiceUnavailableException('원본 응답 저장소에 연결할 수 없습니다.')
-    }
+    return { ...toRawLogSummary(row), params: row.params, body: row.body }
   }
 
   /** 저장된 발굴 후보를 응답 계약 모양으로 바꾼다(시각은 ISO 문자열, 내부 관리 컬럼은 싣지 않음). */
@@ -179,7 +145,7 @@ export class DiscoveryService {
         customUrl: channel.customUrl,
         thumbnailUrl: channel.thumbnailUrl,
         description: channel.description,
-        publishedAt: iso(channel.publishedAt),
+        publishedAt: toIsoOrNull(channel.publishedAt),
         country: channel.country,
         defaultLanguage: channel.defaultLanguage,
         subscriberCount: channel.subscriberCount,
@@ -201,7 +167,7 @@ export class DiscoveryService {
                 videoId: video.videoId,
                 title: video.title,
                 description: video.description,
-                publishedAt: iso(video.publishedAt),
+                publishedAt: toIsoOrNull(video.publishedAt),
                 thumbnailUrl: video.thumbnailUrl,
               })),
         humanReview: channel.humanReview ? toHumanReview(channel.humanReview) : null,
@@ -276,7 +242,7 @@ export class DiscoveryService {
       failure.searchCount = search.items.length
       failure.uniqueChannelCount = ids.length
 
-      // ID가 없으면 channels.list를 호출하지 않는다 (쿼터: search.list 100 + channels.list 1)
+      // ID가 없으면 channels.list를 호출하지 않는다
       failure.stage = 'channels'
       const fetched = ids.length > 0 ? await client.getChannels(ids) : null
 
@@ -296,7 +262,7 @@ export class DiscoveryService {
         searchCount: search.items.length,
         uniqueChannelCount: ids.length,
         evaluatedCount: evaluated.length,
-        estimatedQuotaUnits: ids.length > 0 ? 101 : 100,
+        estimatedQuotaUnits: SEARCH_QUOTA_UNITS + (ids.length > 0 ? CHANNELS_QUOTA_UNITS : 0),
       }
       const { inserted, updated } = await this.repository.saveFetchResult(
         runId,
@@ -307,22 +273,12 @@ export class DiscoveryService {
 
       return {
         ...summary,
-        counts: tally(evaluated.map((channel) => channel.decision)),
+        counts: countDecisions(evaluated.map((channel) => channel.decision)),
         written: inserted + updated,
       }
     } catch (error) {
-      await this.#recordFailure(runId, { ...failure, code: failureCode(error, failure.stage) })
+      await this.#recordFailure(runId, { ...failure, code: toFailureCode(error, failure.stage) })
       throw error
-    }
-  }
-
-  /** 실패 종료 기록. 이 기록이 실패해도 원래 오류를 가리지 않는다(실행 행은 started = 종료 미확인으로 남음). */
-  async #recordFailure(runId: string, failure: RunFailure): Promise<void> {
-    try {
-      await this.repository.failRun(runId, failure)
-    } catch (error) {
-      const reason = error instanceof DbWriteError ? error.message : '알 수 없는 오류'
-      this.#logger.warn(`수집 실행 실패 기록 저장 실패(실행 ${runId}): ${reason}`)
     }
   }
 
@@ -332,7 +288,8 @@ export class DiscoveryService {
    * 원본 저장 실패·DB 실패는 전체 중단, quotaExceeded는 그 채널에서 중단, 그 밖의 API 오류는 기록하고 계속한다.
    */
   async fetchUploads(): Promise<FetchUploadsResult> {
-    const client = await this.#prepareClient()
+    // 사전 점검을 마친 뒤에만 클라이언트를 만든다
+    const client = this.createClient(await this.#preflight(), this.rawLog)
     const targets = await this.repository.listUploadTargets()
     const result: FetchUploadsResult = {
       targetCount: targets.length,
@@ -344,19 +301,16 @@ export class DiscoveryService {
     }
     for (const { channelId, playlistId } of targets) {
       result.calls += 1
-      let fetched: Awaited<ReturnType<typeof client.getRecentUploads>>
-      try {
-        fetched = await client.getRecentUploads(playlistId)
-      } catch (error) {
-        // 저장 실패·본문 읽기 실패(RawLogIncompleteError는 RawLogSaveError 하위)는 전체 중단
-        if (error instanceof RawLogSaveError) throw error
-        if (error instanceof YouTubeQuotaExceededError) {
-          result.quotaStop = { message: error.message, at: result.calls }
-          break
-        }
-        result.failures.push({ channelId, reason: (error as Error).message })
+      const outcome = await fetchRecentUploads(() => client.getRecentUploads(playlistId))
+      if ('quotaStop' in outcome) {
+        result.quotaStop = { message: outcome.quotaStop, at: result.calls }
+        break
+      }
+      if ('failure' in outcome) {
+        result.failures.push({ channelId, reason: outcome.failure })
         continue
       }
+      const { fetched } = outcome
       // last_fetched_at = 원본 저장이 끝난 playlistItems 문서의 fetchedAt(같은 값)
       const videos = fetched.data.items.map(toRecentVideo).filter((video) => video !== null)
       result.videoCount += await this.repository.upsertVideos(channelId, videos, fetched.fetchedAt)
@@ -391,14 +345,9 @@ export class DiscoveryService {
       updatedCount: updatedIds.length,
       skipped,
       changedCount: after.filter((decision, index) => decision !== stored[index].decision).length,
-      before: tally(stored.map((row) => row.decision)),
-      after: tally(after),
+      before: countDecisions(stored.map((row) => row.decision)),
+      after: countDecisions(after),
     }
-  }
-
-  /** 키 확인 → Postgres 사전 점검 → Mongo 연결·인덱스 확인을 마친 뒤에만 클라이언트를 만든다. */
-  async #prepareClient() {
-    return this.createClient(await this.#preflight(), this.rawLog)
   }
 
   /** 키 확인 → Postgres 사전 점검 → Mongo 연결·인덱스 확인. 통과하면 API 키를 돌려준다. */
@@ -408,5 +357,87 @@ export class DiscoveryService {
     await this.repository.checkReady()
     await this.rawLog.ensureIndexes()
     return apiKey
+  }
+
+  async #readRawLog<T>(read: () => Promise<T>): Promise<T> {
+    try {
+      return await read()
+    } catch (error) {
+      if (!(error instanceof RawLogReadError)) throw error
+      this.#logger.warn(`원본 응답 조회 실패: ${error.message}`)
+      throw new ServiceUnavailableException('원본 응답 저장소에 연결할 수 없습니다.')
+    }
+  }
+
+  /** 실패 종료 기록. 이 기록이 실패해도 원래 오류를 가리지 않는다(실행 행은 started = 종료 미확인으로 남음). */
+  async #recordFailure(runId: string, failure: RunFailure): Promise<void> {
+    try {
+      await this.repository.failRun(runId, failure)
+    } catch (error) {
+      const reason = error instanceof DbWriteError ? error.message : '알 수 없는 오류'
+      this.#logger.warn(`수집 실행 실패 기록 저장 실패(실행 ${runId}): ${reason}`)
+    }
+  }
+}
+
+/** 업로드 목록 한 채널 조회. 원본 저장 실패는 전체 중단이라 다시 던지고, 쿼터 초과·그 밖의 API 오류는 결과로 돌려준다 */
+async function fetchRecentUploads(
+  fetchList: () => Promise<FetchedList<YouTubePlaylistItem>>,
+): Promise<UploadsOutcome> {
+  try {
+    return { fetched: await fetchList() }
+  } catch (error) {
+    // 저장 실패·본문 읽기 실패(RawLogIncompleteError는 RawLogSaveError 하위)는 전체 중단
+    if (error instanceof RawLogSaveError) throw error
+    if (error instanceof YouTubeQuotaExceededError) return { quotaStop: error.message }
+    return { failure: (error as Error).message }
+  }
+}
+
+function toHumanReview(row: HumanLabelRow): HumanReview {
+  return {
+    status: row.status,
+    reasonCode: row.reasonCode,
+    reasonText: row.reasonText,
+    reviewedBy: row.reviewedBy,
+    reviewedAt: row.createdAt.toISOString(),
+  }
+}
+
+function countDecisions(decisions: readonly Decision[]): DecisionCounts {
+  const counts = { pass: 0, review: 0, reject: 0 }
+  for (const decision of decisions) counts[decision] += 1
+  return counts
+}
+
+/**
+ * 실패 기록용 안전한 분류. 원본 메시지·예외는 실행 행에 싣지 않는다.
+ * 클라이언트는 쿼터 초과·원본 저장 실패 외의 API 오류(HTTP 오류·JSON 아님·네트워크)를 일반 오류로 던지므로,
+ * YouTube 호출 단계의 그 밖의 오류는 youtube_api_error로 본다.
+ */
+function toFailureCode(error: unknown, stage: RunFailure['stage']): RunFailure['code'] {
+  if (error instanceof RawLogSaveError) return 'raw_log_save_failed'
+  if (error instanceof YouTubeQuotaExceededError) return 'quota_exceeded'
+  if (error instanceof DbWriteError) return 'db_write_failed'
+  if (stage === 'search' || stage === 'channels') return 'youtube_api_error'
+  return 'unexpected'
+}
+
+function toIsoOrNull(value: Date | null): string | null {
+  return value?.toISOString() ?? null
+}
+
+function toRawLogSummary(row: RawLogMetadata): RawLogSummary {
+  return {
+    id: row._id.toHexString(),
+    resource: row.resource,
+    status: row.status,
+    ok: row.ok,
+    fetchedAt: row.fetchedAt.toISOString(),
+    expiresAt: new Date(
+      row.fetchedAt.getTime() + RAW_LOG_TTL_SECONDS * MS_PER_SECOND,
+    ).toISOString(),
+    durationMs: row.durationMs,
+    ...(row.bodyReadError === undefined ? {} : { bodyReadError: row.bodyReadError }),
   }
 }

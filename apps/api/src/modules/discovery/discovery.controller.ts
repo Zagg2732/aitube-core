@@ -34,24 +34,24 @@ export class DiscoveryController {
 
   /** 저장된 발굴 후보(1차 필터 판정·최근 영상)와 판정별 집계 */
   @Get('preview')
-  preview(): Promise<DiscoveryPreviewResponse> {
+  getPreview(): Promise<DiscoveryPreviewResponse> {
     return this.discoveryService.getPreview()
   }
 
   @Get('raw')
-  listRawLogs(@Query() query: RawLogListQuery): Promise<RawLogListResponse> {
+  getRawLogList(@Query() query: RawLogListQuery): Promise<RawLogListResponse> {
     return this.discoveryService.getRawLogList(query.entityId)
   }
 
   /** 채널의 관리자 판정 이력(최신순, 최대 100건). 형식 오류 400, 후보 없음 404, 이력 없음은 빈 배열 */
   @Get('channels/:channelId/reviews')
-  channelReviews(@Param() params: ChannelReviewParams): Promise<HumanReviewHistoryResponse> {
+  getChannelReviewList(@Param() params: ChannelReviewParams): Promise<HumanReviewHistoryResponse> {
     return this.discoveryService.getChannelReviewList(params.channelId)
   }
 
   /** 관리자 판정(승인·보류·거절 + 사유)을 이력에 추가한다. 같은 requestKey 재전송은 기존 기록을 돌려준다 */
   @Post('channels/:channelId/review')
-  reviewChannel(
+  saveChannelReview(
     @Param() params: ChannelReviewParams,
     @Body() body: HumanReviewBody,
     @Req() request: AdminRequest,
@@ -68,7 +68,7 @@ export class DiscoveryController {
   }
 
   @Get('raw/:id')
-  rawLog(@Param() params: RawLogDetailParams): Promise<RawLogDetail> {
+  getRawLog(@Param() params: RawLogDetailParams): Promise<RawLogDetail> {
     return this.discoveryService.getRawLog(params.id)
   }
 }

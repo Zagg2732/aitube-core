@@ -25,16 +25,6 @@ import {
   type VideoRow,
 } from './discovery-row.mapper.js'
 
-const RECENT_VIDEO_LIMIT = 10
-
-// 행·판정 타입은 매퍼에 두고, 기존 import 경로를 위해 여기서 다시 내보낸다
-export type {
-  ChannelRow,
-  EvaluatedChannel,
-  HumanLabelRow,
-  VideoRow,
-} from './discovery-row.mapper.js'
-
 export interface DiscoveryPreviewData {
   /** 전체 채널. REJECT 채널의 recentVideos는 조회하지 않아 항상 빈 배열 */
   channels: (ChannelRow & {
@@ -72,8 +62,6 @@ export interface RunFailure {
   evaluatedCount: number | null
 }
 
-type Transaction = Parameters<Parameters<Database['transaction']>[0]>[0]
-
 /** 저장할 관리자 판정 1건(정규화된 판정 + 채널·요청 키·서버가 정한 관리자) */
 export interface HumanLabelInput extends NormalizedHumanReview {
   channelId: string
@@ -89,16 +77,32 @@ export type HumanLabelSaveResult =
   | { kind: 'inserted' | 'existing'; row: HumanLabelRow }
   | { kind: 'candidate_missing' }
 
-/** 상태 갱신 대상 실행 행이 없거나 이미 끝났음. SQLSTATE no_data_found(P0002)로 DbWriteError 코드에 실린다. */
-const runNotStarted = () =>
-  Object.assign(new Error('started 상태의 실행 행이 없음'), { code: 'P0002' })
-
 /** 재평가 대상 1건: 필터 입력 + 현재 판정 + 읽은 시점의 버전(last_fetched_at) */
 export interface StoredChannelInput {
   input: ChannelInput
   decision: Decision
   lastFetchedAt: Date
 }
+
+export interface UploadTarget {
+  channelId: string
+  playlistId: string
+}
+
+/** 재평가 판정 1건과 읽은 시점의 버전(last_fetched_at) */
+export interface EvaluationUpdate {
+  channel: EvaluatedChannel
+  lastFetchedAt: Date
+}
+
+export interface EvaluationUpdateResult {
+  updatedIds: string[]
+  skipped: number
+}
+
+type Transaction = Parameters<Parameters<Database['transaction']>[0]>[0]
+
+const RECENT_VIDEO_LIMIT = 10
 
 @Injectable()
 export class DiscoveryRepository {
@@ -120,19 +124,6 @@ export class DiscoveryRepository {
         `Postgres 사전 점검 실패(코드 ${pgErrorCode(error)}): DATABASE_URL 접속과 npm run db:migrate 적용 여부를 확인하세요.`,
       )
     }
-  }
-
-  /**
-   * channels.list 결과의 판정을 한 트랜잭션으로 upsert한다(키 channel_id). 반환값은 실제로 쓴 행 수(신규 + 갱신).
-   * 정책은 saveFetchResult와 같다(#writeCandidates).
-   */
-  upsertChannels(channels: readonly EvaluatedChannel[], fetchedAt: Date): Promise<number> {
-    return dbWrite(getTableName(channelCandidates), 'upsert', async () => {
-      const counts = await this.#db.transaction((tx) =>
-        this.#writeCandidates(tx, channels, fetchedAt),
-      )
-      return counts.inserted + counts.updated
-    })
   }
 
   /** 수동 discovery:fetch 실행 시작 행을 커밋하고 실행 ID를 돌려준다. 첫 YouTube 요청 전에 호출한다. */
@@ -171,7 +162,7 @@ export class DiscoveryRepository {
           })
           .where(and(eq(runs.id, runId), eq(runs.status, 'started')))
           .returning({ id: runs.id })
-        if (rows.length !== 1) throw runNotStarted()
+        if (rows.length !== 1) throw createRunNotStartedError()
         return counts
       }),
     )
@@ -192,52 +183,8 @@ export class DiscoveryRepository {
         })
         .where(and(eq(runs.id, runId), eq(runs.status, 'started')))
         .returning({ id: runs.id })
-      if (rows.length !== 1) throw runNotStarted()
+      if (rows.length !== 1) throw createRunNotStartedError()
     })
-  }
-
-  /**
-   * 후보를 channel_id 순으로 쓰고 DB 쓰기 결과로 신규·갱신·건너뜀을 센다(사전 SELECT·시스템 컬럼에 의존하지 않음).
-   * 1) INSERT … ON CONFLICT DO NOTHING이 행을 돌려주면 이 트랜잭션이 삽입한 신규다. 동시 실행이 같은 채널을 넣는 중이면
-   *    고유 제약 확인이 그 트랜잭션의 종료를 기다리므로, 같은 채널을 두 실행이 모두 신규로 셀 수 없다.
-   * 2) 충돌이면 last_fetched_at <= fetchedAt인 행만 UPDATE한다(입력값·판정·last_fetched_at 덮어씀, first_seen_at 유지).
-   *    갱신되면 기존 갱신, 아니면 더 최근 수집본이 있어 건너뜀이다(후보 행은 지우지 않는다).
-   * channel_id 순서로 쓰는 것은 동시 실행끼리 행 잠금을 같은 순서로 잡아 교착을 피하기 위해서다.
-   */
-  async #writeCandidates(
-    tx: Transaction,
-    channels: readonly EvaluatedChannel[],
-    fetchedAt: Date,
-  ): Promise<CandidateWriteCounts> {
-    const counts = { inserted: 0, updated: 0, skipped: 0 }
-    const rows = channels
-      .map(toChannelValues)
-      .sort((a, b) => (a.channelId < b.channelId ? -1 : a.channelId > b.channelId ? 1 : 0))
-    for (const { channelId, ...values } of rows) {
-      const changes = { ...values, lastFetchedAt: fetchedAt, updatedAt: sql`NOW()` }
-      const inserted = await tx
-        .insert(channelCandidates)
-        .values({ channelId, ...changes })
-        .onConflictDoNothing({ target: channelCandidates.channelId })
-        .returning({ channelId: channelCandidates.channelId })
-      if (inserted.length > 0) {
-        counts.inserted += 1
-        continue
-      }
-      const updated = await tx
-        .update(channelCandidates)
-        .set(changes)
-        .where(
-          and(
-            eq(channelCandidates.channelId, channelId),
-            lte(channelCandidates.lastFetchedAt, fetchedAt),
-          ),
-        )
-        .returning({ channelId: channelCandidates.channelId })
-      if (updated.length > 0) counts.updated += 1
-      else counts.skipped += 1
-    }
-    return counts
   }
 
   /**
@@ -274,7 +221,7 @@ export class DiscoveryRepository {
   /**
    * 최근 업로드를 수집할 채널: 1차 REJECT가 아니고 업로드 재생목록이 있으며, 최신 관리자 판정이 승인·거절이 아닌 채널
    */
-  async listUploadTargets(): Promise<{ channelId: string; playlistId: string }[]> {
+  async listUploadTargets(): Promise<UploadTarget[]> {
     const rows = await this.#db
       .select({
         channelId: channelCandidates.channelId,
@@ -446,9 +393,7 @@ export class DiscoveryRepository {
    * 실제로 갱신한 channel_id 목록과 건너뛴 수를 돌려준다.
    * (updated_at은 DB now()라 마이크로초까지 있어 JS Date로 비교할 수 없다. last_fetched_at은 JS Date에서 온 값)
    */
-  updateEvaluations(
-    items: readonly { channel: EvaluatedChannel; lastFetchedAt: Date }[],
-  ): Promise<{ updatedIds: string[]; skipped: number }> {
+  updateEvaluations(items: readonly EvaluationUpdate[]): Promise<EvaluationUpdateResult> {
     return dbWrite(getTableName(channelCandidates), '판정 갱신', async () => {
       const updatedIds: string[] = []
       await this.#db.transaction(async (tx) => {
@@ -470,10 +415,63 @@ export class DiscoveryRepository {
               ),
             )
             .returning({ channelId: channelCandidates.channelId })
-          updatedIds.push(...rows.map((row) => row.channelId))
+          for (const { channelId } of rows) updatedIds.push(channelId)
         }
       })
       return { updatedIds, skipped: items.length - updatedIds.length }
     })
   }
+
+  /**
+   * 후보를 channel_id 순으로 쓰고 DB 쓰기 결과로 신규·갱신·건너뜀을 센다(사전 SELECT·시스템 컬럼에 의존하지 않음).
+   * 1) INSERT … ON CONFLICT DO NOTHING이 행을 돌려주면 이 트랜잭션이 삽입한 신규다. 동시 실행이 같은 채널을 넣는 중이면
+   *    고유 제약 확인이 그 트랜잭션의 종료를 기다리므로, 같은 채널을 두 실행이 모두 신규로 셀 수 없다.
+   * 2) 충돌이면 last_fetched_at <= fetchedAt인 행만 UPDATE한다(입력값·판정·last_fetched_at 덮어씀, first_seen_at 유지).
+   *    갱신되면 기존 갱신, 아니면 더 최근 수집본이 있어 건너뜀이다(후보 행은 지우지 않는다).
+   * channel_id 순서로 쓰는 것은 동시 실행끼리 행 잠금을 같은 순서로 잡아 교착을 피하기 위해서다.
+   */
+  async #writeCandidates(
+    tx: Transaction,
+    channels: readonly EvaluatedChannel[],
+    fetchedAt: Date,
+  ): Promise<CandidateWriteCounts> {
+    const counts = { inserted: 0, updated: 0, skipped: 0 }
+    const rows = channels.map(toChannelValues).sort(compareChannelId)
+    for (const { channelId, ...values } of rows) {
+      const changes = { ...values, lastFetchedAt: fetchedAt, updatedAt: sql`NOW()` }
+      const inserted = await tx
+        .insert(channelCandidates)
+        .values({ channelId, ...changes })
+        .onConflictDoNothing({ target: channelCandidates.channelId })
+        .returning({ channelId: channelCandidates.channelId })
+      if (inserted.length > 0) {
+        counts.inserted += 1
+        continue
+      }
+      const updated = await tx
+        .update(channelCandidates)
+        .set(changes)
+        .where(
+          and(
+            eq(channelCandidates.channelId, channelId),
+            lte(channelCandidates.lastFetchedAt, fetchedAt),
+          ),
+        )
+        .returning({ channelId: channelCandidates.channelId })
+      if (updated.length > 0) counts.updated += 1
+      else counts.skipped += 1
+    }
+    return counts
+  }
+}
+
+/** 상태 갱신 대상 실행 행이 없거나 이미 끝났음. SQLSTATE no_data_found(P0002)로 DbWriteError 코드에 실린다. */
+function createRunNotStartedError(): Error {
+  return Object.assign(new Error('started 상태의 실행 행이 없음'), { code: 'P0002' })
+}
+
+/** channel_id 문자열 오름차순 */
+function compareChannelId(a: { channelId: string }, b: { channelId: string }): number {
+  if (a.channelId === b.channelId) return 0
+  return a.channelId < b.channelId ? -1 : 1
 }

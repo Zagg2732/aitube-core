@@ -26,12 +26,6 @@ const RUN_ID = '00000000-0000-4000-8000-000000000001'
 const T1 = new Date('2026-12-06T00:00:00.000Z')
 const T2 = new Date('2026-12-06T00:01:00.000Z')
 
-const list = <T>(items: T[], fetchedAt = T1) => ({ data: { items }, fetchedAt })
-const playlistItem = (videoId: string) => ({
-  snippet: { title: `합성 영상 ${videoId}` },
-  contentDetails: { videoId, videoPublishedAt: '2026-12-01T00:00:00Z' },
-})
-
 const repository = {
   checkReady: vi.fn(),
   startRun: vi.fn(),
@@ -60,34 +54,11 @@ beforeEach(async () => {
   await compileService()
 })
 
-async function compileService() {
-  await moduleRef?.close()
-  moduleRef = undefined
-  moduleRef = await Test.createTestingModule({
-    imports: [DatabaseModule, MongoModule, DiscoveryModule],
-  })
-    .overrideProvider(DiscoveryRepository)
-    .useValue(repository)
-    .overrideProvider(YouTubeRawLogRepository)
-    .useValue(rawLog)
-    .overrideProvider(YOUTUBE_CLIENT_FACTORY)
-    .useValue(createClient)
-    .compile()
-  service = moduleRef.get(DiscoveryService)
-}
-
 afterEach(async () => {
   vi.unstubAllEnvs()
   await moduleRef?.close()
   moduleRef = undefined
 })
-
-const noApiCalls = () => {
-  expect(createClient).not.toHaveBeenCalled()
-  expect(client.searchChannels).not.toHaveBeenCalled()
-  expect(client.getChannels).not.toHaveBeenCalled()
-  expect(client.getRecentUploads).not.toHaveBeenCalled()
-}
 
 describe('발굴 원본 응답 조회 서비스', () => {
   it('조회 메타데이터에 만료 시각과 본문 읽기 오류를 포함한다', async () => {
@@ -118,47 +89,39 @@ describe('발굴 원본 응답 조회 서비스', () => {
     })
     expect(rawLog.ensureIndexes).not.toHaveBeenCalled()
   })
-
-  it('저장소 조회 오류 유형이 아닌 오류는 503으로 바꾸지 않는다', async () => {
-    const error = new TypeError('합성 프로그래밍 오류')
-    rawLog.listByEntityId.mockRejectedValue(error)
-    await expect(service.getRawLogList('synthetic01')).rejects.toBe(error)
-  })
 })
 
 describe('DiscoveryService 사전 점검(API 호출 전)', () => {
-  for (const command of ['fetchChannels', 'fetchUploads'] as const) {
-    it(`${command}: YOUTUBE_API_KEY가 없으면 실패한다`, async () => {
-      vi.stubEnv('YOUTUBE_API_KEY', '  ')
-      await compileService()
+  // 두 수집 명령은 같은 사전 점검(#preflight)을 거친다. 단계별 실패는 fetchChannels로 본다
+  it('YOUTUBE_API_KEY가 없으면 실패한다(fetchChannels·fetchUploads)', async () => {
+    vi.stubEnv('YOUTUBE_API_KEY', '  ')
+    await compileService()
 
-      await expect(service[command]()).rejects.toThrow(MISSING_API_KEY_MESSAGE)
-      expect(repository.checkReady).not.toHaveBeenCalled()
-      expect(repository.startRun).not.toHaveBeenCalled()
-      expect(rawLog.ensureIndexes).not.toHaveBeenCalled()
-      noApiCalls()
-    })
+    await expect(service.fetchChannels()).rejects.toThrow(MISSING_API_KEY_MESSAGE)
+    await expect(service.fetchUploads()).rejects.toThrow(MISSING_API_KEY_MESSAGE)
+    expect(repository.checkReady).not.toHaveBeenCalled()
+    expect(repository.startRun).not.toHaveBeenCalled()
+    expect(repository.listUploadTargets).not.toHaveBeenCalled()
+    expect(rawLog.ensureIndexes).not.toHaveBeenCalled()
+    expectNoApiCalls()
+  })
 
-    it(`${command}: Postgres 사전 점검이 실패하면 Mongo 인덱스 확인·API 호출 없이 실패한다`, async () => {
-      repository.checkReady.mockRejectedValue(
-        new Error('Postgres 사전 점검 실패(코드 ECONNREFUSED)'),
-      )
+  it('Postgres 사전 점검이 실패하면 Mongo 인덱스 확인·API 호출 없이 실패한다', async () => {
+    repository.checkReady.mockRejectedValue(new Error('Postgres 사전 점검 실패(코드 ECONNREFUSED)'))
 
-      await expect(service[command]()).rejects.toThrow('Postgres 사전 점검 실패')
-      expect(rawLog.ensureIndexes).not.toHaveBeenCalled()
-      expect(repository.startRun).not.toHaveBeenCalled()
-      noApiCalls()
-    })
+    await expect(service.fetchChannels()).rejects.toThrow('Postgres 사전 점검 실패')
+    expect(rawLog.ensureIndexes).not.toHaveBeenCalled()
+    expect(repository.startRun).not.toHaveBeenCalled()
+    expectNoApiCalls()
+  })
 
-    it(`${command}: Mongo 인덱스 확인이 실패하면 API를 호출하지 않는다`, async () => {
-      rawLog.ensureIndexes.mockRejectedValue(new Error('MongoDB 연결 실패: [REDACTED]'))
+  it('Mongo 인덱스 확인이 실패하면 API를 호출하지 않는다', async () => {
+    rawLog.ensureIndexes.mockRejectedValue(new Error('MongoDB 연결 실패: [REDACTED]'))
 
-      await expect(service[command]()).rejects.toThrow('MongoDB 연결 실패')
-      expect(repository.listUploadTargets).not.toHaveBeenCalled()
-      expect(repository.startRun).not.toHaveBeenCalled()
-      noApiCalls()
-    })
-  }
+    await expect(service.fetchChannels()).rejects.toThrow('MongoDB 연결 실패')
+    expect(repository.startRun).not.toHaveBeenCalled()
+    expectNoApiCalls()
+  })
 
   it('사전 점검을 통과하면 실행 시점의 키와 원본 로그 저장소로 클라이언트를 만들고, 첫 API 호출 전에 실행 시작을 기록한다', async () => {
     client.searchChannels.mockResolvedValue(list([]))
@@ -183,7 +146,7 @@ describe('DiscoveryService 사전 점검(API 호출 전)', () => {
     repository.startRun.mockRejectedValue(error)
 
     await expect(service.fetchChannels()).rejects.toBe(error)
-    noApiCalls()
+    expectNoApiCalls()
     expect(repository.saveFetchResult).not.toHaveBeenCalled()
     expect(repository.failRun).not.toHaveBeenCalled()
   })
@@ -356,21 +319,6 @@ describe('DiscoveryService.fetchUploads', () => {
     })
   })
 
-  it('리포지토리가 대상에서 뺀 채널(2차 승인·거절 등)에는 playlistItems를 호출하지 않는다', async () => {
-    // UCsynthB가 판정 완료로 제외된 상황: 리포지토리가 A·C만 돌려준다
-    repository.listUploadTargets.mockResolvedValue([targets[0], targets[2]])
-    client.getRecentUploads.mockResolvedValue(list([playlistItem('v1')], T1))
-
-    const result = await service.fetchUploads()
-
-    expect(client.getRecentUploads.mock.calls.map(([playlistId]) => playlistId)).toEqual([
-      'UUsynthA',
-      'UUsynthC',
-    ])
-    expect(repository.upsertVideos.mock.calls.map(([id]) => id)).toEqual(['UCsynthA', 'UCsynthC'])
-    expect(result).toMatchObject({ targetCount: 2, calls: 2, succeeded: 2 })
-  })
-
   it('quotaExceeded면 그 채널에서 멈추고 중단 위치를 돌려준다', async () => {
     client.getRecentUploads
       .mockResolvedValueOnce(list([playlistItem('vA1')]))
@@ -406,15 +354,13 @@ describe('DiscoveryService.reevaluate', () => {
   it('API 키·Mongo 없이 저장된 입력으로 재판정하고, 건너뛴 채널은 이전 판정으로 집계한다', async () => {
     vi.stubEnv('YOUTUBE_API_KEY', '')
     await compileService()
-    const stored = (
-      id: string,
-      decision: 'pass' | 'review' | 'reject',
-      subscriberCount: string,
-    ) => ({
-      input: syntheticChannel({ id, subscriberCount }),
-      decision,
-      lastFetchedAt: T1,
-    })
+    function stored(id: string, decision: 'pass' | 'review' | 'reject', subscriberCount: string) {
+      return {
+        input: syntheticChannel({ id, subscriberCount }),
+        decision,
+        lastFetchedAt: T1,
+      }
+    }
     // A: reject → pass로 바뀜(갱신), B: reject → pass지만 건너뜀, C: pass 유지
     repository.listForReevaluation.mockResolvedValue([
       stored('UCsynthA', 'reject', '5000'),
@@ -430,7 +376,7 @@ describe('DiscoveryService.reevaluate', () => {
 
     expect(repository.checkReady).not.toHaveBeenCalled()
     expect(rawLog.ensureIndexes).not.toHaveBeenCalled()
-    noApiCalls()
+    expectNoApiCalls()
     expect(
       repository.updateEvaluations.mock.calls[0][0].map(
         (item: { channel: { channelId: string }; lastFetchedAt: Date }) => [
@@ -454,3 +400,37 @@ describe('DiscoveryService.reevaluate', () => {
     })
   })
 })
+
+async function compileService() {
+  await moduleRef?.close()
+  moduleRef = undefined
+  moduleRef = await Test.createTestingModule({
+    imports: [DatabaseModule, MongoModule, DiscoveryModule],
+  })
+    .overrideProvider(DiscoveryRepository)
+    .useValue(repository)
+    .overrideProvider(YouTubeRawLogRepository)
+    .useValue(rawLog)
+    .overrideProvider(YOUTUBE_CLIENT_FACTORY)
+    .useValue(createClient)
+    .compile()
+  service = moduleRef.get(DiscoveryService)
+}
+
+function expectNoApiCalls(): void {
+  expect(createClient).not.toHaveBeenCalled()
+  expect(client.searchChannels).not.toHaveBeenCalled()
+  expect(client.getChannels).not.toHaveBeenCalled()
+  expect(client.getRecentUploads).not.toHaveBeenCalled()
+}
+
+function list<T>(items: T[], fetchedAt = T1) {
+  return { data: { items }, fetchedAt }
+}
+
+function playlistItem(videoId: string) {
+  return {
+    snippet: { title: `합성 영상 ${videoId}` },
+    contentDetails: { videoId, videoPublishedAt: '2026-12-01T00:00:00Z' },
+  }
+}

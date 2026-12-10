@@ -5,6 +5,10 @@ import { MONGO_CLIENT, MONGO_URI } from '../../../common/mongo/mongo.module.js'
 import { sanitizeMongoMessage } from '../../../common/mongo/mongo-error.js'
 import type { RawLogEntry, RawLogSink } from '../client/youtube-discovery.client.js'
 
+export type RawLogDocument = RawLogEntry & { entityIds: string[] }
+
+export type RawLogMetadata = Omit<WithId<RawLogDocument>, 'body' | 'params' | 'entityIds'>
+
 /**
  * 원본 보관 기간 30일.
  * TTL 정책 값은 이 상수 한 곳에서만 정의한다.
@@ -14,33 +18,10 @@ export const RAW_LOG_TTL_SECONDS = 2_592_000
 /** 저장 DB는 URI 경로와 무관하게 aitube로 고정한다(aitube.youtube_api_raw). */
 export const RAW_LOG_DB = 'aitube'
 export const RAW_LOG_COLLECTION = 'youtube_api_raw'
-
-export type RawLogDocument = RawLogEntry & { entityIds: string[] }
-
-export type RawLogMetadata = Omit<WithId<RawLogDocument>, 'body' | 'params' | 'entityIds'>
+/** 식별자별 원본 목록 상한 */
+const RAW_LOG_LIST_LIMIT = 50
 
 export class RawLogReadError extends Error {}
-
-/** 응답에 등장한 채널·영상 ID(중복 제거). 실패 응답이나 형식이 다른 본문은 []. */
-export function extractEntityIds(entry: Pick<RawLogEntry, 'resource' | 'ok' | 'body'>): string[] {
-  const items = (entry.body as { items?: unknown } | null)?.items
-  if (!entry.ok || !Array.isArray(items)) return []
-  const ids = items.flatMap((item): unknown[] => {
-    switch (entry.resource) {
-      case 'search':
-        return [item?.id?.channelId]
-      case 'channels':
-        return [item?.id]
-      case 'playlistItems':
-        return [item?.contentDetails?.videoId, item?.snippet?.channelId]
-      default:
-        return []
-    }
-  })
-  return [...new Set(ids.filter((id): id is string => typeof id === 'string' && id !== ''))]
-}
-
-const messageOf = (error: unknown) => String((error as Error)?.message ?? error)
 
 /**
  * MongoModule의 MongoClient로 원본을 저장한다. 앱 부팅 때는 연결하지 않고,
@@ -67,24 +48,24 @@ export class YouTubeRawLogRepository implements RawLogSink {
     try {
       await this.#client.connect()
     } catch (error) {
-      throw new Error(`MongoDB 연결 실패: ${sanitizeMongoMessage(messageOf(error), this.#uri)}`)
+      throw new Error(
+        `MongoDB 연결 실패: ${sanitizeMongoMessage(readErrorMessage(error), this.#uri)}`,
+      )
     }
     try {
       await this.#createAndVerifyIndexes()
     } catch (error) {
-      throw new Error(sanitizeMongoMessage(messageOf(error), this.#uri))
+      throw new Error(sanitizeMongoMessage(readErrorMessage(error), this.#uri))
     }
   }
 
   async save(entry: RawLogEntry): Promise<void> {
-    let result: { acknowledged: boolean }
     try {
-      result = await this.#collection.insertOne({ ...entry, entityIds: extractEntityIds(entry) })
+      await this.#collection.insertOne({ ...entry, entityIds: extractEntityIds(entry) })
     } catch (error) {
-      throw new Error(`MongoDB 저장 실패: ${sanitizeMongoMessage(messageOf(error), this.#uri)}`)
-    }
-    if (result.acknowledged !== true) {
-      throw new Error('MongoDB 저장 실패: 쓰기가 확인되지 않았습니다(acknowledged=false).')
+      throw new Error(
+        `MongoDB 저장 실패: ${sanitizeMongoMessage(readErrorMessage(error), this.#uri)}`,
+      )
     }
   }
 
@@ -96,7 +77,7 @@ export class YouTubeRawLogRepository implements RawLogSink {
           { projection: { body: 0, params: 0, entityIds: 0 } },
         )
         .sort({ fetchedAt: -1, _id: -1 })
-        .limit(50)
+        .limit(RAW_LOG_LIST_LIMIT)
         .toArray(),
     )
   }
@@ -112,7 +93,7 @@ export class YouTubeRawLogRepository implements RawLogSink {
       await this.#client.connect()
       return await query()
     } catch (error) {
-      throw new RawLogReadError(sanitizeMongoMessage(messageOf(error), this.#uri))
+      throw new RawLogReadError(sanitizeMongoMessage(readErrorMessage(error), this.#uri))
     }
   }
 
@@ -126,7 +107,7 @@ export class YouTubeRawLogRepository implements RawLogSink {
       await this.#collection.createIndex({ entityIds: 1 })
     } catch (error) {
       throw new Error(
-        `${RAW_LOG_COLLECTION} 인덱스 생성 실패(기존 TTL 인덱스 값이 ${RAW_LOG_TTL_SECONDS}초가 아니면 정책 불일치): ${messageOf(error)}`,
+        `${RAW_LOG_COLLECTION} 인덱스 생성 실패(기존 TTL 인덱스 값이 ${RAW_LOG_TTL_SECONDS}초가 아니면 정책 불일치): ${readErrorMessage(error)}`,
       )
     }
     // 이름이 다른 fetchedAt 인덱스 등으로 TTL 값이 어긋나 있으면 조용히 넘어가지 않는다
@@ -139,4 +120,27 @@ export class YouTubeRawLogRepository implements RawLogSink {
       )
     }
   }
+}
+
+/** 응답에 등장한 채널·영상 ID(중복 제거). 실패 응답이나 형식이 다른 본문은 []. */
+export function extractEntityIds(entry: Pick<RawLogEntry, 'resource' | 'ok' | 'body'>): string[] {
+  const items = (entry.body as { items?: unknown } | null)?.items
+  if (!entry.ok || !Array.isArray(items)) return []
+  const ids = items.flatMap((item): unknown[] => {
+    switch (entry.resource) {
+      case 'search':
+        return [item?.id?.channelId]
+      case 'channels':
+        return [item?.id]
+      case 'playlistItems':
+        return [item?.contentDetails?.videoId, item?.snippet?.channelId]
+      default:
+        return []
+    }
+  })
+  return [...new Set(ids.filter((id): id is string => typeof id === 'string' && id !== ''))]
+}
+
+function readErrorMessage(error: unknown): string {
+  return String((error as Error)?.message ?? error)
 }

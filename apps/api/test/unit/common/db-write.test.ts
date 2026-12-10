@@ -1,13 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { DbWriteError, dbWrite } from '../../../src/common/database/db-write.js'
 
-/** Drizzle처럼 SQL·바인딩값을 메시지에 담고 원래 pg 오류를 cause에 둔 합성 오류 */
-const drizzleLike = (cause: unknown) =>
-  Object.assign(new Error('Failed query: insert ... params: 합성 비공개 값'), { cause })
-
-const caught = (run: () => Promise<unknown>) =>
-  dbWrite('synthetic_table', 'upsert', run).catch((error: unknown) => error)
-
 describe('Postgres 쓰기 실행(dbWrite)', () => {
   it('성공하면 결과를 그대로 돌려준다', async () => {
     expect(await dbWrite('synthetic_table', 'upsert', async () => 3)).toBe(3)
@@ -35,18 +28,24 @@ describe('Postgres 쓰기 실행(dbWrite)', () => {
     expect((error as DbWriteError).code).toBe('ECONNREFUSED')
   })
 
-  it('코드가 없거나 형식이 다르면(소문자·공백 등) 알 수 없음으로 둔다', async () => {
-    const codes = await Promise.all(
-      [new Error('코드 없음'), drizzleLike({ code: 'bad code; drop' }), 'string-thrown', null].map(
-        async (thrown) =>
-          (
-            (await caught(async () => {
-              throw thrown
-            })) as DbWriteError
-          ).code,
-      ),
-    )
+  it.each([
+    ['코드 없음', new Error('코드 없음')],
+    ['형식이 다른 코드', drizzleLike({ code: 'bad code; drop' })],
+    ['Error가 아닌 값', 'string-thrown'],
+  ])('%s이면 알 수 없음으로 둔다', async (_case, thrown) => {
+    const error = await caught(async () => {
+      throw thrown
+    })
 
-    expect(codes).toEqual(['알 수 없음', '알 수 없음', '알 수 없음', '알 수 없음'])
+    expect((error as DbWriteError).code).toBe('알 수 없음')
   })
 })
+
+/** Drizzle처럼 SQL·바인딩값을 메시지에 담고 원래 pg 오류를 cause에 둔 합성 오류 */
+function drizzleLike(cause: unknown): Error {
+  return Object.assign(new Error('Failed query: insert ... params: 합성 비공개 값'), { cause })
+}
+
+function caught(run: () => Promise<unknown>): Promise<unknown> {
+  return dbWrite('synthetic_table', 'upsert', run).catch((error: unknown) => error)
+}

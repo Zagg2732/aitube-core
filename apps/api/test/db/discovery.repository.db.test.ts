@@ -1,10 +1,11 @@
 // DiscoveryRepository DB 통합 테스트. npm run verify:db가 임시 Postgres에 마이그레이션을 적용한 뒤 실행한다.
 // 합성 채널만 쓴다. 매 테스트 전에 discovery 테이블을 비운다(vitest.db.config.ts에서 파일 순차 실행).
+import type { RecentVideo } from '@aitube/contracts'
 import { asc, eq } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
 import { MongoClient } from 'mongodb'
 import pg from 'pg'
-import { afterAll, beforeEach, describe, expect, it } from 'vitest'
+import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DbWriteError } from '../../src/common/database/db-write.js'
 import { YouTubeDiscoveryClient } from '../../src/modules/discovery/client/youtube-discovery.client.js'
 import {
@@ -14,8 +15,10 @@ import {
 } from '../../src/modules/discovery/domain/channel-filter.js'
 import {
   DiscoveryRepository,
-  type EvaluatedChannel,
+  type HumanLabelInput,
+  type RunSuccessSummary,
 } from '../../src/modules/discovery/repository/discovery.repository.js'
+import type { EvaluatedChannel } from '../../src/modules/discovery/repository/discovery-row.mapper.js'
 import {
   RAW_LOG_COLLECTION,
   RAW_LOG_DB,
@@ -28,6 +31,11 @@ import {
 } from '../../src/modules/discovery/schema/discovery.schema.js'
 import { type ChannelOptions, syntheticChannel } from '../fixtures/youtube/channels.js'
 import { openRawLog } from '../support/raw-log.js'
+
+/** 사전 점검 오류에 실리면 안 되는 SQL·접속 정보·테이블 이름 */
+const SQL_OR_SECRET_PATTERN = /select|aitube_verify|channel_candidates/i
+/** 실행 기록에 실리면 안 되는 합성 채널 ID */
+const CHANNEL_ID_PATTERN = /UCnew|UColder|UCnewer/
 
 const testDatabaseUrl = process.env.AITUBE_TEST_DATABASE_URL
 if (!testDatabaseUrl) {
@@ -47,23 +55,6 @@ const T1 = new Date('2026-12-01T00:00:00.000Z')
 const T2 = new Date('2026-12-02T00:00:00.000Z')
 const T3 = new Date('2026-12-03T00:00:00.000Z')
 
-const evaluated = (options: ChannelOptions, evaluatedAt = T1): EvaluatedChannel => ({
-  ...evaluateChannel(syntheticChannel(options)),
-  ruleVersion: RULE_VERSION,
-  evaluatedAt,
-})
-
-const video = (videoId: string, day: number | null, title = `합성 ${videoId}`) => ({
-  videoId,
-  title,
-  description: `${videoId} 설명`,
-  publishedAt: day === null ? null : `2026-11-${String(day).padStart(2, '0')}T00:00:00.000Z`,
-  thumbnailUrl: null,
-})
-
-const selectChannel = async (channelId: string) =>
-  (await db.select().from(channelCandidates).where(eq(channelCandidates.channelId, channelId)))[0]
-
 beforeEach(async () => {
   await pool.query('TRUNCATE discovery.channel_candidates, discovery.runs CASCADE')
 })
@@ -73,27 +64,8 @@ afterAll(async () => {
 })
 
 describe('발굴 리포지토리(DiscoveryRepository)', () => {
-  it('채널을 두 번 upsert하면 행은 1개, 값·last_fetched_at은 갱신되고 first_seen_at은 유지된다', async () => {
-    await repository.upsertChannels([evaluated({ id: 'UCa', subscriberCount: '10' })], T1)
-    const first = await selectChannel('UCa')
-
-    await repository.upsertChannels([evaluated({ id: 'UCa' }, T2)], T2)
-    const rows = await db.select().from(channelCandidates)
-
-    expect(rows).toHaveLength(1)
-    expect(rows[0]).toMatchObject({
-      decision: 'pass',
-      subscriberCount: 5000,
-      evaluatedAt: T2,
-      lastFetchedAt: T2,
-      firstSeenAt: first.firstSeenAt,
-    })
-    expect(first).toMatchObject({ decision: 'reject', lastFetchedAt: T1 })
-    expect(rows[0].updatedAt.getTime()).toBeGreaterThanOrEqual(first.updatedAt.getTime())
-  })
-
   it('영상 upsert는 멱등이고, 프리뷰는 채널별 최신 10편을 게시일 내림차순으로 준다(REJECT는 빈 배열)', async () => {
-    await repository.upsertChannels(
+    await seedChannels(
       [evaluated({ id: 'UCa' }), evaluated({ id: 'UCr', subscriberCount: '10' })],
       T1,
     )
@@ -127,7 +99,7 @@ describe('발굴 리포지토리(DiscoveryRepository)', () => {
   })
 
   it('업로드 수집 대상은 REJECT와 업로드 재생목록 없는 채널을 뺀다', async () => {
-    await repository.upsertChannels(
+    await seedChannels(
       [
         evaluated({ id: 'UCpass' }),
         evaluated({ id: 'UCreview', description: '합성 요리 채널', title: '합성 채널' }),
@@ -140,7 +112,7 @@ describe('발굴 리포지토리(DiscoveryRepository)', () => {
       .update(channelCandidates)
       .set({ uploadsPlaylistId: null })
       .where(eq(channelCandidates.channelId, 'UCpass'))
-    await repository.upsertChannels([evaluated({ id: 'UCpass2', uploads: 'UUpass2' })], T1)
+    await seedChannels([evaluated({ id: 'UCpass2', uploads: 'UUpass2' })], T1)
 
     expect(await repository.listUploadTargets()).toEqual([
       { channelId: 'UCpass2', playlistId: 'UUpass2' },
@@ -173,7 +145,7 @@ describe('발굴 리포지토리(DiscoveryRepository)', () => {
     }
     const hidden = syntheticChannel({ id: 'UChidden', hiddenSubscriberCount: true })
     const originals = [full, hidden].map(evaluateChannel)
-    await repository.upsertChannels(
+    await seedChannels(
       originals.map((evaluation) => ({
         ...evaluation,
         ruleVersion: RULE_VERSION,
@@ -194,7 +166,7 @@ describe('발굴 리포지토리(DiscoveryRepository)', () => {
   })
 
   it('재평가는 바뀐 판정만 반영하고 last_fetched_at은 그대로 둔다', async () => {
-    await repository.upsertChannels([evaluated({ id: 'UCstale' })], T1)
+    await seedChannels([evaluated({ id: 'UCstale' })], T1)
     // 저장된 판정이 현재 규칙과 다른 상황(예: 규칙 변경 전 판정)을 만든다
     await db
       .update(channelCandidates)
@@ -220,11 +192,11 @@ describe('발굴 리포지토리(DiscoveryRepository)', () => {
   })
 
   it('재평가 도중 다시 수집된 채널은 예전 입력의 판정으로 덮지 않고 건너뛴다', async () => {
-    await repository.upsertChannels([evaluated({ id: 'UCraced' })], T1)
+    await seedChannels([evaluated({ id: 'UCraced' })], T1)
     const stored = await repository.listForReevaluation()
 
     // 읽은 뒤 새 수집이 커밋됨: 구독자가 줄어 reject
-    await repository.upsertChannels([evaluated({ id: 'UCraced', subscriberCount: '10' }, T2)], T2)
+    await seedChannels([evaluated({ id: 'UCraced', subscriberCount: '10' }, T2)], T2)
     const result = await repository.updateEvaluations(
       stored.map(({ input, lastFetchedAt }) => ({
         channel: { ...evaluateChannel(input), ruleVersion: RULE_VERSION, evaluatedAt: T3 },
@@ -240,22 +212,13 @@ describe('발굴 리포지토리(DiscoveryRepository)', () => {
     })
   })
 
-  it('더 최근 응답으로 저장된 채널·영상은 늦게 도착한 과거 응답이 덮지 않는다', async () => {
-    await repository.upsertChannels([evaluated({ id: 'UCa' }, T2)], T2)
+  it('더 최근 응답으로 저장된 영상은 늦게 도착한 과거 응답이 덮지 않는다(채널은 수집 실행 기록에서 본다)', async () => {
+    await seedChannels([evaluated({ id: 'UCa' }, T2)], T2)
     await repository.upsertVideos('UCa', [video('v1', 1, '새 제목')], T2)
 
-    const channelWritten = await repository.upsertChannels(
-      [evaluated({ id: 'UCa', subscriberCount: '10' }, T1)],
-      T1,
-    )
     const videoWritten = await repository.upsertVideos('UCa', [video('v1', 1, '옛 제목')], T1)
 
-    expect([channelWritten, videoWritten]).toEqual([0, 0])
-    expect(await selectChannel('UCa')).toMatchObject({
-      decision: 'pass',
-      subscriberCount: 5000,
-      lastFetchedAt: T2,
-    })
+    expect(videoWritten).toBe(0)
     const [row] = await db.select().from(channelVideos).where(eq(channelVideos.videoId, 'v1'))
     expect(row).toMatchObject({ title: '새 제목', lastFetchedAt: T2 })
   })
@@ -287,7 +250,7 @@ describe('수집 시각 대응(Mongo 원본 ↔ Postgres)', () => {
       )
 
       const fetched = await client.getChannels(['UCsynthLink01'])
-      await repository.upsertChannels(
+      await seedChannels(
         fetched.data.items.map((item) => ({
           ...evaluateChannel(item),
           ruleVersion: RULE_VERSION,
@@ -323,8 +286,8 @@ describe('사전 점검(checkReady)', () => {
       const error = await new DiscoveryRepository(drizzle(missingPool))
         .checkReady()
         .catch((caught: Error) => caught)
-      expect((error as Error).message).toMatch(/^Postgres 사전 점검 실패\(코드 3D000\)/)
-      expect((error as Error).message).not.toMatch(/select|aitube_verify|channel_candidates/i)
+      expect((error as Error).message.startsWith('Postgres 사전 점검 실패(코드 3D000)')).toBe(true)
+      expect((error as Error).message).not.toMatch(SQL_OR_SECRET_PATTERN)
     } finally {
       await missingPool.end()
     }
@@ -340,8 +303,8 @@ describe('사전 점검(checkReady)', () => {
       const error = await new DiscoveryRepository(drizzle(emptyPool))
         .checkReady()
         .catch((caught: Error) => caught)
-      expect((error as Error).message).toMatch(/^Postgres 사전 점검 실패\(코드 42P01\)/)
-      expect((error as Error).message).not.toMatch(/select|aitube_verify|channel_candidates/i)
+      expect((error as Error).message.startsWith('Postgres 사전 점검 실패(코드 42P01)')).toBe(true)
+      expect((error as Error).message).not.toMatch(SQL_OR_SECRET_PATTERN)
     } finally {
       await emptyPool.end()
     }
@@ -350,15 +313,6 @@ describe('사전 점검(checkReady)', () => {
 
 describe('수집 실행 기록(discovery.runs)', () => {
   const QUERY = '"합성 검색어" -제외'
-  const summary = (evaluatedCount: number) => ({
-    searchCount: evaluatedCount + 1,
-    uniqueChannelCount: evaluatedCount + 1,
-    evaluatedCount,
-    estimatedQuotaUnits: 101,
-  })
-  const selectRun = async (id: string) => (await db.select().from(runs).where(eq(runs.id, id)))[0]
-  const candidateCount = async () =>
-    (await pool.query('SELECT count(*)::int AS n FROM discovery.channel_candidates')).rows[0].n
 
   it('시작 행은 started이고 종료 시각·건수·실패 정보는 모두 null(확인 전)이다', async () => {
     const runId = await repository.startRun(QUERY)
@@ -380,8 +334,8 @@ describe('수집 실행 기록(discovery.runs)', () => {
   })
 
   it('후보 저장 결과를 쓰기 결과로 신규·갱신·건너뜀으로 나눠 성공 행에 기록하고, 기존 갱신 정책을 지킨다', async () => {
-    await repository.upsertChannels([evaluated({ id: 'UColder', subscriberCount: '10' })], T1)
-    await repository.upsertChannels([evaluated({ id: 'UCnewer' }, T3)], T3)
+    await seedChannels([evaluated({ id: 'UColder', subscriberCount: '10' })], T1)
+    await seedChannels([evaluated({ id: 'UCnewer' }, T3)], T3)
     const older = await selectChannel('UColder')
     const runId = await repository.startRun(QUERY)
 
@@ -412,7 +366,7 @@ describe('수집 실행 기록(discovery.runs)', () => {
     })
     expect(run.finishedAt?.getTime()).toBeGreaterThanOrEqual(run.startedAt.getTime())
     // 실행 행에 채널 ID가 남지 않는다
-    expect(JSON.stringify(run)).not.toMatch(/UCnew|UColder|UCnewer/)
+    expect(JSON.stringify(run)).not.toMatch(CHANNEL_ID_PATTERN)
     // 갱신: 값·last_fetched_at 덮어씀, first_seen_at 유지 / 건너뜀: 더 최근 행 그대로
     expect(await selectChannel('UColder')).toMatchObject({
       decision: 'pass',
@@ -451,7 +405,7 @@ describe('수집 실행 기록(discovery.runs)', () => {
 
   it('동시 실행이 같은 채널을 저장해도 신규 합계는 실제 삽입 행 수와 같다', async () => {
     // 정렬 순서상 첫 채널이 신규여야, 뒤 트랜잭션이 그 채널의 삽입에서 앞 트랜잭션을 기다린다
-    await repository.upsertChannels([evaluated({ id: 'UCshared9' })], T1)
+    await seedChannels([evaluated({ id: 'UCshared9' })], T1)
     const channels = ['UCshared3', 'UCshared1', 'UCshared9', 'UCshared2'].map((id) =>
       evaluated({ id }, T2),
     )
@@ -466,14 +420,16 @@ describe('수집 실행 기록(discovery.runs)', () => {
       const saveA = repository.saveFetchResult(runA, channels, T2, summary(4))
       const saveB = repository.saveFetchResult(runB, channels, T2, summary(4))
       settled = Promise.allSettled([saveA, saveB])
-      for (let attempt = 0; ; attempt += 1) {
-        const { rows } = await pool.query(
-          'SELECT count(*)::int AS n FROM pg_locks WHERE NOT granted AND pid <> pg_backend_pid()',
-        )
-        if (rows[0].n >= 2) break
-        if (attempt > 200) throw new Error('두 저장 트랜잭션이 대기 상태가 되지 않았습니다')
-        await new Promise((resolve) => setTimeout(resolve, 10))
-      }
+      // 두 저장 트랜잭션이 모두 잠금 대기 상태가 될 때까지 기다린다
+      await vi.waitFor(
+        async () => {
+          const { rows } = await pool.query(
+            'SELECT count(*)::int AS n FROM pg_locks WHERE NOT granted AND pid <> pg_backend_pid()',
+          )
+          expect(rows[0].n).toBeGreaterThanOrEqual(2)
+        },
+        { timeout: 5000, interval: 10 },
+      )
     } finally {
       await blocker.query('COMMIT')
       blocker.release()
@@ -491,7 +447,7 @@ describe('수집 실행 기록(discovery.runs)', () => {
   })
 
   it('성공 기록이 실패하면(실행 행이 started가 아님) 후보 저장도 함께 롤백된다', async () => {
-    await repository.upsertChannels([evaluated({ id: 'UCkept', subscriberCount: '10' })], T1)
+    await seedChannels([evaluated({ id: 'UCkept', subscriberCount: '10' })], T1)
     const runId = await repository.startRun(QUERY)
     await repository.failRun(runId, {
       stage: 'search',
@@ -567,27 +523,35 @@ describe('수집 실행 기록(discovery.runs)', () => {
 describe('관리자 판정 이력(discovery.human_labels)', () => {
   const channelId = 'UC_fake_human_review'
   let keySeq = 0
-  const key = () => `00000000-0000-4000-8000-${String(++keySeq).padStart(12, '0')}`
-  const label = (overrides: Partial<Parameters<typeof repository.addHumanLabel>[0]> = {}) => ({
-    channelId,
-    requestKey: key(),
-    status: 'approved' as const,
-    reasonCode: 'TOPIC_FIT' as const,
-    reasonText: null,
-    reviewedBy: 'synthetic-admin',
-    ...overrides,
-  })
-  const labelRows = () => db.select().from(humanLabels).orderBy(asc(humanLabels.id))
-  const latestOf = async (id: string) =>
-    (await repository.loadPreview()).channels.find((channel) => channel.channelId === id)
-      ?.humanReview
+
+  function key(): string {
+    keySeq += 1
+    return `00000000-0000-4000-8000-${String(keySeq).padStart(12, '0')}`
+  }
+
+  function label(overrides: Partial<HumanLabelInput> = {}): HumanLabelInput {
+    return {
+      channelId,
+      requestKey: key(),
+      status: 'approved',
+      reasonCode: 'TOPIC_FIT',
+      reasonText: null,
+      reviewedBy: 'synthetic-admin',
+      ...overrides,
+    }
+  }
+
+  async function latestOf(id: string) {
+    const { channels } = await repository.loadPreview()
+    return channels.find((channel) => channel.channelId === id)?.humanReview
+  }
 
   beforeEach(async () => {
-    await repository.upsertChannels([evaluated({ id: channelId })], T1)
+    await seedChannels([evaluated({ id: channelId })], T1)
   })
 
   it('새 판정은 기존 행을 고치지 않고 이력에 추가되며, 프리뷰는 채널별 최신 판정 하나만 준다(없으면 null)', async () => {
-    await repository.upsertChannels([evaluated({ id: 'UC_fake_unreviewed' })], T1)
+    await seedChannels([evaluated({ id: 'UC_fake_unreviewed' })], T1)
     const first = await repository.addHumanLabel(label())
     const second = await repository.addHumanLabel(
       label({ status: 'on_hold', reasonCode: null, reasonText: '합성 메모' }),
@@ -649,8 +613,9 @@ describe('관리자 판정 이력(discovery.human_labels)', () => {
   })
 
   it('DB 제약이 빈 사유·공백 사유·상태와 맞지 않는 사유·알 수 없는 값·requestKey 중복을 거절한다', async () => {
-    const insert = (values: Partial<typeof humanLabels.$inferInsert>) =>
-      db.insert(humanLabels).values({ ...label(), ...values })
+    function insert(values: Partial<typeof humanLabels.$inferInsert>) {
+      return db.insert(humanLabels).values({ ...label(), ...values })
+    }
     const invalid = [
       { reasonCode: null, reasonText: null },
       { reasonCode: null, reasonText: '   ' },
@@ -669,7 +634,7 @@ describe('관리자 판정 이력(discovery.human_labels)', () => {
   })
 
   it('이력은 최신순(같은 시각이면 나중 행 먼저)이고 상한을 넘으면 최신 limit건만, 후보가 없으면 null·이력이 없으면 빈 배열이다', async () => {
-    await repository.upsertChannels([evaluated({ id: 'UC_fake_no_labels' })], T1)
+    await seedChannels([evaluated({ id: 'UC_fake_no_labels' })], T1)
     const same = new Date('2026-12-06T00:00:00.000Z')
     const values = [
       { status: 'approved', reasonText: 'a', createdAt: new Date('2026-12-05T00:00:00.000Z') },
@@ -702,7 +667,7 @@ describe('관리자 판정 이력(discovery.human_labels)', () => {
       'UC_t_same_time',
       'UC_t_no_playlist',
     ]
-    await repository.upsertChannels(
+    await seedChannels(
       [
         ...ids.map((id) => evaluated({ id, uploads: `UU${id.slice(2)}` })),
         // 1차 reject는 관리자가 보류로 판정해도 대상이 아니다
@@ -715,7 +680,9 @@ describe('관리자 판정 이력(discovery.human_labels)', () => {
       .set({ uploadsPlaylistId: null })
       .where(eq(channelCandidates.channelId, 'UC_t_no_playlist'))
 
-    const day = (n: number) => new Date(`2026-12-0${n}T00:00:00.000Z`)
+    function day(n: number) {
+      return new Date(`2026-12-0${n}T00:00:00.000Z`)
+    }
     const history: [string, 'approved' | 'on_hold' | 'rejected', Date][] = [
       ['UC_t_hold', 'on_hold', day(1)],
       ['UC_t_approved', 'approved', day(1)],
@@ -761,7 +728,7 @@ describe('관리자 판정 이력(discovery.human_labels)', () => {
         },
       }),
     )
-    const countPreviewQueries = async () => {
+    async function countPreviewQueries() {
       queries = 0
       await counted.loadPreview()
       return queries
@@ -772,7 +739,7 @@ describe('관리자 판정 이력(discovery.human_labels)', () => {
     const single = await countPreviewQueries()
 
     // 여러 채널: 이력 여러 건·없음 섞기
-    await repository.upsertChannels(
+    await seedChannels(
       ['UC_fake_q1', 'UC_fake_q2', 'UC_fake_q3', 'UC_fake_q4'].map((id) => evaluated({ id })),
       T1,
     )
@@ -786,10 +753,7 @@ describe('관리자 판정 이력(discovery.human_labels)', () => {
   })
 
   it('프리뷰의 이력 건수는 채널별로 정확하고 이력이 없는 채널은 0이다', async () => {
-    await repository.upsertChannels(
-      [evaluated({ id: 'UC_fake_two' }), evaluated({ id: 'UC_fake_zero' })],
-      T1,
-    )
+    await seedChannels([evaluated({ id: 'UC_fake_two' }), evaluated({ id: 'UC_fake_zero' })], T1)
     for (let i = 0; i < 3; i += 1) await repository.addHumanLabel(label())
     for (let i = 0; i < 2; i += 1)
       await repository.addHumanLabel(label({ channelId: 'UC_fake_two' }))
@@ -802,7 +766,7 @@ describe('관리자 판정 이력(discovery.human_labels)', () => {
 
   it('후보 재수집·재평가는 관리자 판정을 바꾸지 않는다', async () => {
     await repository.addHumanLabel(label({ status: 'rejected', reasonCode: 'TOPIC_MISMATCH' }))
-    await repository.upsertChannels([evaluated({ id: channelId, subscriberCount: '99' }, T2)], T2)
+    await seedChannels([evaluated({ id: channelId, subscriberCount: '99' }, T2)], T2)
     expect((await selectChannel(channelId))?.decision).toBe('reject')
     const stored = await repository.listForReevaluation()
     await repository.updateEvaluations(
@@ -818,3 +782,59 @@ describe('관리자 판정 이력(discovery.human_labels)', () => {
     })
   })
 })
+
+function evaluated(options: ChannelOptions, evaluatedAt = T1): EvaluatedChannel {
+  return { ...evaluateChannel(syntheticChannel(options)), ruleVersion: RULE_VERSION, evaluatedAt }
+}
+
+function video(videoId: string, day: number | null, title = `합성 ${videoId}`): RecentVideo {
+  return {
+    videoId,
+    title,
+    description: `${videoId} 설명`,
+    publishedAt: day === null ? null : `2026-11-${String(day).padStart(2, '0')}T00:00:00.000Z`,
+    thumbnailUrl: null,
+  }
+}
+
+function summary(evaluatedCount: number): RunSuccessSummary {
+  return {
+    searchCount: evaluatedCount + 1,
+    uniqueChannelCount: evaluatedCount + 1,
+    evaluatedCount,
+    estimatedQuotaUnits: 101,
+  }
+}
+
+/** 실행 시작 + 성공 기록으로 후보를 쓰고(수집 명령과 같은 경로) 실제로 쓴 행 수를 돌려준다 */
+async function seedChannels(channels: EvaluatedChannel[], fetchedAt: Date): Promise<number> {
+  const runId = await repository.startRun('합성 시드')
+  const counts = await repository.saveFetchResult(
+    runId,
+    channels,
+    fetchedAt,
+    summary(channels.length),
+  )
+  return counts.inserted + counts.updated
+}
+
+async function selectChannel(channelId: string) {
+  const rows = await db
+    .select()
+    .from(channelCandidates)
+    .where(eq(channelCandidates.channelId, channelId))
+  return rows[0]
+}
+
+async function selectRun(id: string) {
+  return (await db.select().from(runs).where(eq(runs.id, id)))[0]
+}
+
+async function candidateCount(): Promise<number> {
+  const { rows } = await pool.query('SELECT count(*)::int AS n FROM discovery.channel_candidates')
+  return rows[0].n
+}
+
+function labelRows() {
+  return db.select().from(humanLabels).orderBy(asc(humanLabels.id))
+}

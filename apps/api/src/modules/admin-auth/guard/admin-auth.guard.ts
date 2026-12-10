@@ -10,15 +10,10 @@ import {
   UnauthorizedException,
 } from '@nestjs/common'
 
-/** 세션 검증기 DI 토큰. 구현(AdminAuthService)은 AdminAuthModule이 전역으로 제공한다. */
-export const ADMIN_SESSION_VERIFIER = Symbol('ADMIN_SESSION_VERIFIER')
-
 export interface AdminSessionVerifier {
   /** 서버가 발급했고 만료·폐기되지 않은 세션 토큰이면 그 세션의 관리자 식별자, 아니면 null */
   getSessionAdmin(token: string): string | null
 }
-
-export const UNAUTHORIZED_MESSAGE = '관리자 로그인이 필요합니다.'
 
 interface HeaderRequest {
   headers: Record<string, string | string[] | undefined>
@@ -30,17 +25,12 @@ interface HeaderResponse {
   setHeader(name: string, value: string): unknown
 }
 
-/** 응답을 어떤 캐시에도 저장하지 않게 한다(인증·관리자 응답) */
-export function setNoStore(response: HeaderResponse): void {
-  response.setHeader('Cache-Control', 'no-store')
-}
+/** 세션 검증기 DI 토큰. 구현(AdminAuthService)은 AdminAuthModule이 전역으로 제공한다. */
+export const ADMIN_SESSION_VERIFIER = Symbol('ADMIN_SESSION_VERIFIER')
 
-/** `Authorization: Bearer <토큰>`에서 토큰만 꺼낸다. 형식이 다르면 null */
-export function bearerToken(header: string | string[] | undefined): string | null {
-  if (typeof header !== 'string') return null
-  const match = /^Bearer ([A-Za-z0-9_-]{16,128})$/.exec(header)
-  return match ? match[1] : null
-}
+const UNAUTHORIZED_MESSAGE = '관리자 로그인이 필요합니다.'
+/** `Authorization: Bearer <세션 토큰>`. 토큰은 서버가 발급한 base64url */
+const ADMIN_BEARER_PATTERN = /^Bearer ([A-Za-z0-9_-]{16,128})$/
 
 /**
  * 유효한 관리자 세션이 없으면 핸들러(데이터 조회) 전에 401로 끝낸다.
@@ -62,7 +52,7 @@ export class AdminAuthGuard implements CanActivate {
     setNoStore(response)
     const request = http.getRequest<HeaderRequest>()
     request.adminId = undefined
-    const token = bearerToken(request.headers.authorization)
+    const token = readBearerToken(request.headers.authorization)
     const adminId = token === null ? null : (this.verifier?.getSessionAdmin(token) ?? null)
     if (adminId !== null) {
       request.adminId = adminId
@@ -71,4 +61,15 @@ export class AdminAuthGuard implements CanActivate {
     response.setHeader('WWW-Authenticate', 'Bearer')
     throw new UnauthorizedException(UNAUTHORIZED_MESSAGE)
   }
+}
+
+/** 응답을 어떤 캐시에도 저장하지 않게 한다(인증·관리자 응답) */
+export function setNoStore(response: HeaderResponse): void {
+  response.setHeader('Cache-Control', 'no-store')
+}
+
+/** `Authorization: Bearer <토큰>`에서 토큰만 꺼낸다. 형식이 다르면 null */
+export function readBearerToken(header: string | string[] | undefined): string | null {
+  if (typeof header !== 'string') return null
+  return ADMIN_BEARER_PATTERN.exec(header)?.[1] ?? null
 }

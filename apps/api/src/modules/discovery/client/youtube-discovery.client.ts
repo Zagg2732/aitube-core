@@ -1,9 +1,6 @@
 import type { RecentVideo } from '@aitube/contracts'
 import type { YouTubeChannel, YouTubePlaylistItem, YouTubeSearchItem } from './youtube.types.js'
 
-const BASE_URL = 'https://www.googleapis.com/youtube/v3'
-const MAX_CHANNEL_IDS = 50
-
 /** list 응답 원형(가공 전 본문 전체). */
 export interface YouTubeListResponse<T> {
   items: T[]
@@ -17,26 +14,6 @@ export interface FetchedList<T> {
   data: YouTubeListResponse<T>
   fetchedAt: Date
 }
-
-/**
- * playlistItems 항목 1개 → 최근 영상 1편(videoId 없으면 null).
- * 게시일은 영상 게시일(videoPublishedAt) 우선, 썸네일은 medium ?? default.
- */
-export function toRecentVideo(item: YouTubePlaylistItem): RecentVideo | null {
-  const videoId = item.contentDetails?.videoId
-  if (!videoId) return null
-  const snippet = item.snippet
-  return {
-    videoId,
-    title: snippet?.title || '(제목 없음)',
-    description: snippet?.description ?? '',
-    publishedAt: item.contentDetails?.videoPublishedAt ?? snippet?.publishedAt ?? null,
-    thumbnailUrl: snippet?.thumbnails?.medium?.url ?? snippet?.thumbnails?.default?.url ?? null,
-  }
-}
-
-/** 403 quotaExceeded. 호출 측이 즉시 중단할지 판단할 수 있게 구분한다. */
-export class YouTubeQuotaExceededError extends Error {}
 
 /** 가공 전 원본 응답 1건. API 키와 요청·응답 헤더는 담지 않는다(body의 키 문자열은 [REDACTED]). */
 export interface RawLogEntry {
@@ -56,6 +33,33 @@ export interface RawLogSink {
   save(entry: RawLogEntry): Promise<void>
 }
 
+/**
+ * 명령 실행 시점에 API 키로 클라이언트를 만드는 팩토리(DI 토큰 YOUTUBE_CLIENT_FACTORY).
+ * 키는 HTTP 부팅에 필요 없으므로 provider 생성 때가 아니라 수집 명령이 시작할 때 읽는다. 테스트는 가짜로 바꾼다.
+ */
+export type YouTubeClientFactory = (
+  apiKey: string,
+  sink: RawLogSink,
+) => Pick<YouTubeDiscoveryClient, 'searchChannels' | 'getChannels' | 'getRecentUploads'>
+
+type JsonRecord = Record<string, unknown>
+
+export const YOUTUBE_CLIENT_FACTORY = Symbol('YOUTUBE_CLIENT_FACTORY')
+
+const BASE_URL = 'https://www.googleapis.com/youtube/v3'
+/** search.list·channels.list 한 페이지 최대 건수 */
+const SEARCH_PAGE_SIZE = '50'
+/** 최근 업로드는 1페이지 10편만 본다 */
+const RECENT_UPLOADS_PAGE_SIZE = '10'
+/** 헤더 값으로 보낼 수 있는 키 형식(보이는 ASCII). 어긋나면 키 원문 없이 시작 단계에서 거절한다. */
+const API_KEY_FORMAT = /^[\x21-\x7E]+$/
+const REDACTED = '[REDACTED]'
+const QUOTA_EXCEEDED_STATUS = 403
+const UNTITLED_VIDEO = '(제목 없음)'
+
+/** 403 quotaExceeded. 호출 측이 즉시 중단할지 판단할 수 있게 구분한다. */
+export class YouTubeQuotaExceededError extends Error {}
+
 /** 원본 저장 실패. 호출 측이 API 오류와 구분해 즉시 중단할 수 있게 한다. */
 export class RawLogSaveError extends Error {}
 
@@ -64,9 +68,6 @@ export class RawLogSaveError extends Error {}
  * RawLogSaveError를 상속하므로 호출 측의 같은 중단 조건(instanceof RawLogSaveError)에 걸린다.
  */
 export class RawLogIncompleteError extends RawLogSaveError {}
-
-/** 헤더 값으로 보낼 수 있는 키 형식(보이는 ASCII). 어긋나면 키 원문 없이 시작 단계에서 거절한다. */
-const API_KEY_FORMAT = /^[\x21-\x7E]+$/
 
 /**
  * YouTube Data API v3 live 호출(search.list·channels.list·playlistItems.list). 재시도 없이 실패 즉시 throw한다.
@@ -98,16 +99,13 @@ export class YouTubeDiscoveryClient {
       regionCode: 'KR',
       relevanceLanguage: 'ko',
       topicId: '/m/07c1v',
-      maxResults: '50',
+      maxResults: SEARCH_PAGE_SIZE,
       q: query,
     })
   }
 
-  /** 최대 50개 ID를 1회 호출로 조회한다. */
+  /** 검색 1페이지의 채널 ID(최대 50개)를 1회 호출로 조회한다. */
   getChannels(ids: readonly string[]): Promise<FetchedList<YouTubeChannel>> {
-    if (ids.length > MAX_CHANNEL_IDS) {
-      throw new Error(`channels.list는 한 번에 최대 ${MAX_CHANNEL_IDS}개까지 조회합니다.`)
-    }
     return this.#get('channels', { part: 'snippet,statistics,contentDetails', id: ids.join(',') })
   }
 
@@ -116,7 +114,7 @@ export class YouTubeDiscoveryClient {
     return this.#get('playlistItems', {
       part: 'id,snippet,contentDetails,status',
       playlistId,
-      maxResults: '10',
+      maxResults: RECENT_UPLOADS_PAGE_SIZE,
     })
   }
 
@@ -125,6 +123,7 @@ export class YouTubeDiscoveryClient {
     url.search = new URLSearchParams(params).toString()
     const startedAt = performance.now()
     const fetchedAt = new Date()
+    const redactedParams = redactDeep(params, this.#apiKey) as Record<string, string>
     // 요청 단계(헤더 생성·네트워크) 오류는 키 원문이 섞일 수 있어 치환한 메시지로 새로 만든다(cause 없음).
     // 응답이 없으므로 저장할 원본도 없다.
     let response: Response
@@ -132,7 +131,7 @@ export class YouTubeDiscoveryClient {
       response = await this.#fetchImpl(url, { headers: { 'X-goog-api-key': this.#apiKey } })
     } catch (error) {
       throw new Error(
-        `YouTube ${resource}.list 요청 실패(요청 단계): ${redact(messageOf(error), this.#apiKey)}`,
+        `YouTube ${resource}.list 요청 실패(요청 단계): ${redact(readErrorMessage(error), this.#apiKey)}`,
       )
     }
 
@@ -141,10 +140,10 @@ export class YouTubeDiscoveryClient {
     try {
       text = await response.text()
     } catch (error) {
-      const reason = redact(messageOf(error), this.#apiKey)
+      const reason = redact(readErrorMessage(error), this.#apiKey)
       const saveFailure = await this.#save({
         resource,
-        params: redactDeep(params, this.#apiKey) as Record<string, string>,
+        params: redactedParams,
         status: response.status,
         ok: false,
         body: null,
@@ -159,13 +158,13 @@ export class YouTubeDiscoveryClient {
             : ` (실패 기록 저장도 실패: ${saveFailure}).`),
       )
     }
-    const body = parseJson(text)
+    const body = parseJsonOrText(text)
     const redactedBody = redactDeep(body, this.#apiKey)
 
-    // 1) 오류 메시지 포매팅보다 먼저 저장한다. 키는 디코딩된 값(파싱 결과·params) 기준으로 제거한다.
+    // 1) 오류 메시지를 만들기 전에 원본부터 저장한다. 키는 디코딩된 값(파싱 결과·params) 기준으로 제거한다.
     const saveFailure = await this.#save({
       resource,
-      params: redactDeep(params, this.#apiKey) as Record<string, string>,
+      params: redactedParams,
       status: response.status,
       ok: response.ok,
       body: redactedBody,
@@ -173,10 +172,8 @@ export class YouTubeDiscoveryClient {
       durationMs: Math.round(performance.now() - startedAt),
     })
 
-    // 2) 저장 후에 오류를 만든다. 포매팅은 예외를 내지 않는다(toError 방어 + 실패 시 최소 메시지).
-    const apiError = response.ok ? null : safeToError(resource, response.status, body, this.#apiKey)
-
-    // 3) 저장 실패가 우선. 원본 예외는 cause로 붙이지 않는다(CLI 출력에 비밀이 남지 않게).
+    // 2) 저장 실패가 우선. 원본 예외는 cause로 붙이지 않는다(CLI 출력에 비밀이 남지 않게).
+    const apiError = response.ok ? null : toApiError(resource, response.status, body, this.#apiKey)
     if (saveFailure !== null) {
       throw new RawLogSaveError(
         apiError
@@ -198,15 +195,66 @@ export class YouTubeDiscoveryClient {
       await this.#sink.save(entry)
       return null
     } catch (error) {
-      return redact(messageOf(error), this.#apiKey)
+      return redact(readErrorMessage(error), this.#apiKey)
     }
   }
 }
 
-const messageOf = (error: unknown) => String((error as Error)?.message ?? error)
+export function createYouTubeClient(apiKey: string, sink: RawLogSink): YouTubeDiscoveryClient {
+  return new YouTubeDiscoveryClient(apiKey, sink)
+}
 
-const redact = (text: string, apiKey: string) =>
-  apiKey ? text.replaceAll(apiKey, '[REDACTED]') : text
+/**
+ * playlistItems 항목 1개 → 최근 영상 1편(videoId 없으면 null).
+ * 게시일은 영상 게시일(videoPublishedAt) 우선, 썸네일은 medium ?? default.
+ */
+export function toRecentVideo(item: YouTubePlaylistItem): RecentVideo | null {
+  const videoId = item.contentDetails?.videoId
+  if (!videoId) return null
+  const snippet = item.snippet
+  return {
+    videoId,
+    title: snippet?.title || UNTITLED_VIDEO,
+    description: snippet?.description ?? '',
+    publishedAt: item.contentDetails?.videoPublishedAt ?? snippet?.publishedAt ?? null,
+    thumbnailUrl: snippet?.thumbnails?.medium?.url ?? snippet?.thumbnails?.default?.url ?? null,
+  }
+}
+
+/**
+ * 상태 코드·reason·details reason·Google 오류 message로 오류를 만든다(URL은 싣지 않음).
+ * 본문 형식이 어긋나도 throw하지 않고 아는 필드만 쓴다. message에 키 문자열이 섞여 와도 [REDACTED]로 치환한다.
+ */
+function toApiError(resource: string, status: number, parsed: unknown, apiKey: string): Error {
+  const error = asRecord(asRecord(parsed)?.error)
+  const errors = Array.isArray(error?.errors) ? error.errors : []
+  const reason = asNonEmptyString(asRecord(errors[0])?.reason)
+  if (status === QUOTA_EXCEEDED_STATUS && reason === 'quotaExceeded') {
+    return new YouTubeQuotaExceededError(
+      'YouTube API 일일 쿼터를 초과했습니다(403 quotaExceeded). 쿼터가 초기화된 뒤(태평양 시간 자정) 다시 시도하세요.',
+    )
+  }
+  const details = (Array.isArray(error?.details) ? error.details : [])
+    .map((detail) => asNonEmptyString(asRecord(detail)?.reason))
+    .filter((detail) => detail !== undefined)
+  const message = [
+    `YouTube ${resource}.list 요청 실패: ${status}`,
+    reason,
+    details.length > 0 ? `(${details.join(', ')})` : undefined,
+    asNonEmptyString(error?.message),
+  ]
+    .filter(Boolean)
+    .join(' ')
+  return new Error(redact(message, apiKey))
+}
+
+function readErrorMessage(error: unknown): string {
+  return String((error as Error)?.message ?? error)
+}
+
+function redact(text: string, apiKey: string): string {
+  return text.replaceAll(apiKey, REDACTED)
+}
 
 /** 파싱된 값의 모든 문자열(객체 키 포함)에서 키를 [REDACTED]로 바꾼다. JSON 이스케이프로 온 키도 디코딩 후라 잡힌다. */
 function redactDeep(value: unknown, apiKey: string): unknown {
@@ -221,7 +269,7 @@ function redactDeep(value: unknown, apiKey: string): unknown {
 }
 
 /** JSON이면 파싱 결과, 아니면 원문 문자열(원본 로그에 그대로 남긴다) */
-function parseJson(text: string): unknown {
+function parseJsonOrText(text: string): unknown {
   try {
     return JSON.parse(text)
   } catch {
@@ -229,58 +277,12 @@ function parseJson(text: string): unknown {
   }
 }
 
-const asRecord = (value: unknown): Record<string, unknown> | undefined =>
-  value !== null && typeof value === 'object' && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
+function asRecord(value: unknown): JsonRecord | undefined {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? (value as JsonRecord)
     : undefined
-const asString = (value: unknown): string | undefined =>
-  typeof value === 'string' && value !== '' ? value : undefined
-
-function safeToError(resource: string, status: number, parsed: unknown, apiKey: string): Error {
-  try {
-    return toError(resource, status, parsed, apiKey)
-  } catch {
-    return new Error(`YouTube ${resource}.list 요청 실패: ${status}`)
-  }
 }
 
-/**
- * 상태 코드·reason·details reason·Google 오류 message를 쓴다(URL은 싣지 않음).
- * message에 키 문자열이 섞여 와도 [REDACTED]로 치환한다.
- */
-function toError(resource: string, status: number, parsed: unknown, apiKey: string): Error {
-  const error = asRecord(asRecord(parsed)?.error)
-  const errors = Array.isArray(error?.errors) ? error.errors : []
-  const reason = asString(asRecord(errors[0])?.reason)
-  if (status === 403 && reason === 'quotaExceeded') {
-    return new YouTubeQuotaExceededError(
-      'YouTube API 일일 쿼터를 초과했습니다(403 quotaExceeded). 쿼터가 초기화된 뒤(태평양 시간 자정) 다시 시도하세요.',
-    )
-  }
-  const details = (Array.isArray(error?.details) ? error.details : [])
-    .map((detail) => asString(asRecord(detail)?.reason))
-    .filter((detail) => detail !== undefined)
-  const message = [
-    `YouTube ${resource}.list 요청 실패: ${status}`,
-    reason,
-    details.length > 0 ? `(${details.join(', ')})` : undefined,
-    asString(error?.message),
-  ]
-    .filter(Boolean)
-    .join(' ')
-  return new Error(redact(message, apiKey))
+function asNonEmptyString(value: unknown): string | undefined {
+  return typeof value === 'string' && value !== '' ? value : undefined
 }
-
-/**
- * 명령 실행 시점에 API 키로 클라이언트를 만드는 팩토리(DI 토큰 YOUTUBE_CLIENT_FACTORY).
- * 키는 HTTP 부팅에 필요 없으므로 provider 생성 때가 아니라 수집 명령이 시작할 때 읽는다. 테스트는 가짜로 바꾼다.
- */
-export type YouTubeClientFactory = (
-  apiKey: string,
-  sink: RawLogSink,
-) => Pick<YouTubeDiscoveryClient, 'searchChannels' | 'getChannels' | 'getRecentUploads'>
-
-export const YOUTUBE_CLIENT_FACTORY = Symbol('YOUTUBE_CLIENT_FACTORY')
-
-export const createYouTubeClient: YouTubeClientFactory = (apiKey, sink) =>
-  new YouTubeDiscoveryClient(apiKey, sink)

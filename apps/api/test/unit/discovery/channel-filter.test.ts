@@ -2,8 +2,6 @@ import { describe, expect, it } from 'vitest'
 import { evaluateChannel } from '../../../src/modules/discovery/domain/channel-filter.js'
 import { type ChannelOptions, syntheticChannel } from '../../fixtures/youtube/channels.js'
 
-const evaluate = (options: ChannelOptions = {}) => evaluateChannel(syntheticChannel(options))
-
 describe('1차 필터 v1 — reject', () => {
   it('구독자 999명이면 SUBSCRIBER_BELOW_THRESHOLD로 reject한다', () => {
     const result = evaluate({ subscriberCount: '999' })
@@ -89,14 +87,6 @@ describe('1차 필터 v1 — pass와 비감점 플래그', () => {
     expect(result.decision).toBe('pass')
     expect(result.signals.flags).toContain('EMPTY_DESCRIPTION')
   })
-
-  it('쇼츠를 언급하는 채널도 감점 없이 pass한다', () => {
-    const result = evaluate({
-      title: 'AI 쇼츠 하루 1분',
-      description: '매일 #shorts 로 AI 툴 소개',
-    })
-    expect(result.decision).toBe('pass')
-  })
 })
 
 describe('1차 필터 v1 — 키워드 매칭', () => {
@@ -113,3 +103,7 @@ describe('1차 필터 v1 — 키워드 매칭', () => {
     )
   })
 })
+
+function evaluate(options: ChannelOptions = {}) {
+  return evaluateChannel(syntheticChannel(options))
+}

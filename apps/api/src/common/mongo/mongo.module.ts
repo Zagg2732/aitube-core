@@ -7,6 +7,8 @@ import { ApiConfigModule, MONGO_CONFIG } from '../config/api-config.module.js'
 export const MONGO_CLIENT = Symbol('MONGO_CLIENT')
 /** 접속 URI DI 토큰. 오류 메시지에서 자격 증명을 지울 때 쓴다(출력 금지). */
 export const MONGO_URI = Symbol('MONGO_URI')
+/** 서버 선택 대기 상한: 닿지 않는 Mongo에서 명령이 오래 매달리지 않게 한다 */
+const SERVER_SELECTION_TIMEOUT_MS = 5000
 
 /**
  * 앱 전체가 공유하는 MongoClient 1개.
@@ -20,7 +22,8 @@ export const MONGO_URI = Symbol('MONGO_URI')
     {
       provide: MONGO_CLIENT,
       inject: [MONGO_URI],
-      useFactory: (uri: string) => new MongoClient(uri, { serverSelectionTimeoutMS: 5000 }),
+      useFactory: (uri: string) =>
+        new MongoClient(uri, { serverSelectionTimeoutMS: SERVER_SELECTION_TIMEOUT_MS }),
     },
   ],
   exports: [MONGO_CLIENT, MONGO_URI],

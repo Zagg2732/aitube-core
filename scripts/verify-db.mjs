@@ -1,11 +1,16 @@
-// DB 검증(Ticket 07a·07m): 개발 스택(aitube)과 분리된, 실행마다 고유한 Compose 프로젝트로 postgres·mongo만 띄운다.
-// 순서: 기동(healthy 대기) → api 빌드 → 마이그레이션(dist CLI) → DB 테스트 → 마이그레이션 재실행이 no-op인지 확인 → 정리.
+// DB 검증(npm run verify:db): 개발 스택(aitube)과 분리된, 실행마다 고유한 Compose 프로젝트로 postgres·mongo만 띄운다.
+// 순서: 기동(healthy 대기) → api 빌드 → 마이그레이션(dist CLI) → DB 테스트(test/db/*.db.test.ts) → 마이그레이션 재실행이 no-op인지 확인 → 정리.
 // 격리·정리·신호 처리는 isolated-stack.mjs가 맡는다.
-import { expectedMigrations, freePort, runIsolatedVerify } from './isolated-stack.mjs'
+import {
+  expectedMigrations,
+  findFreePort,
+  runIsolatedVerify,
+  summarizeVitest,
+} from './isolated-stack.mjs'
 
 // 사용자 셸의 비밀번호·접속 URL 변수와 무관하게 이 실행 전용 값으로 고정
-const pgPort = await freePort()
-const mongoPort = await freePort()
+const pgPort = await findFreePort()
+const mongoPort = await findFreePort()
 const password = 'aitube_verify'
 const databaseUrl = `postgres://aitube:${password}@127.0.0.1:${pgPort}/aitube`
 const mongoUri = `mongodb://aitube:${password}@127.0.0.1:${mongoPort}/aitube?authSource=admin`
@@ -23,7 +28,7 @@ await runIsolatedVerify({
     AITUBE_TEST_DATABASE_URL: databaseUrl,
     AITUBE_TEST_MONGODB_URI: mongoUri,
   },
-  steps: ({ compose, npm, migrate, appliedCount }) => [
+  steps: ({ compose, npm, migrate, countAppliedMigrations }) => [
     [
       '(1) postgres·mongo 기동(healthy)',
       async () => {
@@ -42,23 +47,19 @@ await runIsolatedVerify({
       '(3) 마이그레이션 적용(dist/cli.js db:migrate)',
       async () => {
         await migrate()
-        const count = await appliedCount()
+        const count = await countAppliedMigrations()
         return [count === expectedMigrations, `적용 ${count}/${expectedMigrations}`]
       },
     ],
     [
       '(4) DB 테스트(test/db)',
-      async () => {
-        const output = await npm('-w', '@aitube/api', 'test:db')
-        const summary = output.match(/Tests\s+.*$/m)?.[0] ?? '요약 없음'
-        return [true, summary.replace(/\s+/g, ' ')]
-      },
+      async () => [true, summarizeVitest(await npm('-w', '@aitube/api', 'test:db'))],
     ],
     [
       '(5) 마이그레이션 재실행 no-op(dist/cli.js db:migrate)',
       async () => {
         await migrate()
-        const count = await appliedCount()
+        const count = await countAppliedMigrations()
         return [count === expectedMigrations, `적용 ${count}/${expectedMigrations}`]
       },
     ],

@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import { sanitizeMongoMessage } from '../../../src/common/mongo/mongo-error.js'
 
+/** 정제된 오류에 실리면 안 되는 사용자·비밀번호(원문·인코딩) */
+const CREDENTIAL_PATTERN = /synthUser|p@ss\/w0rd|p%40ss%2Fw0rd/
+
 describe('Mongo 오류 메시지 정제(sanitizeMongoMessage)', () => {
   it('다중 호스트 URI에서도 사용자명과 비밀번호(인코딩·디코딩)를 문자열 처리로 치환한다', () => {
     const uri =
@@ -14,7 +17,7 @@ describe('Mongo 오류 메시지 정제(sanitizeMongoMessage)', () => {
 
     const sanitized = sanitizeMongoMessage(message, uri)
 
-    expect(sanitized).not.toMatch(/synthUser|p@ss\/w0rd|p%40ss%2Fw0rd/)
+    expect(sanitized).not.toMatch(CREDENTIAL_PATTERN)
     expect(sanitized).toContain('mongodb://[REDACTED]@h1.invalid:27017,h2.invalid:27018/aitube')
     expect(sanitized).toContain('password [REDACTED]')
   })

@@ -17,19 +17,13 @@
     "verify": "npm run lint && npm run -w @aitube/job-contracts typecheck && npm run -w @aitube/job-contracts test && npm run -w @aitube/api typecheck && npm run -w @aitube/worker typecheck && npm run -w @aitube/web typecheck && npm run -w @aitube/api build && npm run -w @aitube/worker build && npm run -w @aitube/web build && node -e \"for (const f of ['server.js', '.next/static']) require('node:fs').accessSync('apps/web/.next/standalone/apps/web/' + f)\" && npm run -w @aitube/api test && npm run -w @aitube/worker test && npm run -w @aitube/web test",
     "verify:api": "npm run lint && npm run -w @aitube/api typecheck && npm run -w @aitube/api build && npm run -w @aitube/api test",
     "verify:web": "npm run lint && npm run -w @aitube/web typecheck && npm run -w @aitube/web build && node -e \"for (const f of ['server.js', '.next/static']) require('node:fs').accessSync('apps/web/.next/standalone/apps/web/' + f)\" && npm run -w @aitube/web test",
-    "verify:08": "npm run lint && npm run -w @aitube/api typecheck && npm run -w @aitube/web typecheck && npm run -w @aitube/api test -- test/unit/architecture.test.ts test/unit/common/api-config.test.ts test/unit/admin-auth test/http/admin-auth.http.test.ts test/http/discovery.http.test.ts test/http/health.http.test.ts && npm run -w @aitube/web test -- test/unit/architecture.test.ts test/unit/admin-auth test/unit/discovery",
     "infra:up": "docker compose -f infra/compose.yaml up -d --wait",
     "infra:down": "docker compose -f infra/compose.yaml down",
-    "verify:10": "npm run lint && npm run -w @aitube/api typecheck && npm run -w @aitube/web typecheck && npm run -w @aitube/api test -- test/unit/architecture.test.ts test/unit/discovery test/http/discovery.http.test.ts test/http/admin-auth.http.test.ts && npm run -w @aitube/web test -- test/unit/architecture.test.ts test/unit/discovery test/unit/admin-auth",
-    "verify:11": "npm run lint && npm run -w @aitube/api typecheck && npm run -w @aitube/web typecheck && npm run -w @aitube/api test -- test/unit/architecture.test.ts test/unit/discovery test/http/discovery.http.test.ts test/http/admin-auth.http.test.ts && npm run -w @aitube/web test -- test/unit/architecture.test.ts test/unit/discovery test/unit/admin-auth",
-    "verify:12": "npm run lint && npm run -w @aitube/job-contracts typecheck && npm run -w @aitube/job-contracts test && npm run -w @aitube/api typecheck && npm run -w @aitube/api test -- test/unit/architecture.test.ts test/unit/pipeline test/http/pipeline.http.test.ts test/http/admin-auth.http.test.ts",
-    "verify:13": "npm run lint && npm run -w @aitube/job-contracts typecheck && npm run -w @aitube/job-contracts test && npm run -w @aitube/api typecheck && npm run -w @aitube/api test -- test/unit/architecture.test.ts test/unit/dependency-injection.test.ts test/unit/main.test.ts test/unit/common/api-config.test.ts test/unit/pipeline test/http/pipeline.http.test.ts && node scripts/verify-queue.mjs",
-    "verify:14": "npm run lint && npm run -w @aitube/job-contracts typecheck && npm run -w @aitube/job-contracts test && npm run -w @aitube/api typecheck && npm run -w @aitube/api test -- test/unit/architecture.test.ts test/unit/dependency-injection.test.ts test/unit/cli.test.ts test/unit/common/api-config.test.ts test/unit/pipeline test/http/pipeline-internal.http.test.ts test/http/pipeline.http.test.ts && node scripts/verify-lease.mjs",
-    "verify:15": "npm run lint && npm run -w @aitube/job-contracts typecheck && npm run -w @aitube/job-contracts test && npm run -w @aitube/api typecheck && npm run -w @aitube/api test -- test/unit/architecture.test.ts test/unit/dependency-injection.test.ts test/unit/cli.test.ts test/unit/main.test.ts test/unit/pipeline test/http/pipeline-complete.http.test.ts test/http/pipeline-internal.http.test.ts test/http/pipeline.http.test.ts && node scripts/verify-completion.mjs",
     "verify:compose": "node scripts/verify-compose.mjs",
     "db:generate": "npm run -w @aitube/api db:generate",
     "db:migrate": "npm run -w @aitube/api build && node --env-file-if-exists=.env.local apps/api/dist/cli.js db:migrate",
-    "verify:db": "node scripts/verify-db.mjs"
+    "verify:db": "node scripts/verify-db.mjs",
+    "verify:queue": "node scripts/verify-queue.mjs"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.9",

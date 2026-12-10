@@ -11,6 +11,7 @@ import type { WorkerConfig } from '../../common/config/worker-config.js'
 import { WORKER_CONFIG, WORKER_VERSION } from '../../common/config/worker-config.module.js'
 
 /** 대기 타이머 주기. 값 자체는 의미 없고 이벤트 루프를 붙잡는 용도다 */
+// biome-ignore lint/style/noMagicNumbers: 이름 상수의 단위 계산(code-style 3.7 준수)
 const IDLE_INTERVAL_MS = 60 * 60_000
 
 /**

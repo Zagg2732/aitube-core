@@ -49,6 +49,7 @@ export type ApiConfigFeature = keyof typeof PROVIDERS
  * 그래서 db:migrate 컨텍스트는 HTTP·Mongo·YouTube 설정을 만들지 않고, 각 설정은 그 컨텍스트가 만들어질 때 한 번 읽힌다.
  */
 @Module({})
+// biome-ignore lint/complexity/noStaticOnlyClass: Nest 동적 모듈은 static forFeature를 가진 @Module 클래스여야 한다
 export class ApiConfigModule {
   static forFeature(...features: ApiConfigFeature[]): DynamicModule {
     const providers = features.map((feature) => PROVIDERS[feature])

@@ -24,7 +24,23 @@
       }
     },
     {
-      // API 테스트의 합성 컨트롤러 파라미터 데코레이터(@Body 등) 허용
+      // 시험: describe → it 두 단계는 Vitest 구조라 콜백 중첩 한도에 더하고(본문은 src와 같은 2단계),
+      // 시험 데이터 숫자는 code-style.md 3.7 예외라 noMagicNumbers를 끈다
+      "includes": ["**/test/**"],
+      "linter": {
+        "rules": {
+          "complexity": {
+            "noExcessiveNestedCallbacks": { "level": "error", "options": { "max": 4 } }
+          },
+          "style": {
+            "noMagicNumbers": "off"
+          }
+        }
+      }
+    },
+    {
+      // API 테스트의 합성 컨트롤러 파라미터 데코레이터(@Body 등) 허용.
+      // 같은 파일에 맞는 뒤 override가 parser 옵션을 되돌리므로 시험 공통 override보다 뒤에 둔다
       "includes": ["apps/api/test/**"],
       "javascript": {
         "parser": {
@@ -95,7 +111,26 @@
   "linter": {
     "enabled": true,
     "rules": {
-      "preset": "recommended"
+      "preset": "recommended",
+      // docs/standards/code-style.md §4 강제 방식 표의 규칙
+      "performance": {
+        "useTopLevelRegex": "error"
+      },
+      "complexity": {
+        "noExcessiveNestedCallbacks": { "level": "error", "options": { "max": 2 } }
+      },
+      "style": {
+        "noNestedTernary": "error",
+        "noUselessElse": "error",
+        "useImportsFirst": "error",
+        "noMagicNumbers": "error"
+      },
+      "nursery": {
+        "useStringStartsEndsWith": "error",
+        "noExcessiveNestedBlocks": { "level": "error", "options": { "max": 2 } },
+        "useConsistentFunctionStyle": { "level": "error", "options": { "style": "declaration" } },
+        "useConsistentBooleanName": "error"
+      }
     }
   },
 

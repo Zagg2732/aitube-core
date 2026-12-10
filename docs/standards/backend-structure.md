@@ -234,15 +234,16 @@ apps/api/
 | `JobApiError`·실행 오류 등 그 밖의 예외 | 같은 간격으로 미룸 + 오류 로그                                                                                |
 
 - **잡 실행**: `JOB_RUNNER`는 `client/job-process.client.ts`의 `ChildProcessJobRunner`다. 잡마다 워커 소유 진입점(`JOB_CHILD_ENTRY`, 기본은 빌드된 `dist/modules/job/client/job-child.js`)을 `fork(…, { detached: true })`로 띄워 자식을 새 프로세스 그룹의 리더로 만든다.
-  - 자식 입력·출력: 부모는 IPC로 `{ kind, params, videoId, jobKey }`만 보내고, 자식은 결과 객체 하나를 IPC로 돌려준다. lease 토큰·워커 토큰은 자식에 가지 않는다(digest 계산과 complete는 부모가 한다).
+  - 자식 입력·출력: 부모는 IPC로 `{ kind, params, videoId, jobKey, outputDir }`만 보내고, 자식은 결과 객체 하나를 IPC로 돌려준다. lease 토큰·워커 토큰은 자식에 가지 않는다(digest 계산과 complete는 부모가 한다).
   - 실행기: 설정 `WORKER_EXECUTOR`를 자식의 첫 인자로 넘긴다. `fake`는 계약 결과 스키마를 통과하는 합성 결과를 만드는 가짜 실행기다(감독·제출 흐름 확인용, 운영 사용 금지). 비어 있으면 자식은 실행하지 않고 0이 아닌 코드로 끝나 잡이 미뤄진다(가짜 결과가 저장되지 않게 명시해야만 실행). 실제 yt2script 실행기는 Ticket 17·18이다.
+  - 작업 폴더(`client/job-scratch-dir.ts`): 잡마다 `<WORKER_SCRATCH_ROOT>/g<세대>-e<lease_epoch>-<jobHash>`(`jobHash` = sha256(jobKey) hex 앞 16자)를 권한 0700으로 만들어 IPC `outputDir`과 자식 cwd로 준다. 잡 처리가 끝나면(성공은 complete 뒤, 미룸도 같다) 영수증 여부와 관계없이 통째로 지우고, 삭제 실패는 경고 로그만 남긴다. 기동 때(`onModuleInit`, 큐 소비 시작 전) 루트가 없으면 0700으로 만들고 `realpath`로 한 번 해석한 경로를 조회·삭제·잡 폴더 생성에 모두 쓴다. 루트 바로 아래에서 이름이 `g<숫자>-e<숫자>-<16자 소문자 hex>` 형식인 폴더만 지운다(이전 실행이 남긴 폴더). 그 밖의 파일·폴더는 건드리지 않는다(루트를 잘못 지정해도 사용자 파일을 지우지 않게).
   - 자식 환경: 설정 모듈이 만든 최소 환경(`PATH`·`HOME`·`TMPDIR`·`LANG` 중 있는 것)만 넘긴다. 워커 토큰·Redis URL은 자식과 손자에게 가지 않는다.
   - heartbeat: claim 때 lease 남은 시간을 계약 `HEARTBEAT_INTERVAL_DIVISOR`로 나눈 간격마다 보낸다(앞 요청이 끝난 뒤 다음 간격을 센다). 결과에 따른 분기는 없다. `extended`가 아닌 결과와 클라이언트 오류는 jobKey·세대·결과 종류만 경고 로그로 남기고, lease를 잃어도 자식은 deadline까지 돈다(정합성은 complete의 epoch·토큰 확인이 지킨다).
-  - deadline: claim 응답 `deadlineAt`을 넘기면 프로세스 그룹에 SIGTERM(`process.kill(-pid)`), 5초(`TERMINATE_GRACE_MS`) 안에 자식이 끝나지 않으면 SIGKILL을 보낸다.
-  - 결과: 자식이 끝나면 heartbeat·타이머를 멈추고, 남은 손자가 없도록 그룹에 SIGKILL을 한 번 더 보낸 뒤(이미 비었으면 ESRCH 무시) IPC 채널까지 닫히기(`close`)를 기다린다. 비0·신호·deadline 종료는 오류를 던진다(위 표의 실행 오류로 미룸). 코드 0이면 받은 결과로 `resultDigest(result)`를 계산해 claim의 세대·epoch·lease 토큰과 함께 complete를 보낸다. 200(영수증)이면 정상 반환해 ACK하고, 그 밖의 응답(거절·401·unavailable)과 클라이언트 오류는 오류로 미룬다(다음 claim이 판정한다). 응답별 분기와 complete 재전송은 없다.
-  - 워커 종료 중에는 진행 중 잡(자식)을 기다린다. launchd 강제 종료 때 별도 그룹의 자식이 남는 문제는 16f에서 다룬다. Windows 트리 종료는 다루지 않는다.
+  - deadline·종료 신호: claim 응답 `deadlineAt`을 넘기거나 `run`의 `signal`(워커 종료 신호)이 abort되면 프로세스 그룹에 SIGTERM(`process.kill(-pid)`), 5초(`TERMINATE_GRACE_MS`) 안에 자식이 끝나지 않으면 SIGKILL을 보낸다. 둘이 겹치면 먼저 온 것 하나만 이 절차를 시작한다. 자식 기동 전에 이미 abort됐으면(claim 중 종료 신호) 기동 직후 같은 절차로 끝낸다.
+  - 결과: 자식이 끝나면 heartbeat·타이머를 멈추고, 남은 손자가 없도록 그룹에 SIGKILL을 한 번 더 보낸 뒤(이미 비었으면 ESRCH 무시) IPC 채널까지 닫히기(`close`)를 기다린다. 비0·신호·deadline·종료 신호 종료는 오류를 던진다(위 표의 실행 오류로 미룸, complete 없음). 코드 0이면 받은 결과로 `resultDigest(result)`를 계산해 claim의 세대·epoch·lease 토큰과 함께 complete를 보낸다. 200(영수증)이면 정상 반환해 ACK하고, 그 밖의 응답(거절·401·unavailable)과 클라이언트 오류는 오류로 미룬다(다음 claim이 판정한다). 응답별 분기와 complete 재전송은 없다.
+  - Windows 트리 종료는 다루지 않는다.
 - **lock·stalled**: `lockDuration` 60초(api `LEASE_TTL_MS` 기본값과 같다, 살아 있는 동안 BullMQ가 절반마다 연장), `maxStalledCount`는 사실상 무제한(`Number.MAX_SAFE_INTEGER`)이다. 프로세스 중단·잠자기로 lock이 끊기면 같은 jobId(같은 세대)가 재전달되고 claim이 같은 세대 재claim이나 423으로 흡수한다. claim 200마다 DB attempt가 오르지만 현재 claim은 attempt 상한으로 거절하지 않는다(반복 실패 상한 정책은 Ticket 19).
-- **종료**: SIGTERM·SIGINT에 새 잡 수신을 멈추고 진행 중 잡을 기다린 뒤 Redis를 닫고 코드 0으로 끝난다. Redis에 한 번도 연결되지 못했으면(받은 잡이 없다) BullMQ의 잡 대기가 끝나지 않으므로 기다리지 않고 닫는다.
+- **종료**: SIGTERM·SIGINT에 새 잡 수신을 멈추고, 큐 소비자(`JobQueueConsumer.close()`)가 handler의 `signal`을 abort해 진행 중 잡의 자식 트리를 위 **잡 실행** 절차로 끝낸다. 그 잡은 complete 없이 미룬 뒤(작업 폴더 삭제) Redis를 닫고 코드 0으로 끝난다. Redis에 한 번도 연결되지 못했으면(받은 잡이 없다) BullMQ의 잡 대기가 끝나지 않으므로 기다리지 않고 닫는다.
 - 로그에는 jobKey·세대·결과·지연 시각만 싣는다(워커 토큰·lease 토큰·Redis URL 없음, Redis 오류는 코드만).
 - **설정**: `src/common/config/worker-config.ts`가 `process.env`와 `process.loadEnvFile`을 쓰는 유일한 위치다. `WorkerConfigModule`이 `WORKER_CONFIG`·`WORKER_VERSION`을 제공한다. 워커는 역할이 하나라 설정 전체를 기동 때 한 번에 검증한다(fail-closed). 오류 메시지에는 변수 이름과 허용 형식만 싣는다(값·파일 경로 없음).
 
@@ -254,9 +255,10 @@ apps/api/
 | `WORKER_API_TIMEOUT_MS` | api 요청 하나(claim·heartbeat·complete)의 시간 상한(`AbortSignal.timeout`, 본문 읽기 포함). 비면 10000, 1000~60000 정수                                                                                |
 | `REDIS_URL`             | 필수(기본값 없음). 호스트가 있는 소문자 스킴 `redis://`·`rediss://` URL(대문자 등 그 밖의 스킴 거절). 설정 경계에서 파싱해 틀리면 원문 없이 거절한다. 큐 소비자가 기동 뒤 연결한다. 로그에 싣지 않는다 |
 | `WORKER_RETRY_DELAY_MS` | 잡 미룸 기본 간격(api 장애·클라이언트 오류·실행 오류). 비면 15000, 1000~600000 정수. 실제 지연은 지터 0~50%를 더한다                                                                                   |
-| `WORKER_SCRATCH_ROOT`   | 필수. 절대 경로. 기동 때 만들지 않는다                                                                                                                                                                 |
+| `WORKER_SCRATCH_ROOT`   | 필수. 절대 경로. 없으면 기동 때 0700으로 만든다. 잡 작업 폴더의 루트(위 **잡 실행**의 작업 폴더)                                                                                                       |
 | `WORKER_EXECUTOR`       | 선택. 자식 실행기. 비면 자식이 실행하지 않고 0이 아닌 코드로 끝난다. 현재 허용 값은 `fake`(가짜 실행기)뿐이고 그 밖의 값은 기동 실패                                                                   |
 
+- **상시 실행(launchd)**: 예시 `apps/worker/launchd/local.aitube.worker.plist`(`RunAtLoad`·`KeepAlive`, `ExitTimeOut` 90초, 로그 파일 경로, 비밀 없는 `PATH`·`LANG`만). 비밀은 기본 env 파일에서 읽는다. 설치·재시작·제거 절차와 절전 방지는 [`apps/worker/AGENTS.md`](../../apps/worker/AGENTS.md)에 있고, 설치는 사용자가 한다. `ExitTimeOut` 90초는 진행 중 claim·complete 응답 대기(`WORKER_API_TIMEOUT_MS` 최대 60초)와 자식 유예 5초를 덮고, Redis 단절로 미룸 기록·연결 종료가 끝나지 않는 종료는 SIGKILL로 회수한다.
 - **env 파일 권한**: 파일이 있으면 일반 파일이고 권한이 0600 이하여야 읽는다. 그룹·기타 권한이나 소유자 실행 비트가 있으면 읽기 전에 기동 실패한다. 파일이 없으면 프로세스 환경만 쓰고, 둘 다 있으면 프로세스 환경이 파일보다 우선한다(`process.loadEnvFile`은 이미 있는 변수를 덮어쓰지 않음).
 - **비밀 위치**: 워커 비밀은 저장소의 `.env*`가 아니라 저장소 밖 env 파일에 둔다. dotenv 같은 의존성 없이 Node 내장 `process.loadEnvFile`로 읽는다.
 - **테스트**: `test/unit`과 `test/queue`를 둔다. `dist/main.js`를 자식 프로세스로 띄우는 시험이 있어 `test`·`test:queue` 스크립트는 먼저 빌드한다. `test/queue/*.queue.test.ts`는 실제 Redis(격리 Compose)와 로컬 가짜 api로 큐 소비를 시험하며 `npm run verify:queue`로만 실행한다(`vitest.queue.config.ts`, 기본 `test`에서 제외). env 파일과 HOME은 OS 임시 디렉터리에만 만들고, 실제 `~/.config/aitube-worker`를 만들거나 고치지 않는다.

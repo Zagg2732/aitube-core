@@ -1,8 +1,9 @@
 // 잡 실행기(ChildProcessJobRunner): 실제 자식 프로세스로 감독과 결과 제출을 확인한다.
-// - 감독: fixture 자식(손자 하나를 띄운다)으로 종료 결과, deadline 초과 시 프로세스 그룹 종료(SIGTERM, 무시하면 SIGKILL),
-//   실행 중 heartbeat, 자식 최소 환경
+// - 감독: fixture 자식(작업 폴더에 파일을 쓰고 손자 하나를 띄운다)으로 종료 결과, deadline 초과·종료 신호 시 프로세스 그룹 종료
+//   (SIGTERM, 무시하면 SIGKILL), 실행 중 heartbeat, 자식 최소 환경, 잡별 작업 폴더(이름·권한·cwd, 처리 뒤 삭제)
 // - 제출: 빌드된 기본 진입점(dist job-child.js)의 가짜 실행기 결과 → digest·complete, complete 결과에 따른 반환·오류
-import { readFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { mkdirSync, readdirSync, readFileSync, realpathSync } from 'node:fs'
 import path from 'node:path'
 import {
   type ClaimGranted,
@@ -22,6 +23,7 @@ import {
 import { WORKER_CONFIG } from '../../../src/common/config/worker-config.module.js'
 import { JobApiClient } from '../../../src/modules/job/client/job-api.client.js'
 import {
+  type ChildProcessJobRunner,
   JOB_CHILD_ENTRY,
   TERMINATE_GRACE_MS,
 } from '../../../src/modules/job/client/job-process.client.js'
@@ -57,11 +59,14 @@ const receipt = {
 }
 
 let dir: string
+let scratchRoot: string
 let heartbeat: ReturnType<typeof vi.fn<JobApiClient['heartbeat']>>
 let complete: ReturnType<typeof vi.fn<JobApiClient['complete']>>
 
 beforeEach(() => {
   dir = makeTempDir()
+  scratchRoot = path.join(dir, 'scratch')
+  mkdirSync(scratchRoot)
   vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => {})
   heartbeat = vi.fn<JobApiClient['heartbeat']>()
   complete = vi.fn<JobApiClient['complete']>().mockImplementation(async (jobKey, request) => ({
@@ -85,24 +90,40 @@ afterEach(() => {
 })
 
 describe('잡 실행기: 자식 프로세스 감독', () => {
-  it('자식이 코드 0으로 끝나면 정상 반환하고 손자도 남기지 않는다', async () => {
+  it('자식이 코드 0으로 끝나면 영수증을 받고 정상 반환하며, 손자와 (자식이 파일을 쓴) 작업 폴더를 남기지 않는다', async () => {
     const runner = await createFixtureRunner('exit-0')
     await expect(
       runner.run(createLease(FAR_MS, FAR_MS), new AbortController().signal),
     ).resolves.toBeUndefined()
     await expectAllGone()
+    expect(readdirSync(scratchRoot)).toEqual([])
   })
 
-  it('자식이 0이 아닌 코드로 끝나면 complete 없이 오류를 던지고 남은 손자를 끝낸다', async () => {
+  it('자식이 0이 아닌 코드로 끝나면 complete 없이 오류를 던지고(미룸) 남은 손자와 작업 폴더를 지운다', async () => {
     const runner = await createFixtureRunner('exit-1')
     await expect(
       runner.run(createLease(FAR_MS, FAR_MS), new AbortController().signal),
     ).rejects.toThrow('코드 1')
     expect(complete).not.toHaveBeenCalled()
     await expectAllGone()
+    expect(readdirSync(scratchRoot)).toEqual([])
   })
 
-  it('자식은 IPC로 잡 네 필드만 받고, 환경은 허용 목록만, Node 시작 옵션은 물려받지 않는다(감독 프로세스의 워커 토큰·Redis URL 미전달)', async () => {
+  it('잡 작업 폴더는 g<세대>-e<epoch>-<sha256(jobKey) 앞 16자>, 권한 0700이고 자식 cwd와 IPC outputDir이 그 폴더다', async () => {
+    const runner = await createFixtureRunner('exit-0')
+    const lease = createLease(FAR_MS, FAR_MS)
+    await runner.run(lease, new AbortController().signal)
+
+    const received = JSON.parse(readFileSync(path.join(dir, 'pids.child'), 'utf8'))
+    const jobHash = createHash('sha256').update(lease.jobKey).digest('hex').slice(0, 16)
+    // 루트는 기동 때 실제 경로로 해석한다(macOS 임시 디렉터리 /var → /private/var)
+    const expectedDir = path.join(realpathSync(scratchRoot), `g2-e3-${jobHash}`)
+    expect(received.message.outputDir).toBe(expectedDir)
+    expect(received.cwd).toBe(expectedDir)
+    expect(received.cwdMode).toBe(0o700)
+  })
+
+  it('자식은 IPC로 잡 네 필드와 작업 폴더만 받고, 환경은 허용 목록만, Node 시작 옵션은 물려받지 않는다(감독 프로세스의 워커 토큰·Redis URL 미전달)', async () => {
     const workerEnv = {
       ...validWorkerEnv(dir),
       PATH: process.env.PATH ?? '',
@@ -121,6 +142,7 @@ describe('잡 실행기: 자식 프로세스 감독', () => {
       params: lease.params,
       videoId: lease.videoId,
       jobKey: lease.jobKey,
+      outputDir: expect.any(String),
     })
     const childEnvNames = received.envNames.filter(
       (name: string) => !RUNTIME_ENV_NAMES.includes(name) && !name.startsWith('JOB_FIXTURE_'),
@@ -145,6 +167,29 @@ describe('잡 실행기: 자식 프로세스 감독', () => {
     },
     TERMINATE_GRACE_MS + 10_000,
   )
+
+  it('실행 중 종료 신호(signal abort)를 받으면 deadline과 같은 경로로 자식과 손자를 끝내고 complete 없이 오류를 던지며 작업 폴더를 지운다', async () => {
+    const runner = await createFixtureRunner('hang')
+    const shutdown = new AbortController()
+    const running = runner.run(createLease(FAR_MS, FAR_MS), shutdown.signal)
+    await waitForFixturePids()
+    shutdown.abort()
+    await expect(running).rejects.toThrow('종료 신호')
+    expect(complete).not.toHaveBeenCalled()
+    await expectAllGone()
+    expect(readdirSync(scratchRoot)).toEqual([])
+  })
+
+  it('종료 신호가 자식 기동 전에 이미 왔으면(claim 중 SIGTERM) 자식을 바로 끝내고 complete 없이 오류를 던진다', async () => {
+    const runner = await createFixtureRunner('hang')
+    const shutdown = new AbortController()
+    shutdown.abort()
+    await expect(runner.run(createLease(FAR_MS, FAR_MS), shutdown.signal)).rejects.toThrow(
+      '종료 신호',
+    )
+    expect(complete).not.toHaveBeenCalled()
+    expect(readdirSync(scratchRoot)).toEqual([])
+  })
 
   it('실행 중에는 lease로 heartbeat를 보내고, heartbeat가 실패해도 자식을 멈추지 않고 경고만 남긴다', async () => {
     const runner = await createFixtureRunner('exit-0')
@@ -212,16 +257,19 @@ describe('결과 제출: 빌드된 기본 진입점(dist job-child.js)과 comple
   })
 })
 
-/** 실제 JobModule로 실행기를 조립한다(api는 가짜 협력 객체, 자식 진입점은 지정하면 대체) */
+/** 실제 JobModule로 실행기를 조립하고 기동 준비(onModuleInit: 작업 폴더 루트)를 한다(api는 가짜 협력 객체, 자식 진입점은 지정하면 대체) */
 async function createRunner(child: WorkerChildConfig, entry?: string): Promise<JobRunner> {
   let builder = Test.createTestingModule({ imports: [JobModule] })
     .overrideProvider(WORKER_CONFIG)
-    .useValue({ child })
+    .useValue({ child, scratchRoot })
     .overrideProvider(JobApiClient)
     .useValue({ heartbeat, complete })
   if (entry) builder = builder.overrideProvider(JOB_CHILD_ENTRY).useValue(entry)
   const moduleRef = await builder.compile()
-  return moduleRef.get(JOB_RUNNER)
+  const runner = moduleRef.get<ChildProcessJobRunner>(JOB_RUNNER)
+  // init()은 큐 소비(Redis 연결)까지 시작하므로 실행기의 준비 훅만 부른다
+  await runner.onModuleInit()
+  return runner
 }
 
 /** fixture 자식 실행기. fixture의 동작·pid 파일은 자식 환경으로 넘긴다 */
@@ -264,6 +312,15 @@ function readFixturePids(): number[] {
     return readFileSync(path.join(dir, 'pids'), 'utf8').split(' ').map(Number)
   } catch {
     return []
+  }
+}
+
+/** fixture가 자식·손자 pid를 쓸 때까지 기다린다(그때 작업 폴더의 파일도 이미 썼다) */
+async function waitForFixturePids(): Promise<void> {
+  const deadline = Date.now() + GONE_TIMEOUT_MS
+  while (readFixturePids().length < 2) {
+    if (Date.now() > deadline) throw new Error('fixture가 pid를 쓰지 않았습니다.')
+    await new Promise((resolve) => setTimeout(resolve, POLL_INTERVAL_MS))
   }
 }
 

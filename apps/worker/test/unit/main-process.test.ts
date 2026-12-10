@@ -1,8 +1,8 @@
-// 빌드된 워커(dist/main.js)를 자식 프로세스로 실제로 띄운다: 기동 로그 → SIGTERM·SIGINT → 정리 로그 후 코드 0.
+// 빌드된 워커(dist/main.js)를 자식 프로세스로 실제로 띄운다: 기동(작업 폴더 루트 생성)·로그 → SIGTERM·SIGINT → 정리 로그 후 코드 0.
 // HOME을 임시 디렉터리로 바꿔 기본 env 파일 경로(<HOME>/.config/aitube-worker/env)도 함께 검증한다.
 // 실제 사용자 홈은 읽거나 바꾸지 않는다. `npm run -w @aitube/worker test`는 pretest에서 먼저 빌드한다.
 import { type ChildProcess, spawn } from 'node:child_process'
-import { existsSync } from 'node:fs'
+import { existsSync, statSync } from 'node:fs'
 import path from 'node:path'
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import {
@@ -61,8 +61,8 @@ describe('빌드된 워커 프로세스(dist/main.js)', () => {
       expect(run.output()).toContain(`워커 종료(${signal})`)
       expect(run.output()).not.toContain(SYNTH_TOKEN)
       expect(run.output()).not.toContain(SYNTH_REDIS_PASSWORD)
-      // 기동은 작업 루트 폴더를 만들지 않는다(16f)
-      expect(existsSync(path.join(home, 'scratch'))).toBe(false)
+      // 기동은 없는 작업 폴더 루트를 0700으로 만든다
+      expect(statSync(path.join(home, 'scratch')).mode & 0o777).toBe(0o700)
     },
     TIMEOUT_MS * 2,
   )

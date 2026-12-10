@@ -16,7 +16,7 @@ import {
   JobQueueConsumer,
 } from './client/job-queue.client.js'
 
-/** 잡 실행 포트: claim으로 받은 lease로 잡을 실행한다. 정상 반환이면 BullMQ 잡을 ACK한다 */
+/** 잡 실행 포트: claim으로 받은 lease로 잡을 실행한다. 정상 반환이면 BullMQ 잡을 ACK한다. signal은 워커 종료 신호다 */
 export interface JobRunner {
   run(lease: ClaimGranted, signal: AbortSignal): Promise<void>
 }

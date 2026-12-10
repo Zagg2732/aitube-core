@@ -41,7 +41,7 @@ export interface WorkerConfig {
   readonly redis: WorkerRedisConfig
   readonly queue: WorkerQueueConfig
   readonly child: WorkerChildConfig
-  /** 잡 작업 폴더의 루트(절대 경로). 기동 때 만들지 않는다(16f) */
+  /** 잡 작업 폴더의 루트(절대 경로). 없으면 기동 때 잡 실행기가 0700으로 만든다 */
   readonly scratchRoot: string
 }
 

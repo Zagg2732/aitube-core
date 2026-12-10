@@ -15,7 +15,7 @@ export interface DelayDisposition {
 /** 잡 처리 결과: ACK(완료 처리) 또는 미룸 */
 export type JobDisposition = { action: 'ack' } | DelayDisposition
 
-/** 잡 하나를 처리하는 함수. 던지지 않고 결과로 돌려준다 */
+/** 잡 하나를 처리하는 함수. 던지지 않고 결과로 돌려준다. signal은 소비자 종료(close)가 시작되면 abort된다 */
 export type DispatchHandler = (
   payload: DispatchPayload,
   signal: AbortSignal,
@@ -44,6 +44,7 @@ export class JobQueueConsumer {
   #redis: Redis | undefined
   #worker: Worker<DispatchPayload> | undefined
   #closing: Promise<void> | undefined
+  readonly #stopping = new AbortController()
   #lastErrorCode: string | null = null
   #hasConnected = false
 
@@ -63,7 +64,7 @@ export class JobQueueConsumer {
     })
     const worker = new Worker<DispatchPayload>(
       FRESH_QUEUE,
-      (job, token, signal) => applyDisposition(job, token, signal, handler),
+      (job, token) => applyDisposition(job, token, this.#stopping.signal, handler),
       {
         connection: redis,
         concurrency: 1,
@@ -76,13 +77,14 @@ export class JobQueueConsumer {
     this.#worker = worker
   }
 
-  /** 새 잡 수신을 멈추고 진행 중인 잡이 끝나기를 기다린 뒤 연결을 닫는다. 여러 번 불러도 한 번만 닫는다 */
+  /** 새 잡 수신을 멈추고 진행 중인 잡에 종료를 알린 뒤(signal abort) 그 잡이 끝나기를 기다려 연결을 닫는다. 여러 번 불러도 한 번만 닫는다 */
   close(): Promise<void> {
     this.#closing ??= this.#closeWorker()
     return this.#closing
   }
 
   async #closeWorker(): Promise<void> {
+    this.#stopping.abort()
     try {
       // 한 번도 연결되지 않은 Redis에서는 BullMQ의 진행 중 잡 대기가 연결 준비를 기다리며 끝나지 않는다.
       // 그때는 받은 잡이 없으므로 기다리지 않고 닫는다(연결된 뒤의 장애에서는 정상 close가 끝난다)
@@ -104,11 +106,10 @@ export class JobQueueConsumer {
 async function applyDisposition(
   job: Job<DispatchPayload>,
   token: string | undefined,
-  signal: AbortSignal | undefined,
+  signal: AbortSignal,
   handler: DispatchHandler,
 ): Promise<void> {
-  // 매개변수가 셋인 processor에는 BullMQ가 항상 signal을 넘긴다(Worker 생성자의 processor.length 검사)
-  const disposition = await handler(job.data, signal as AbortSignal)
+  const disposition = await handler(job.data, signal)
   if (disposition.action === 'ack') return
   await job.moveToDelayed(disposition.until, token)
   throw new DelayedError()

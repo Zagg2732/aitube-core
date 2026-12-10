@@ -11,7 +11,9 @@ api와 다른 점은 정본 §12에 있다. 요약하면 다음과 같다.
 - 테스트는 `test/unit`과 `test/queue`(실제 Redis 큐 시험, `npm run verify:queue`로만 실행)에 둔다. env 파일은 임시 디렉터리에만 만들고, 실제 `~/.config/aitube-worker`는 만들거나 고치지 않는다.
 - 큐 소비는 잡을 failed로 끝내지 않는다(ACK 또는 미룸). claim 결과별 처리는 정본 §12의 표를 따른다.
 - 잡은 자식 프로세스(새 프로세스 그룹)에서 실행한다. heartbeat·deadline·그룹 종료(SIGTERM → 5초 → SIGKILL) 규칙은 정본 §12의 **잡 실행**을 따른다. 감독 시험의 자식은 `test/fixtures`의 fixture이고, 시험 뒤 자식·손자 프로세스를 남기지 않는다.
-- 자식에는 IPC로 `{ kind, params, videoId, jobKey }`만 보내고(lease·워커 토큰 없음), 환경은 `PATH`·`HOME`·`TMPDIR`·`LANG`만 넘긴다. 자식이 돌려준 결과로 부모가 digest를 계산해 complete를 보내고, 200(영수증)일 때만 BullMQ 잡을 ACK한다.
+- 잡마다 `WORKER_SCRATCH_ROOT` 아래 작업 폴더(`g<세대>-e<lease_epoch>-<jobHash>`, 0700)를 만들어 자식 cwd로 주고 잡 처리가 끝나면 지운다. 기동 때는 이름 형식이 맞는 남은 폴더만 지운다(정본 §12).
+- 자식에는 IPC로 `{ kind, params, videoId, jobKey, outputDir }`만 보내고(lease·워커 토큰 없음), 환경은 `PATH`·`HOME`·`TMPDIR`·`LANG`만 넘긴다. 자식이 돌려준 결과로 부모가 digest를 계산해 complete를 보내고, 200(영수증)일 때만 BullMQ 잡을 ACK한다.
+- 종료 신호(SIGTERM·SIGINT)를 받으면 실행 중 자식 트리를 deadline과 같은 절차(SIGTERM → 5초 → SIGKILL)로 끝내고, complete 없이 잡을 미룬 뒤 코드 0으로 끝난다.
 - 자식 실행기는 `WORKER_EXECUTOR`로 고른다. `fake`(계약 형태 합성 결과)는 흐름 확인용이고, 비면 자식은 실행하지 않고 비0 종료한다. 실제 실행기는 Ticket 17·18이다.
 
 ## 명령 (저장소 루트)
@@ -21,3 +23,25 @@ npm run verify                      # worker typecheck·build·test 포함
 npm run -w @aitube/worker test      # 빌드 후 worker 테스트(dist/main.js 신호 종료 포함)
 npm run verify:queue                # 격리 Redis로 api·worker 큐 테스트(잔여 0 확인)
 ```
+
+## launchd 상시 실행 (설치는 사용자만)
+
+예시 [`launchd/local.aitube.worker.plist`](launchd/local.aitube.worker.plist)를 쓴다. Agent는 `launchctl`을 실행하거나 `~/Library/LaunchAgents`에 접근하지 않고, 예시를 고치면 `plutil -lint`로 형식만 확인한다.
+
+1. 빌드: `npm run -w @aitube/worker build` (워커 코드를 바꾸면 다시 빌드하고 4의 재시작을 한다)
+2. env 파일: `~/.config/aitube-worker/env`에 `AITUBE_API_URL`·`WORKER_TOKEN`·`REDIS_URL`·`WORKER_SCRATCH_ROOT` 등을 두고 `chmod 600`
+3. 설치: 예시를 `~/Library/LaunchAgents/local.aitube.worker.plist`로 복사하고 `/Users/YOU`·node 경로(`which node`)를 실제 절대 경로로 바꾼 뒤
+
+   ```sh
+   mkdir -p ~/Library/Logs/aitube-worker
+   plutil -lint ~/Library/LaunchAgents/local.aitube.worker.plist
+   launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/local.aitube.worker.plist
+   ```
+
+4. 재시작: `launchctl kickstart -k gui/$(id -u)/local.aitube.worker`
+5. 상태·로그: `launchctl print gui/$(id -u)/local.aitube.worker`, `tail -f ~/Library/Logs/aitube-worker/worker.log`
+6. 제거: `launchctl bootout gui/$(id -u)/local.aitube.worker` 뒤 plist 삭제
+
+`KeepAlive`라 401(워커 토큰 폐기)로 끝나도 launchd 기본 간격(10초)으로 다시 뜬다. 토큰을 고칠 때까지 멈추려면 6을 한다.
+
+절전 방지(전원 연결 중 잠자기 끔): `sudo pmset -c sleep 0`

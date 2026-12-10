@@ -2,6 +2,7 @@
 // 감독·제출 규칙(IPC·heartbeat·deadline·그룹 종료·complete)은 docs/standards/backend-structure.md §12가 정본이다.
 import { fork } from 'node:child_process'
 import { once } from 'node:events'
+import { rm } from 'node:fs/promises'
 import path from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import {
@@ -11,18 +12,20 @@ import {
   type SummarizeJobParams,
   type TranscribeJobParams,
 } from '@aitube/job-contracts'
-import { Inject, Injectable, Logger } from '@nestjs/common'
+import { Inject, Injectable, Logger, type OnModuleInit } from '@nestjs/common'
 import type { WorkerConfig } from '../../../common/config/worker-config.js'
 import { WORKER_CONFIG } from '../../../common/config/worker-config.module.js'
 import type { JobRunner } from '../job.service.js'
 import { type CompleteResult, JobApiClient } from './job-api.client.js'
+import { createJobScratchDir, prepareJobScratchRoot } from './job-scratch-dir.js'
 
 type ChildExit = [code: number | null, signal: NodeJS.Signals | null]
 
-/** 부모 → 자식 IPC 메시지: 잡 실행에 필요한 값만(lease 토큰·워커 토큰은 자식에 보내지 않는다) */
-export type JobChildRequest =
-  | { kind: 'transcribe'; params: TranscribeJobParams; videoId: string; jobKey: string }
-  | { kind: 'summarize'; params: SummarizeJobParams; videoId: string; jobKey: string }
+/** 부모 → 자식 IPC 메시지: 잡 실행에 필요한 값과 산출물을 쓸 작업 폴더(자식 cwd와 같다). lease 토큰·워커 토큰은 보내지 않는다 */
+export type JobChildRequest = (
+  | { kind: 'transcribe'; params: TranscribeJobParams }
+  | { kind: 'summarize'; params: SummarizeJobParams }
+) & { videoId: string; jobKey: string; outputDir: string }
 
 /** 자식 → 부모 IPC 메시지: 잡 종류의 결과 계약 형태 객체 하나 */
 type JobChildResult = Record<string, unknown>
@@ -42,12 +45,14 @@ export const DEFAULT_JOB_CHILD_ENTRY = path.resolve(
   '../../../../dist/modules/job/client/job-child.js',
 )
 
-/** deadline에 SIGTERM을 보낸 뒤 SIGKILL까지 기다리는 시간(ms) */
+/** deadline·종료 신호에 SIGTERM을 보낸 뒤 SIGKILL까지 기다리는 시간(ms) */
 export const TERMINATE_GRACE_MS = 5000
 
 @Injectable()
-export class ChildProcessJobRunner implements JobRunner {
+export class ChildProcessJobRunner implements JobRunner, OnModuleInit {
   readonly #logger = new Logger('JobRunner')
+  /** 해석한 작업 폴더 루트: onModuleInit이 정한다 */
+  #scratchRoot = ''
 
   constructor(
     private readonly api: JobApiClient,
@@ -55,13 +60,44 @@ export class ChildProcessJobRunner implements JobRunner {
     @Inject(WORKER_CONFIG) private readonly config: WorkerConfig,
   ) {}
 
-  /** 자식이 코드 0으로 끝나 결과를 돌려주고 complete가 200이면 반환한다. 그 밖(비0·신호·deadline·complete 비200)은 던진다 */
-  async run(lease: ClaimGranted): Promise<void> {
+  /** onModuleInit은 큐 소비 시작(onApplicationBootstrap)보다 먼저 끝난다: 첫 잡 전에 루트가 준비된다 */
+  async onModuleInit(): Promise<void> {
+    const { root, removedCount } = await prepareJobScratchRoot(this.config.scratchRoot)
+    this.#scratchRoot = root
+    if (removedCount > 0) this.#logger.log(`이전 실행의 작업 폴더 ${removedCount}개 정리`)
+  }
+
+  /**
+   * 잡 작업 폴더를 만들어 자식에 주고, 자식이 코드 0으로 끝나 결과를 돌려주고 complete가 200이면 반환한다.
+   * 그 밖(비0·신호·deadline·종료 신호·complete 비200)은 던진다. 작업 폴더는 어느 쪽이든 끝에 지운다.
+   */
+  async run(lease: ClaimGranted, signal: AbortSignal): Promise<void> {
     const label = `job=${lease.jobKey} g${lease.generation}`
+    const outputDir = await createJobScratchDir(this.#scratchRoot, lease)
+    try {
+      const result = await this.#runChild(lease, label, outputDir, signal)
+      await this.#submitResult(lease, label, result)
+    } finally {
+      await rm(outputDir, { recursive: true, force: true }).catch((error) =>
+        this.#logger.warn(
+          `${label}: 작업 폴더 삭제 실패(${(error as NodeJS.ErrnoException).code})`,
+        ),
+      )
+    }
+  }
+
+  /** 자식을 감독해 결과를 돌려준다. deadline·종료 신호면 프로세스 그룹을 끝내고 던진다 */
+  async #runChild(
+    lease: ClaimGranted,
+    label: string,
+    outputDir: string,
+    signal: AbortSignal,
+  ): Promise<JobChildResult> {
     const { executor, env } = this.config.child
     // detached: 자식이 새 프로세스 그룹의 리더가 되어 손자까지 kill(-pid) 한 번으로 끝낼 수 있다
     // execArgv: []: 부모의 Node 시작 옵션(--env-file 등)이 자식에서 비밀을 다시 읽지 않게 물려주지 않는다
     const child = fork(this.entry, executor ? [executor] : [], {
+      cwd: outputDir,
       detached: true,
       env,
       execArgv: [],
@@ -83,37 +119,52 @@ export class ChildProcessJobRunner implements JobRunner {
       params: lease.params,
       videoId: lease.videoId,
       jobKey: lease.jobKey,
+      outputDir,
     } as JobChildRequest
     // 자식이 메시지를 읽기 전에 끝나면 전송이 실패한다. 그 결과는 종료 코드로 판정하므로 전송 오류는 버린다
     child.send(request, () => {})
 
-    const stopHeartbeats = new AbortController()
+    // 자식이 끝나면 abort해 heartbeat와 종료 신호 리스너를 함께 멈춘다
+    const supervision = new AbortController()
     // 멈추면 대기 중인 sleep이 AbortError로 끝난다(heartbeat 실패는 #sendHeartbeat가 이미 삼킨다)
-    void this.#sendHeartbeats(lease, label, stopHeartbeats.signal).catch(() => {})
+    void this.#sendHeartbeats(lease, label, supervision.signal).catch(() => {})
+    const logger = this.#logger
+    let stopCause: string | undefined
     let killTimer: NodeJS.Timeout | undefined
-    let isDeadlineExceeded = false
-    const deadlineTimer = setTimeout(() => {
-      isDeadlineExceeded = true
-      this.#logger.warn(`${label}: deadline 초과, 프로세스 그룹 종료`)
+    // deadline과 종료 신호가 겹치면 먼저 온 것 하나만 SIGTERM → 유예 → SIGKILL을 시작한다
+    function terminateGroup(cause: string): void {
+      if (stopCause) return
+      stopCause = cause
+      logger.warn(`${label}: ${cause}, 프로세스 그룹 종료`)
       signalProcessGroup(pid, 'SIGTERM')
       killTimer = setTimeout(() => signalProcessGroup(pid, 'SIGKILL'), TERMINATE_GRACE_MS)
-    }, Date.parse(lease.deadlineAt) - Date.now())
+    }
+    const deadlineTimer = setTimeout(
+      () => terminateGroup('deadline 초과'),
+      Date.parse(lease.deadlineAt) - Date.now(),
+    )
+    // 종료 신호가 claim·자식 기동 중에 왔으면 이미 abort된 상태라 'abort' 이벤트가 다시 오지 않는다
+    if (signal.aborted) terminateGroup('종료 신호')
+    signal.addEventListener('abort', () => terminateGroup('종료 신호'), {
+      once: true,
+      signal: supervision.signal,
+    })
 
-    const [code, signal] = await exited
+    const [code, exitSignal] = await exited
     clearTimeout(deadlineTimer)
     clearTimeout(killTimer)
-    stopHeartbeats.abort()
+    supervision.abort()
     // 자식이 끝나도 손자(whisper-cli·yt-dlp 등)가 남을 수 있다: 자식이 죽었거나 SIGTERM만 받고 버틴 경우
     signalProcessGroup(pid, 'SIGKILL')
     await closed
 
-    if (isDeadlineExceeded) throw new Error(`${label}: deadline 초과로 종료`)
+    if (stopCause) throw new Error(`${label}: ${stopCause}로 종료`)
     if (code !== 0) {
-      this.#logger.warn(`${label}: 자식 종료(코드 ${code}, 신호 ${signal})`)
-      throw new Error(`${label}: 자식이 코드 ${code}, 신호 ${signal}로 끝남`)
+      this.#logger.warn(`${label}: 자식 종료(코드 ${code}, 신호 ${exitSignal})`)
+      throw new Error(`${label}: 자식이 코드 ${code}, 신호 ${exitSignal}로 끝남`)
     }
     if (!result) throw new Error(`${label}: 자식이 결과 없이 끝남`)
-    await this.#submitResult(lease, label, result)
+    return result
   }
 
   /** digest를 계산해 complete를 보낸다. 200(영수증)만 정상이고 그 밖은 던져 잡을 미룬다(다음 claim이 판정) */

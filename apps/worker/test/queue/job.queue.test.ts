@@ -1,7 +1,9 @@
 // fresh 큐 소비 통합 시험(실제 Redis). npm run verify:queue가 격리 Compose의 redis를 띄우고 AITUBE_TEST_REDIS_URL을 넘겨 실행한다.
 // claim은 로컬 가짜 api(listen(0, '127.0.0.1'))가 답한다. 응답별로 BullMQ 잡이 completed·delayed(지연 시각)로 가고
-// failed로 새지 않는지, 401이면 소비를 멈추고 0이 아닌 코드로 끝나는지(빌드된 dist/main.js), 종료가 진행 중 잡을 기다리는지 본다.
+// failed로 새지 않는지, 종료가 진행 중 잡을 기다리는지, 빌드된 dist/main.js가 401이면 소비를 멈추고 0이 아닌 코드로 끝나는지,
+// 실행 중 자식이 있을 때 SIGTERM을 받으면 자식 트리를 끝내고 잡을 미룬 뒤 코드 0으로 끝나는지 본다.
 import { type ChildProcess, spawn } from 'node:child_process'
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import path from 'node:path'
@@ -30,6 +32,16 @@ interface ReceivedClaim {
   body: unknown
 }
 
+/** 기다리는 조건(참이면 끝) */
+type ReadinessCheck = () => boolean
+
+/** 빌드된 워커 프로세스 실행 */
+interface WorkerRun {
+  child: ChildProcess
+  output: () => string
+  exited: Promise<Exit>
+}
+
 interface Reply {
   status: number
   body?: unknown
@@ -48,6 +60,11 @@ if (!testRedisUrl) {
 }
 
 const MAIN = path.resolve(import.meta.dirname, '../../dist/main.js')
+/** 빌드된 워커의 잡 자식을 감독 fixture로 바꾸는 시험 전용 preload */
+const FORK_FIXTURE_PRELOAD = path.resolve(
+  import.meta.dirname,
+  '../fixtures/fork-job-child.preload.mjs',
+)
 /** 시험용 미룸 기본 간격(ms). 지터는 0~50%다 */
 const RETRY_DELAY_MS = 60_000
 const WAIT_TIMEOUT_MS = 10_000
@@ -77,10 +94,15 @@ let server: Server
 let baseUrl: string
 let reply: Reply
 let claims: ReceivedClaim[]
+/** claim 밖의 내부 API 호출(heartbeat·complete) 동작 이름 */
+let otherOperations: string[]
 let app: TestingModule | undefined
+/** JobModule 조립 시험의 작업 폴더 루트(기동 때 실행기가 준비한다) */
+let consumerScratchRoot: string
 
 beforeAll(async () => {
-  server = createServer((request, response) => void answerClaim(request, response))
+  consumerScratchRoot = makeTempDir()
+  server = createServer((request, response) => void answerApi(request, response))
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
   baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}/`
 })
@@ -88,6 +110,7 @@ beforeAll(async () => {
 beforeEach(async () => {
   await redis.flushdb()
   claims = []
+  otherOperations = []
   vi.spyOn(Logger.prototype, 'log').mockImplementation(() => {})
   vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => {})
   vi.spyOn(Logger.prototype, 'error').mockImplementation(() => {})
@@ -103,6 +126,7 @@ afterAll(async () => {
   await queue.close()
   redis.disconnect()
   await new Promise((resolve) => server.close(resolve))
+  removeTempDir(consumerScratchRoot)
 })
 
 describe('fresh 큐 소비: claim 결과별 BullMQ 처리(실제 Redis)', () => {
@@ -188,17 +212,20 @@ describe('fresh 큐 소비: claim 결과별 BullMQ 처리(실제 Redis)', () => 
   })
 })
 
-describe('빌드된 워커 프로세스(dist/main.js)의 401 처리', () => {
+describe('빌드된 워커 프로세스(dist/main.js)', () => {
   let home: string
-  let child: ChildProcess | undefined
+  let run: WorkerRun | undefined
 
   beforeEach(() => {
     home = makeTempDir()
   })
 
   afterEach(() => {
+    const child = run?.child
     if (child && child.exitCode === null && child.signalCode === null) child.kill('SIGKILL')
-    child = undefined
+    run = undefined
+    // 실패한 시험이 fixture 자식·손자를 남기지 않게 한다
+    for (const pid of readFixturePids(home)) killQuietly(pid)
     removeTempDir(home)
   })
 
@@ -208,37 +235,34 @@ describe('빌드된 워커 프로세스(dist/main.js)의 401 처리', () => {
     const next = { jobKey: payload.jobKey, generation: payload.generation + 1 }
     await addJob(next)
 
-    child = spawn(process.execPath, [MAIN], {
-      env: {
-        PATH: process.env.PATH ?? '',
-        HOME: home,
-        NO_COLOR: '1',
-        AITUBE_API_URL: baseUrl,
-        WORKER_TOKEN: SYNTH_TOKEN,
-        REDIS_URL: testRedisUrl,
-        WORKER_SCRATCH_ROOT: path.join(home, 'scratch'),
-        WORKER_RETRY_DELAY_MS: String(RETRY_DELAY_MS),
-      },
-      stdio: ['ignore', 'pipe', 'pipe'],
-    })
-    let output = ''
-    child.stdout?.on('data', (chunk) => {
-      output += chunk
-    })
-    child.stderr?.on('data', (chunk) => {
-      output += chunk
-    })
-    const exited = new Promise<Exit>((resolve) =>
-      child?.once('exit', (code, signal) => resolve({ code, signal })),
-    )
-
-    const result = await exited
+    run = startWorker(home)
+    const result = await run.exited
     expect(result.signal).toBeNull()
     expect(result.code).not.toBe(0)
     expect(await readState()).toBe('delayed')
     expect(await readState(next)).toBe('waiting')
     expect(claims).toHaveLength(1)
-    expect(output).not.toContain(SYNTH_TOKEN)
+    expect(run.output()).not.toContain(SYNTH_TOKEN)
+  }, 20_000)
+
+  it('실행 중인 자식이 있을 때 SIGTERM을 받으면 자식·손자를 끝내고 complete 없이 잡을 미룬 뒤 작업 폴더를 지우고 코드 0으로 끝난다', async () => {
+    reply = { status: 200, body: createActiveLease() }
+    await addJob()
+    const scratchRoot = path.join(home, 'scratch')
+    run = startWorker(home, {
+      nodeArgs: ['--import', FORK_FIXTURE_PRELOAD],
+      env: { JOB_FIXTURE_MODE: 'hang', JOB_FIXTURE_PID_FILE: path.join(home, 'pids') },
+    })
+    // pid 파일이 있으면 자식·손자가 돌고 있고, 자식은 작업 폴더에 파일을 이미 썼다
+    await waitFor(() => readFixturePids(home).length === 2)
+    expect(readdirSync(scratchRoot)).toHaveLength(1)
+
+    run.child.kill('SIGTERM')
+    expect(await run.exited).toEqual({ code: 0, signal: null })
+    await waitFor(() => !readFixturePids(home).some(isAlive))
+    expect(otherOperations).not.toContain('complete')
+    expect(await readState()).toBe('delayed')
+    expect(readdirSync(scratchRoot)).toEqual([])
   }, 20_000)
 })
 
@@ -260,7 +284,7 @@ function createConfig(): WorkerConfig {
     redis: { url: testRedisUrl as string },
     queue: { retryDelayMs: RETRY_DELAY_MS },
     child: { executor: null, env: { PATH: process.env.PATH ?? '' } },
-    scratchRoot: '/synth/aitube-worker/scratch',
+    scratchRoot: consumerScratchRoot,
   }
 }
 
@@ -301,11 +325,90 @@ async function readDelayedUntil(): Promise<number> {
   return Math.floor(Number(score) / DELAYED_SCORE_FACTOR)
 }
 
-async function answerClaim(request: IncomingMessage, response: ServerResponse): Promise<void> {
+/** claim에는 reply로 답하고, 그 밖의 호출(heartbeat·complete)은 동작 이름만 기록하고 503으로 답한다 */
+async function answerApi(request: IncomingMessage, response: ServerResponse): Promise<void> {
   let text = ''
   for await (const chunk of request) text += chunk
-  const jobKey = decodeURIComponent(request.url?.split('/')[3] ?? '')
-  claims.push({ jobKey, body: JSON.parse(text) })
+  const [, , , encodedJobKey, operation] = request.url?.split('/') ?? []
+  if (operation !== 'claim') {
+    otherOperations.push(operation)
+    response.writeHead(503).end()
+    return
+  }
+  claims.push({ jobKey: decodeURIComponent(encodedJobKey), body: JSON.parse(text) })
   response.writeHead(reply.status, { 'content-type': 'application/json' })
   response.end(reply.body === undefined ? '' : JSON.stringify(reply.body))
+}
+
+/** 지금 기준으로 유효한 lease(만료 60초 뒤, deadline 30분 뒤): 자식이 deadline 전에 끝나지 않게 한다 */
+function createActiveLease(): ClaimGranted {
+  return {
+    ...granted,
+    leaseExpiresAt: new Date(Date.now() + 60_000).toISOString(),
+    deadlineAt: new Date(Date.now() + 30 * 60_000).toISOString(),
+  }
+}
+
+/** 빌드된 워커를 최소 환경과 격리 Redis·가짜 api 설정으로 띄운다(HOME과 작업 폴더 루트는 임시 디렉터리) */
+function startWorker(
+  home: string,
+  extra: { nodeArgs?: string[]; env?: Record<string, string> } = {},
+): WorkerRun {
+  const child = spawn(process.execPath, [...(extra.nodeArgs ?? []), MAIN], {
+    env: {
+      PATH: process.env.PATH ?? '',
+      HOME: home,
+      NO_COLOR: '1',
+      AITUBE_API_URL: baseUrl,
+      WORKER_TOKEN: SYNTH_TOKEN,
+      REDIS_URL: testRedisUrl as string,
+      WORKER_SCRATCH_ROOT: path.join(home, 'scratch'),
+      WORKER_RETRY_DELAY_MS: String(RETRY_DELAY_MS),
+      ...extra.env,
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  })
+  let output = ''
+  child.stdout?.on('data', (chunk) => {
+    output += chunk
+  })
+  child.stderr?.on('data', (chunk) => {
+    output += chunk
+  })
+  const exited = new Promise<Exit>((resolve) =>
+    child.once('exit', (code, signal) => resolve({ code, signal })),
+  )
+  return { child, output: () => output, exited }
+}
+
+async function waitFor(isReady: ReadinessCheck): Promise<void> {
+  const deadline = Date.now() + WAIT_TIMEOUT_MS
+  while (!isReady()) {
+    if (Date.now() > deadline) throw new Error('조건을 기다리다 시간이 지났습니다.')
+    await new Promise((resolve) => setTimeout(resolve, POLL_INTERVAL_MS))
+  }
+}
+
+/** fixture가 쓴 자식·손자 pid(아직 쓰지 않았으면 빈 배열) */
+function readFixturePids(home: string): number[] {
+  const file = path.join(home, 'pids')
+  if (!existsSync(file)) return []
+  return readFileSync(file, 'utf8').split(' ').map(Number)
+}
+
+function isAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch {
+    return false
+  }
+}
+
+function killQuietly(pid: number): void {
+  try {
+    process.kill(pid, 'SIGKILL')
+  } catch {
+    // 이미 끝났다
+  }
 }

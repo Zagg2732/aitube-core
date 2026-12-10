@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  aitube 워커 launchd 사용자 에이전트 예시. 설치 절차는 apps/worker/AGENTS.md "launchd 상시 실행"을 따른다.
+  launchd는 ~와 환경 변수를 펼치지 않는다: /Users/YOU와 node 경로를 실제 절대 경로로 바꿔 쓴다.
+  비밀(WORKER_TOKEN·REDIS_URL)은 여기에 넣지 않는다. 워커가 기본 env 파일(~/.config/aitube-worker/env, 0600)에서 읽는다.
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>local.aitube.worker</string>
+
+  <key>ProgramArguments</key>
+  <array>
+    <string>/opt/homebrew/bin/node</string>
+    <string>/Users/YOU/projects/aitube/aitube-core/apps/worker/dist/main.js</string>
+  </array>
+  <key>WorkingDirectory</key>
+  <string>/Users/YOU/projects/aitube/aitube-core/apps/worker</string>
+
+  <!-- 잡 자식에게 넘기는 PATH·LANG(launchd 기본 PATH에는 Homebrew 도구가 없다). 비밀이 아닌 값만 둔다 -->
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+    <key>LANG</key>
+    <string>en_US.UTF-8</string>
+  </dict>
+
+  <!-- 로그인 때 띄우고, 어떤 이유로 끝나든 다시 띄운다(401 종료 포함, 재시작 간격은 launchd 기본 10초) -->
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <!-- SIGTERM 뒤 SIGKILL까지 90초: 진행 중 claim·complete 응답 대기(WORKER_API_TIMEOUT_MS 최대 60초)와 자식 유예 5초를 덮는다.
+       Redis가 끊겨 미룸 기록·연결 종료가 끝나지 않는 종료는 여기서 회수한다 -->
+  <key>ExitTimeOut</key>
+  <integer>90</integer>
+
+  <!-- 로그 폴더는 launchd가 만들지 않는다: 설치 때 먼저 만든다 -->
+  <key>StandardOutPath</key>
+  <string>/Users/YOU/Library/Logs/aitube-worker/worker.log</string>
+  <key>StandardErrorPath</key>
+  <string>/Users/YOU/Library/Logs/aitube-worker/worker.log</string>
+</dict>
+</plist>

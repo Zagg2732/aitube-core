@@ -1,21 +1,11 @@
 // 워커 환경 설정: process.env를 읽는 유일한 위치(docs/standards/backend-structure.md §12).
 // 비밀(WORKER_TOKEN·REDIS_URL 비밀번호)은 저장소 밖 env 파일에 두고, 오류 메시지에는 변수 이름과 허용 형식만 싣는다.
-import { readFileSync, statSync } from 'node:fs'
+import { readFileSync, type Stats, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import path from 'node:path'
 import { WORKER_TOKEN_PATTERN } from '@aitube/job-contracts'
 
 type Env = Readonly<Record<string, string | undefined>>
-
-/** 기본 env 파일: ~/.config/aitube-worker/env (저장소 밖) */
-export const DEFAULT_WORKER_ENV_FILE = ['.config', 'aitube-worker', 'env'] as const
-
-/** api 요청 하나(claim·heartbeat)의 시간 상한 기본값(ms) */
-export const DEFAULT_WORKER_API_TIMEOUT_MS = 10_000
-const WORKER_API_TIMEOUT_RANGE = [1000, 60_000] as const
-
-/** env 파일에 허용하지 않는 권한 비트: 소유자 실행과 그룹·기타 전부(0600보다 넓으면 거부) */
-const ENV_FILE_FORBIDDEN_MODE = 0o177
 
 export interface WorkerApiConfig {
   /** aitube api 기준 URL(http·https, 사용자 정보 없음). 기동 때 연결하지 않는다 */
@@ -38,8 +28,39 @@ export interface WorkerConfig {
   readonly scratchRoot: string
 }
 
+/** 기본 env 파일: ~/.config/aitube-worker/env (저장소 밖) */
+const DEFAULT_WORKER_ENV_FILE = ['.config', 'aitube-worker', 'env'] as const
+
+/** api 요청 하나(claim·heartbeat)의 시간 상한 기본값(ms) */
+const DEFAULT_WORKER_API_TIMEOUT_MS = 10_000
+// biome-ignore lint/style/noMagicNumbers: 이름 상수의 범위(code-style 3.7 준수)
+const WORKER_API_TIMEOUT_RANGE = [1000, 60_000] as const
+/** 10진 숫자만(공백·소수점·지수 표기 거절) */
+const DIGITS_PATTERN = /^\d+$/
+
+const REDIS_URL_PATTERN = /^rediss?:\/\/\S+$/
+
+/** env 파일에 허용하지 않는 권한 비트: 소유자 실행과 그룹·기타 전부(0600보다 넓으면 거부) */
+const ENV_FILE_FORBIDDEN_MODE = 0o177
+
 /** 설정 값 오류. 메시지에 환경 변수 원문·파일 경로를 싣지 않는다 */
 export class WorkerConfigError extends Error {}
+
+/**
+ * env 파일이 있으면 권한을 확인한 뒤 Node 내장 process.loadEnvFile로 process.env에 읽어 들인다.
+ * 이미 프로세스 환경에 있는 변수는 덮어쓰지 않는다(프로세스 환경 우선). 파일이 없으면 프로세스 환경만 쓴다.
+ */
+export function loadWorkerEnvFile(home: string = homedir()): void {
+  const file = resolveWorkerEnvFile(process.env, home)
+  if (!findWorkerEnvFileStats(file)) return
+  validateWorkerEnvFile(file)
+  try {
+    process.loadEnvFile(file)
+  } catch {
+    // 파서 오류에는 파일 내용 일부가 섞일 수 있어 원본 예외를 싣지 않는다
+    throw new WorkerConfigError('WORKER_ENV_FILE을 읽을 수 없습니다.')
+  }
+}
 
 /** WORKER_ENV_FILE(비면 ~/.config/aitube-worker/env) */
 export function resolveWorkerEnvFile(env: Env = process.env, home: string = homedir()): string {
@@ -53,14 +74,12 @@ export function resolveWorkerEnvFile(env: Env = process.env, home: string = home
 
 /**
  * env 파일 권한 검사. 일반 파일이어야 하고 권한이 0600보다 넓으면(그룹·기타 접근, 소유자 실행) 거부한다.
- * @returns 파일이 있으면 true, 없으면 false
  */
-export function checkWorkerEnvFile(file: string): boolean {
+export function validateWorkerEnvFile(file: string): void {
   let stats: ReturnType<typeof statSync>
   try {
     stats = statSync(file)
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false
+  } catch {
     throw new WorkerConfigError('WORKER_ENV_FILE을 확인할 수 없습니다.')
   }
   if (!stats.isFile()) throw new WorkerConfigError('WORKER_ENV_FILE은 일반 파일이어야 합니다.')
@@ -69,24 +88,34 @@ export function checkWorkerEnvFile(file: string): boolean {
       'WORKER_ENV_FILE 권한은 0600 이하여야 합니다(그룹·기타 접근 불가: chmod 600).',
     )
   }
-  return true
 }
 
-/**
- * env 파일이 있으면 권한을 확인한 뒤 Node 내장 process.loadEnvFile로 process.env에 읽어 들인다.
- * 이미 프로세스 환경에 있는 변수는 덮어쓰지 않는다(프로세스 환경 우선). 파일이 없으면 프로세스 환경만 쓴다.
- * @returns 파일을 읽었으면 true
- */
-export function loadWorkerEnvFile(home: string = homedir()): boolean {
-  const file = resolveWorkerEnvFile(process.env, home)
-  if (!checkWorkerEnvFile(file)) return false
-  try {
-    process.loadEnvFile(file)
-  } catch {
-    // 파서 오류에는 파일 내용 일부가 섞일 수 있어 원본 예외를 싣지 않는다
-    throw new WorkerConfigError('WORKER_ENV_FILE을 읽을 수 없습니다.')
+/** 워커 설정 전체(fail-closed: 하나라도 없거나 틀리면 기동 실패) */
+export function readWorkerConfig(env: Env = process.env): WorkerConfig {
+  return {
+    api: { url: readApiUrl(env), token: readWorkerToken(env), timeoutMs: readApiTimeoutMs(env) },
+    redis: { url: readRedisUrl(env) },
+    scratchRoot: readScratchRoot(env),
   }
-  return true
+}
+
+/** 기동 로그용 워커 버전: apps/worker/package.json의 version(src·dist 어디서 실행해도 세 단계 위) */
+export function readWorkerVersion(): string {
+  const manifest: { version: string } = JSON.parse(
+    readFileSync(new URL('../../../package.json', import.meta.url), 'utf8'),
+  )
+  return manifest.version
+}
+
+/** env 파일 stat. 없으면(ENOENT) undefined, 그 밖의 오류(EACCES·ENOTDIR 등)는 기동 실패 */
+function findWorkerEnvFileStats(file: string): Stats | undefined {
+  try {
+    return statSync(file)
+  } catch (error) {
+    // throwIfNoEntry: false는 ENOTDIR도 없음으로 돌려주므로 ENOENT만 직접 가린다
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined
+    throw new WorkerConfigError('WORKER_ENV_FILE을 확인할 수 없습니다.')
+  }
 }
 
 /** AITUBE_API_URL(필수): http·https URL, 사용자 정보(user:pass@) 없음 */
@@ -115,12 +144,11 @@ function readWorkerToken(env: Env): string {
 
 /** WORKER_API_TIMEOUT_MS: 비면 10000, 1000~60000 정수(api 설정의 정수 규칙과 같다) */
 function readApiTimeoutMs(env: Env): number {
-  const name = 'WORKER_API_TIMEOUT_MS'
   const [min, max] = WORKER_API_TIMEOUT_RANGE
-  const raw = env[name] || String(DEFAULT_WORKER_API_TIMEOUT_MS)
-  const value = /^\d+$/.test(raw) ? Number(raw) : Number.NaN
-  if (!Number.isInteger(value) || value < min || value > max) {
-    throw new WorkerConfigError(`${name}는 ${min}~${max} 사이의 정수여야 합니다.`)
+  const raw = env.WORKER_API_TIMEOUT_MS || String(DEFAULT_WORKER_API_TIMEOUT_MS)
+  const value = Number(raw)
+  if (!DIGITS_PATTERN.test(raw) || value < min || value > max) {
+    throw new WorkerConfigError(`WORKER_API_TIMEOUT_MS는 ${min}~${max} 사이의 정수여야 합니다.`)
   }
   return value
 }
@@ -129,7 +157,7 @@ function readApiTimeoutMs(env: Env): number {
 function readRedisUrl(env: Env): string {
   const url = env.REDIS_URL?.trim()
   if (!url) throw new WorkerConfigError('REDIS_URL이 없습니다.')
-  if (!/^rediss?:\/\/\S+$/.test(url)) {
+  if (!REDIS_URL_PATTERN.test(url)) {
     throw new WorkerConfigError('REDIS_URL은 redis:// 또는 rediss:// URL이어야 합니다.')
   }
   return url
@@ -143,28 +171,4 @@ function readScratchRoot(env: Env): string {
     throw new WorkerConfigError('WORKER_SCRATCH_ROOT는 절대 경로여야 합니다.')
   }
   return root
-}
-
-/** 워커 설정 전체(fail-closed: 하나라도 없거나 틀리면 기동 실패) */
-export function readWorkerConfig(env: Env = process.env): WorkerConfig {
-  return {
-    api: { url: readApiUrl(env), token: readWorkerToken(env), timeoutMs: readApiTimeoutMs(env) },
-    redis: { url: readRedisUrl(env) },
-    scratchRoot: readScratchRoot(env),
-  }
-}
-
-/** 기동 로그용 워커 버전: apps/worker/package.json의 version(src·dist 어디서 실행해도 세 단계 위) */
-export function readWorkerVersion(): string {
-  const manifest: unknown = JSON.parse(
-    readFileSync(new URL('../../../package.json', import.meta.url), 'utf8'),
-  )
-  const version =
-    typeof manifest === 'object' && manifest !== null && 'version' in manifest
-      ? manifest.version
-      : undefined
-  if (typeof version !== 'string' || version === '') {
-    throw new WorkerConfigError('apps/worker/package.json에 version이 없습니다.')
-  }
-  return version
 }

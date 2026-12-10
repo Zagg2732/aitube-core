@@ -14,50 +14,24 @@ import {
   writeEnvFile,
 } from '../support/worker-env.js'
 
-const MAIN = path.resolve(import.meta.dirname, '../../dist/main.js')
-const STARTED = '워커 기동: 버전 0.0.0, API 127.0.0.1:1, 큐 fresh'
-const TIMEOUT_MS = 15_000
+interface Exit {
+  code: number | null
+  signal: NodeJS.Signals | null
+}
 
 interface Run {
   child: ChildProcess
   output: () => string
-  exited: Promise<{ code: number | null; signal: NodeJS.Signals | null }>
+  exited: Promise<Exit>
 }
+
+const MAIN = path.resolve(import.meta.dirname, '../../dist/main.js')
+const STARTED = '워커 기동: 버전 0.0.0, API 127.0.0.1:1, 큐 fresh'
+const TIMEOUT_MS = 15_000
+const POLL_INTERVAL_MS = 50
 
 let home: string
 let runs: ChildProcess[] = []
-
-/** 최소 환경(PATH·HOME·NO_COLOR)으로 dist/main.js를 띄운다. 워커 변수는 env 파일에서만 온다 */
-function start(): Run {
-  const child = spawn(process.execPath, [MAIN], {
-    env: { PATH: process.env.PATH ?? '', HOME: home, NO_COLOR: '1' },
-    stdio: ['ignore', 'pipe', 'pipe'],
-  })
-  runs.push(child)
-  let output = ''
-  child.stdout?.on('data', (chunk) => {
-    output += chunk
-  })
-  child.stderr?.on('data', (chunk) => {
-    output += chunk
-  })
-  const exited = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve) =>
-    child.once('exit', (code, signal) => resolve({ code, signal })),
-  )
-  return { child, output: () => output, exited }
-}
-
-async function waitFor(run: Run, text: string): Promise<void> {
-  const deadline = Date.now() + TIMEOUT_MS
-  while (!run.output().includes(text)) {
-    if (Date.now() > deadline || run.child.exitCode !== null) {
-      throw new Error(`출력에 "${text}"가 없습니다:\n${run.output()}`)
-    }
-    await new Promise((resolve) => setTimeout(resolve, 50))
-  }
-}
-
-const defaultEnvFile = () => path.join(home, '.config', 'aitube-worker', 'env')
 
 beforeAll(() => {
   if (!existsSync(MAIN))
@@ -80,13 +54,14 @@ describe('빌드된 워커 프로세스(dist/main.js)', () => {
     '기본 경로의 0600 env 파일로 기동하고 %s를 받으면 종료 로그 후 코드 0으로 끝난다',
     async (signal) => {
       writeEnvFile(defaultEnvFile(), validWorkerEnv(path.join(home, 'scratch')), 0o600)
-      const run = start()
-      await waitFor(run, STARTED)
+      const run = startWorker()
+      await waitForOutput(run, STARTED)
       run.child.kill(signal)
       expect(await run.exited).toEqual({ code: 0, signal: null })
       expect(run.output()).toContain(`워커 종료(${signal})`)
       expect(run.output()).not.toContain(SYNTH_TOKEN)
       expect(run.output()).not.toContain(SYNTH_REDIS_PASSWORD)
+      // 기동은 작업 루트 폴더를 만들지 않는다(16f)
       expect(existsSync(path.join(home, 'scratch'))).toBe(false)
     },
     TIMEOUT_MS * 2,
@@ -96,7 +71,7 @@ describe('빌드된 워커 프로세스(dist/main.js)', () => {
     'env 파일 권한이 0644면 기동하지 않고 0이 아닌 코드로 끝나며 출력에 토큰이 없다',
     async () => {
       writeEnvFile(defaultEnvFile(), validWorkerEnv(path.join(home, 'scratch')), 0o644)
-      const run = start()
+      const run = startWorker()
       const result = await run.exited
       expect(result.code).not.toBe(0)
       expect(run.output()).toContain('WORKER_ENV_FILE 권한은 0600 이하여야 합니다')
@@ -107,3 +82,37 @@ describe('빌드된 워커 프로세스(dist/main.js)', () => {
     TIMEOUT_MS,
   )
 })
+
+/** 최소 환경(PATH·HOME·NO_COLOR)으로 dist/main.js를 띄운다. 워커 변수는 env 파일에서만 온다 */
+function startWorker(): Run {
+  const child = spawn(process.execPath, [MAIN], {
+    env: { PATH: process.env.PATH ?? '', HOME: home, NO_COLOR: '1' },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  })
+  runs.push(child)
+  let output = ''
+  child.stdout?.on('data', (chunk) => {
+    output += chunk
+  })
+  child.stderr?.on('data', (chunk) => {
+    output += chunk
+  })
+  const exited = new Promise<Exit>((resolve) =>
+    child.once('exit', (code, signal) => resolve({ code, signal })),
+  )
+  return { child, output: () => output, exited }
+}
+
+async function waitForOutput(run: Run, text: string): Promise<void> {
+  const deadline = Date.now() + TIMEOUT_MS
+  while (!run.output().includes(text)) {
+    if (Date.now() > deadline || run.child.exitCode !== null) {
+      throw new Error(`출력에 "${text}"가 없습니다:\n${run.output()}`)
+    }
+    await new Promise((resolve) => setTimeout(resolve, POLL_INTERVAL_MS))
+  }
+}
+
+function defaultEnvFile(): string {
+  return path.join(home, '.config', 'aitube-worker', 'env')
+}

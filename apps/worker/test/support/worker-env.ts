@@ -9,7 +9,7 @@ export const SYNTH_TOKEN = 'synthWorkerToken_0123456789-abcdefghijABCDE'
 export const SYNTH_REDIS_PASSWORD = 'synthRedisPw-9f3c'
 
 /** 워커가 읽는 변수 전부 */
-export const WORKER_ENV_NAMES = [
+const WORKER_ENV_NAMES = [
   'WORKER_ENV_FILE',
   'AITUBE_API_URL',
   'WORKER_TOKEN',

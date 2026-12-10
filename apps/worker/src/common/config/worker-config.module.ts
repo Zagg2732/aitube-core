@@ -20,7 +20,7 @@ const PROVIDERS = [
       return readWorkerConfig()
     },
   },
-  { provide: WORKER_VERSION, useFactory: (): string => readWorkerVersion() },
+  { provide: WORKER_VERSION, useFactory: readWorkerVersion },
 ] satisfies FactoryProvider[]
 
 /**

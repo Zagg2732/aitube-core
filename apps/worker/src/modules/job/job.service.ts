@@ -28,14 +28,6 @@ const ACK: JobDisposition = { action: 'ack' }
 /** 미룸 간격에 더하는 지터의 최대 비율: 장애 복구 직후 미뤄 둔 잡들이 한꺼번에 claim하지 않게 한다 */
 const RETRY_JITTER_RATIO = 0.5
 
-/** 16d·16e 전의 기본 실행기: 실행하지 않고 오류를 던진다(소비자는 그 밖의 예외로 보고 미룬다) */
-@Injectable()
-export class UnimplementedJobRunner implements JobRunner {
-  run(): Promise<void> {
-    return Promise.reject(new Error('잡 실행기가 아직 없습니다.'))
-  }
-}
-
 /**
  * fresh 큐 소비(§12). 401은 재시도로 풀리지 않아 프로세스를 끝내야 한다: waitForUnauthorized()로 먼저 알리고,
  * main의 app.close()가 진행 중인 그 잡의 미룸 기록을 기다린 뒤 종료한다.

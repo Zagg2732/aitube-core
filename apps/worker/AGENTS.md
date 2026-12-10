@@ -8,11 +8,13 @@ api와 다른 점은 정본 §12에 있다. 요약하면 다음과 같다.
 - 설정은 `src/common/config/`에서만 읽는다. 비밀은 저장소 밖 env 파일에 둔다(`WORKER_ENV_FILE`, 기본 `~/.config/aitube-worker/env`, 권한 0600 이하). 토큰과 Redis 비밀번호는 로그·오류에 싣지 않는다.
 - DB에 접근하지 않는다. 상태는 api를 거친다.
 - 가독성·선언 순서·코드 안 명명은 [`docs/standards/code-style.md`](../../docs/standards/code-style.md)를 따른다.
-- 테스트는 `test/unit`만 쓴다. env 파일은 임시 디렉터리에만 만들고, 실제 `~/.config/aitube-worker`는 만들거나 고치지 않는다.
+- 테스트는 `test/unit`과 `test/queue`(실제 Redis 큐 시험, `npm run verify:queue`로만 실행)에 둔다. env 파일은 임시 디렉터리에만 만들고, 실제 `~/.config/aitube-worker`는 만들거나 고치지 않는다.
+- 큐 소비는 잡을 failed로 끝내지 않는다(ACK 또는 미룸). claim 결과별 처리는 정본 §12의 표를 따른다.
 
 ## 명령 (저장소 루트)
 
 ```sh
 npm run verify                      # worker typecheck·build·test 포함
 npm run -w @aitube/worker test      # 빌드 후 worker 테스트(dist/main.js 신호 종료 포함)
+npm run verify:queue                # 격리 Redis로 api·worker 큐 테스트(잔여 0 확인)
 ```

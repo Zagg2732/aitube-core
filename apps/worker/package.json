@@ -11,12 +11,16 @@
     "start": "node dist/main.js",
     "typecheck": "tsc --noEmit",
     "pretest": "npm run build",
-    "test": "vitest run"
+    "test": "vitest run",
+    "pretest:queue": "npm run build",
+    "test:queue": "vitest run --config vitest.queue.config.ts"
   },
   "dependencies": {
     "@aitube/job-contracts": "*",
     "@nestjs/common": "12.6.3",
     "@nestjs/core": "12.6.3",
+    "bullmq": "6.7.13",
+    "ioredis": "6.1.1",
     "reflect-metadata": "0.2.2",
     "rxjs": "7.8.2"
   },

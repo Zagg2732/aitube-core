@@ -35,6 +35,7 @@ describe('워커 설정 값(readWorkerConfig)', () => {
     ).toEqual({
       api: { url: 'https://api.synth.example/base', token: SYNTH_TOKEN, timeoutMs: 10_000 },
       redis: { url: `redis://:${SYNTH_REDIS_PASSWORD}@127.0.0.1:1` },
+      queue: { retryDelayMs: 15_000 },
       scratchRoot: SCRATCH_ROOT,
     })
     expect(readWorkerConfig({ ...VALID, REDIS_URL: 'rediss://127.0.0.1:6380' }).redis.url).toBe(
@@ -91,14 +92,33 @@ describe('워커 설정 값(readWorkerConfig)', () => {
     },
   )
 
-  it.each(['http://127.0.0.1:6379', `redis://:${SYNTH_REDIS_PASSWORD}@127.0.0.1 :1`])(
-    'REDIS_URL이 redis://·rediss:// URL이 아니면(%j) 비밀번호 없이 거절한다',
-    (url) => {
-      expect(() => readWorkerConfig({ ...VALID, REDIS_URL: url })).toThrow(
-        new WorkerConfigError('REDIS_URL은 redis:// 또는 rediss:// URL이어야 합니다.'),
-      )
-    },
-  )
+  it.each([
+    ['', 15_000],
+    ['1000', 1000],
+    ['600000', 600_000],
+  ])('WORKER_RETRY_DELAY_MS %j는 잡 미룸 기본 간격 %i ms다(비면 기본 15초)', (raw, expected) => {
+    expect(readWorkerConfig({ ...VALID, WORKER_RETRY_DELAY_MS: raw }).queue.retryDelayMs).toBe(
+      expected,
+    )
+  })
+
+  it.each(['999', '600001'])('WORKER_RETRY_DELAY_MS가 범위 밖(%j)이면 기동 실패한다', (raw) => {
+    expect(() => readWorkerConfig({ ...VALID, WORKER_RETRY_DELAY_MS: raw })).toThrow(
+      new WorkerConfigError('WORKER_RETRY_DELAY_MS는 1000~600000 사이의 정수여야 합니다.'),
+    )
+  })
+
+  // 포트 오타는 ioredis가 원문(비밀번호 포함)을 담은 예외로 던지던 입력이다
+  // 대문자 스킴은 ioredis가 TLS를 켜지 않는다
+  it.each([
+    'http://127.0.0.1:6379',
+    `redis://:${SYNTH_REDIS_PASSWORD}@127.0.0.1:63a79`,
+    `REDISS://:${SYNTH_REDIS_PASSWORD}@127.0.0.1:6380`,
+  ])('REDIS_URL이 redis://·rediss:// URL이 아니면(%j) 비밀번호 없이 거절한다', (url) => {
+    expect(() => readWorkerConfig({ ...VALID, REDIS_URL: url })).toThrow(
+      new WorkerConfigError('REDIS_URL은 redis:// 또는 rediss:// URL이어야 합니다.'),
+    )
+  })
 
   it.each(['relative/scratch', '~/scratch'])(
     'WORKER_SCRATCH_ROOT가 절대 경로가 아니면(%j) 거절한다',

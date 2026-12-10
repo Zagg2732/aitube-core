@@ -1,0 +1,127 @@
+// claim 결과별 BullMQ 처리. 응답표·로그 규칙은 docs/standards/backend-structure.md §12가 정본이다.
+import type { ClaimGranted, DispatchPayload } from '@aitube/job-contracts'
+import {
+  type BeforeApplicationShutdown,
+  Inject,
+  Injectable,
+  Logger,
+  type OnApplicationBootstrap,
+} from '@nestjs/common'
+import type { WorkerConfig } from '../../common/config/worker-config.js'
+import { WORKER_CONFIG } from '../../common/config/worker-config.module.js'
+import { JobApiClient, JobApiError } from './client/job-api.client.js'
+import {
+  type DelayDisposition,
+  type JobDisposition,
+  JobQueueConsumer,
+} from './client/job-queue.client.js'
+
+/** 잡 실행 포트: claim으로 받은 lease로 잡을 실행한다. 정상 반환이면 BullMQ 잡을 ACK한다 */
+export interface JobRunner {
+  run(lease: ClaimGranted, signal: AbortSignal): Promise<void>
+}
+
+/** 잡 실행 포트 DI 토큰: `@Inject(JOB_RUNNER) runner: JobRunner` */
+export const JOB_RUNNER = Symbol('JOB_RUNNER')
+
+const ACK: JobDisposition = { action: 'ack' }
+/** 미룸 간격에 더하는 지터의 최대 비율: 장애 복구 직후 미뤄 둔 잡들이 한꺼번에 claim하지 않게 한다 */
+const RETRY_JITTER_RATIO = 0.5
+
+/** 16d·16e 전의 기본 실행기: 실행하지 않고 오류를 던진다(소비자는 그 밖의 예외로 보고 미룬다) */
+@Injectable()
+export class UnimplementedJobRunner implements JobRunner {
+  run(): Promise<void> {
+    return Promise.reject(new Error('잡 실행기가 아직 없습니다.'))
+  }
+}
+
+/**
+ * fresh 큐 소비(§12). 401은 재시도로 풀리지 않아 프로세스를 끝내야 한다: waitForUnauthorized()로 먼저 알리고,
+ * main의 app.close()가 진행 중인 그 잡의 미룸 기록을 기다린 뒤 종료한다.
+ */
+@Injectable()
+export class JobConsumerService implements OnApplicationBootstrap, BeforeApplicationShutdown {
+  readonly #logger = new Logger('JobConsumer')
+  readonly #unauthorized = Promise.withResolvers<void>()
+
+  constructor(
+    private readonly queue: JobQueueConsumer,
+    private readonly api: JobApiClient,
+    @Inject(JOB_RUNNER) private readonly runner: JobRunner,
+    @Inject(WORKER_CONFIG) private readonly config: WorkerConfig,
+  ) {}
+
+  onApplicationBootstrap(): void {
+    this.queue.start((payload, signal) => this.#decideDisposition(payload, signal))
+  }
+
+  async beforeApplicationShutdown(): Promise<void> {
+    await this.queue.close()
+  }
+
+  /** claim이 401(워커 토큰 폐기·미등록)을 받으면 끝나는 Promise */
+  waitForUnauthorized(): Promise<void> {
+    return this.#unauthorized.promise
+  }
+
+  async #decideDisposition(payload: DispatchPayload, signal: AbortSignal): Promise<JobDisposition> {
+    const label = `job=${payload.jobKey} g${payload.generation}`
+    try {
+      return await this.#claimAndRun(payload, signal, label)
+    } catch (error) {
+      const delay = this.#delayWithBackoff()
+      const cause =
+        error instanceof JobApiError ? `api 클라이언트 오류(${error.message})` : '실행 오류'
+      this.#logger.error(`${label}: ${cause}, ${formatUntil(delay)}까지 미룸`)
+      return delay
+    }
+  }
+
+  async #claimAndRun(
+    payload: DispatchPayload,
+    signal: AbortSignal,
+    label: string,
+  ): Promise<JobDisposition> {
+    const result = await this.api.claim(payload.jobKey, payload.generation)
+    switch (result.outcome) {
+      case 'granted':
+        await this.runner.run(result.lease, signal)
+        this.#logger.log(`${label}: 실행 완료, ACK`)
+        return ACK
+      case 'superseded':
+        this.#logger.log(`${label}: superseded, ACK`)
+        return ACK
+      case 'not-found':
+        // DB가 기준이다. DB에 없는 잡은 미뤄 둬도 끝나지 않는다
+        this.#logger.warn(`${label}: not-found, ACK`)
+        return ACK
+      case 'lease-active':
+        return this.#logDelay(label, result.outcome, {
+          action: 'delay',
+          until: Date.parse(result.retryAt),
+        })
+      case 'unavailable':
+        return this.#logDelay(label, result.outcome, this.#delayWithBackoff())
+      case 'unauthorized':
+        this.#unauthorized.resolve()
+        return this.#logDelay(label, result.outcome, this.#delayWithBackoff())
+    }
+  }
+
+  #logDelay(label: string, outcome: string, delay: DelayDisposition): JobDisposition {
+    this.#logger.warn(`${label}: ${outcome}, ${formatUntil(delay)}까지 미룸`)
+    return delay
+  }
+
+  /** 지금 + 기본 간격 + 지터(기본 간격의 0~50%) */
+  #delayWithBackoff(): DelayDisposition {
+    const base = this.config.queue.retryDelayMs
+    const jitter = Math.floor(Math.random() * base * RETRY_JITTER_RATIO)
+    return { action: 'delay', until: Date.now() + base + jitter }
+  }
+}
+
+function formatUntil(delay: DelayDisposition): string {
+  return new Date(delay.until).toISOString()
+}

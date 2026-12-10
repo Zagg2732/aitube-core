@@ -221,17 +221,33 @@ apps/api/
 - **기동 방식**: HTTP 없이 `NestFactory.createApplicationContext(WorkerAppModule)`로 뜬다. ROLE 분기와 `cli.ts`가 없으므로 `src` 루트에는 `main.ts`·`app.module.ts`만 둔다. `main.ts`는 `enableShutdownHooks(['SIGTERM','SIGINT'], { useProcessExit: true })`를 쓴다. 정리를 마친 뒤 같은 신호로 자신을 다시 죽이지 않고 코드 0으로 끝난다.
 - **저장소 접근 없음**: DB·Mongo 모듈과 `schema/`·`repository/`를 두지 않는다. 상태는 api의 내부 API(claim·heartbeat·complete)로만 바꾼다.
 - **api 클라이언트**: 내부 API 호출은 `modules/job/client/job-api.client.ts`(`JobApiClient`)가 맡는다. Node 내장 `fetch`만 쓰고 응답을 `@aitube/job-contracts` lease 스키마로 검증한다. 요청 본문은 워커가 만든 값이라 송신 전에 검증하지 않는다(§3.2 G1·G2). 응답은 결과 유니온(claim: granted·superseded·lease-active·not-found, heartbeat: extended·lease-lost·not-found, 공통 unauthorized(401)·unavailable(429·5xx·네트워크·시간 초과))으로 돌려주고, 2xx 계약 위반·예상 밖 상태 코드·3xx(리다이렉트를 따라가지 않음)는 `JobApiError`로 던진다. 재시도는 하지 않는다(호출자 정책). 워커 토큰 형식은 api 가드·`worker:register`와 같은 계약 상수 `WORKER_TOKEN_PATTERN`이다.
+- **큐 소비**: `modules/job`의 `JobConsumerService`(`job.service.ts`)가 기동 때 `fresh` 큐 소비를 시작하고(`client/job-queue.client.ts`의 `JobQueueConsumer`, BullMQ `Worker` 동시 실행 1, `bullmq`·`ioredis`는 api와 같은 정확 버전), 잡마다 claim한 결과로 BullMQ 잡을 ACK하거나 미룬다. 큐 payload는 우리 relay만 쓰므로 `DispatchPayload` 타입 그대로 쓰고 형식 검사를 두지 않는다. 잡을 failed로 끝내지 않는다(발행 옵션 `attempts: 1`이라 BullMQ 재시도가 없고, relay가 failed 기록을 보존하므로 같은 jobId 재발행도 그 기록에 흡수돼 그 세대는 다시 소비되지 않는다. 재시도·세대는 DB가 소유한다). 미룸은 `moveToDelayed` + `DelayedError`다.
+
+| claim 결과                              | BullMQ                                                                                                                                  |
+| --------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| `granted`                               | `JOB_RUNNER`(`JobRunner.run(lease, signal)`) 실행, 정상 반환이면 ACK. 기본 실행기(`UnimplementedJobRunner`, 16d·16e 전)는 오류를 던진다 |
+| `superseded`                            | ACK                                                                                                                                     |
+| `not-found`                             | ACK + 경고 로그(DB가 기준이라 DB에 없는 잡은 미뤄 둬도 끝나지 않는다)                                                                   |
+| `lease-active`                          | 응답 `retryAt`까지 미룸                                                                                                                 |
+| `unavailable`                           | 지금 + `WORKER_RETRY_DELAY_MS` + 지터(0~50%)까지 미룸                                                                                   |
+| `unauthorized`                          | 같은 간격으로 미룬 뒤 소비를 멈추고 정리 후 0이 아닌 코드로 종료(`main.ts`, 재시작은 launchd)                                           |
+| `JobApiError`·실행 오류 등 그 밖의 예외 | 같은 간격으로 미룸 + 오류 로그                                                                                                          |
+
+- **lock·stalled**: `lockDuration` 60초(api `LEASE_TTL_MS` 기본값과 같다, 살아 있는 동안 BullMQ가 절반마다 연장), `maxStalledCount`는 사실상 무제한(`Number.MAX_SAFE_INTEGER`)이다. 프로세스 중단·잠자기로 lock이 끊기면 같은 jobId(같은 세대)가 재전달되고 claim이 같은 세대 재claim이나 423으로 흡수한다. claim 200마다 DB attempt가 오르지만 현재 claim은 attempt 상한으로 거절하지 않는다(반복 실패 상한 정책은 Ticket 19).
+- **종료**: SIGTERM·SIGINT에 새 잡 수신을 멈추고 진행 중 잡을 기다린 뒤 Redis를 닫고 코드 0으로 끝난다. Redis에 한 번도 연결되지 못했으면(받은 잡이 없다) BullMQ의 잡 대기가 끝나지 않으므로 기다리지 않고 닫는다.
+- 로그에는 jobKey·세대·결과·지연 시각만 싣는다(워커 토큰·lease 토큰·Redis URL 없음, Redis 오류는 코드만).
 - **설정**: `src/common/config/worker-config.ts`가 `process.env`와 `process.loadEnvFile`을 쓰는 유일한 위치다. `WorkerConfigModule`이 `WORKER_CONFIG`·`WORKER_VERSION`을 제공한다. 워커는 역할이 하나라 설정 전체를 기동 때 한 번에 검증한다(fail-closed). 오류 메시지에는 변수 이름과 허용 형식만 싣는다(값·파일 경로 없음).
 
-| 설정                    | 규칙                                                                                                           |
-| ----------------------- | -------------------------------------------------------------------------------------------------------------- |
-| `WORKER_ENV_FILE`       | 선택. 비면 `~/.config/aitube-worker/env`. 절대 경로만. 권한은 아래 규칙                                        |
-| `AITUBE_API_URL`        | 필수. `http://`·`https://`, 사용자 정보 없음. 기동 때 연결하지 않는다. 기동 로그에는 호스트만 싣는다           |
-| `WORKER_TOKEN`          | 필수. 43자 base64url(`worker:register`가 발급). 로그·오류에 싣지 않는다                                        |
-| `WORKER_API_TIMEOUT_MS` | api 요청 하나(claim·heartbeat)의 시간 상한(`AbortSignal.timeout`, 본문 읽기 포함). 비면 10000, 1000~60000 정수 |
-| `REDIS_URL`             | 필수(기본값 없음). `redis://`·`rediss://`만(api와 같은 규칙). 기동 때 연결하지 않고 로그에 싣지 않는다         |
-| `WORKER_SCRATCH_ROOT`   | 필수. 절대 경로. 기동 때 만들지 않는다                                                                         |
+| 설정                    | 규칙                                                                                                                                                                                                   |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `WORKER_ENV_FILE`       | 선택. 비면 `~/.config/aitube-worker/env`. 절대 경로만. 권한은 아래 규칙                                                                                                                                |
+| `AITUBE_API_URL`        | 필수. `http://`·`https://`, 사용자 정보 없음. 기동 때 연결하지 않는다. 기동 로그에는 호스트만 싣는다                                                                                                   |
+| `WORKER_TOKEN`          | 필수. 43자 base64url(`worker:register`가 발급). 로그·오류에 싣지 않는다                                                                                                                                |
+| `WORKER_API_TIMEOUT_MS` | api 요청 하나(claim·heartbeat)의 시간 상한(`AbortSignal.timeout`, 본문 읽기 포함). 비면 10000, 1000~60000 정수                                                                                         |
+| `REDIS_URL`             | 필수(기본값 없음). 호스트가 있는 소문자 스킴 `redis://`·`rediss://` URL(대문자 등 그 밖의 스킴 거절). 설정 경계에서 파싱해 틀리면 원문 없이 거절한다. 큐 소비자가 기동 뒤 연결한다. 로그에 싣지 않는다 |
+| `WORKER_RETRY_DELAY_MS` | 잡 미룸 기본 간격(api 장애·클라이언트 오류·실행 오류). 비면 15000, 1000~600000 정수. 실제 지연은 지터 0~50%를 더한다                                                                                   |
+| `WORKER_SCRATCH_ROOT`   | 필수. 절대 경로. 기동 때 만들지 않는다                                                                                                                                                                 |
 
 - **env 파일 권한**: 파일이 있으면 일반 파일이고 권한이 0600 이하여야 읽는다. 그룹·기타 권한이나 소유자 실행 비트가 있으면 읽기 전에 기동 실패한다. 파일이 없으면 프로세스 환경만 쓰고, 둘 다 있으면 프로세스 환경이 파일보다 우선한다(`process.loadEnvFile`은 이미 있는 변수를 덮어쓰지 않음).
 - **비밀 위치**: 워커 비밀은 저장소의 `.env*`가 아니라 저장소 밖 env 파일에 둔다. dotenv 같은 의존성 없이 Node 내장 `process.loadEnvFile`로 읽는다.
-- **테스트**: `test/unit`만 둔다. `dist/main.js`를 자식 프로세스로 띄우는 신호 종료 시험이 있어 `test` 스크립트는 먼저 빌드한다(`pretest`). env 파일과 HOME은 OS 임시 디렉터리에만 만들고, 실제 `~/.config/aitube-worker`를 만들거나 고치지 않는다.
+- **테스트**: `test/unit`과 `test/queue`를 둔다. `dist/main.js`를 자식 프로세스로 띄우는 시험이 있어 `test`·`test:queue` 스크립트는 먼저 빌드한다. `test/queue/*.queue.test.ts`는 실제 Redis(격리 Compose)와 로컬 가짜 api로 큐 소비를 시험하며 `npm run verify:queue`로만 실행한다(`vitest.queue.config.ts`, 기본 `test`에서 제외). env 파일과 HOME은 OS 임시 디렉터리에만 만들고, 실제 `~/.config/aitube-worker`를 만들거나 고치지 않는다.

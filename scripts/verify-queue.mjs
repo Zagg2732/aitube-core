@@ -1,6 +1,7 @@
 // 큐 검증(npm run verify:queue): 실행마다 고유한 격리 Compose 프로젝트로 postgres·redis만 띄운다(임의 빈 포트).
 // Redis는 verify:db에 없는 인프라라 별도 공용 명령으로 둔다(구조 정본 §9 T4).
-// 순서: 기동 → api 빌드(dist/main.js·cli.js) → 마이그레이션 → 큐 테스트(test/db/*.queue.test.ts) → 정리. 마이그레이션 재실행 no-op은 verify:db가 본다.
+// 순서: 기동 → api 빌드(dist/main.js·cli.js) → 마이그레이션 → api 큐 테스트(test/db/*.queue.test.ts) → 워커 큐 테스트(apps/worker test/queue/*.queue.test.ts, 빌드 포함) → 정리.
+// 마이그레이션 재실행 no-op은 verify:db가 본다.
 // 격리·정리·신호 처리는 isolated-stack.mjs가 맡는다.
 import {
   expectedMigrations,
@@ -53,6 +54,10 @@ await runIsolatedVerify({
     [
       '(4) 큐 테스트(실제 PG·Redis, test:queue)',
       async () => [true, summarizeVitest(await npm('-w', '@aitube/api', 'test:queue'))],
+    ],
+    [
+      '(5) 워커 큐 테스트(실제 Redis·가짜 api, test:queue)',
+      async () => [true, summarizeVitest(await npm('-w', '@aitube/worker', 'test:queue'))],
     ],
   ],
 })

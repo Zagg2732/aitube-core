@@ -17,13 +17,19 @@ export interface WorkerApiConfig {
 }
 
 export interface WorkerRedisConfig {
-  /** redis:// 또는 rediss:// URL(비밀번호 포함 가능: 로그·오류에 싣지 않는다). 기동 때 연결하지 않는다(16c) */
+  /** redis:// 또는 rediss:// URL(비밀번호 포함 가능: 로그·오류에 싣지 않는다). 소비자가 기동 뒤 연결한다 */
   readonly url: string
+}
+
+export interface WorkerQueueConfig {
+  /** 잡을 미뤄 둘 때의 기본 간격(ms): api 장애·클라이언트 오류·실행 오류. 실제 지연에는 지터를 더한다 */
+  readonly retryDelayMs: number
 }
 
 export interface WorkerConfig {
   readonly api: WorkerApiConfig
   readonly redis: WorkerRedisConfig
+  readonly queue: WorkerQueueConfig
   /** 잡 작업 폴더의 루트(절대 경로). 기동 때 만들지 않는다(16f) */
   readonly scratchRoot: string
 }
@@ -35,10 +41,12 @@ const DEFAULT_WORKER_ENV_FILE = ['.config', 'aitube-worker', 'env'] as const
 const DEFAULT_WORKER_API_TIMEOUT_MS = 10_000
 // biome-ignore lint/style/noMagicNumbers: 이름 상수의 범위(code-style 3.7 준수)
 const WORKER_API_TIMEOUT_RANGE = [1000, 60_000] as const
+/** 잡 미룸 기본 간격(ms): api 재시작·배포가 끝날 시간 */
+const DEFAULT_WORKER_RETRY_DELAY_MS = 15_000
+// biome-ignore lint/style/noMagicNumbers: 이름 상수의 범위(code-style 3.7 준수)
+const WORKER_RETRY_DELAY_RANGE = [1000, 600_000] as const
 /** 10진 숫자만(공백·소수점·지수 표기 거절) */
 const DIGITS_PATTERN = /^\d+$/
-
-const REDIS_URL_PATTERN = /^rediss?:\/\/\S+$/
 
 /** env 파일에 허용하지 않는 권한 비트: 소유자 실행과 그룹·기타 전부(0600보다 넓으면 거부) */
 const ENV_FILE_FORBIDDEN_MODE = 0o177
@@ -93,8 +101,25 @@ export function validateWorkerEnvFile(file: string): void {
 /** 워커 설정 전체(fail-closed: 하나라도 없거나 틀리면 기동 실패) */
 export function readWorkerConfig(env: Env = process.env): WorkerConfig {
   return {
-    api: { url: readApiUrl(env), token: readWorkerToken(env), timeoutMs: readApiTimeoutMs(env) },
+    api: {
+      url: readApiUrl(env),
+      token: readWorkerToken(env),
+      timeoutMs: readIntInRange(
+        env,
+        'WORKER_API_TIMEOUT_MS',
+        DEFAULT_WORKER_API_TIMEOUT_MS,
+        WORKER_API_TIMEOUT_RANGE,
+      ),
+    },
     redis: { url: readRedisUrl(env) },
+    queue: {
+      retryDelayMs: readIntInRange(
+        env,
+        'WORKER_RETRY_DELAY_MS',
+        DEFAULT_WORKER_RETRY_DELAY_MS,
+        WORKER_RETRY_DELAY_RANGE,
+      ),
+    },
     scratchRoot: readScratchRoot(env),
   }
 }
@@ -142,25 +167,34 @@ function readWorkerToken(env: Env): string {
   return token
 }
 
-/** WORKER_API_TIMEOUT_MS: 비면 10000, 1000~60000 정수(api 설정의 정수 규칙과 같다) */
-function readApiTimeoutMs(env: Env): number {
-  const [min, max] = WORKER_API_TIMEOUT_RANGE
-  const raw = env.WORKER_API_TIMEOUT_MS || String(DEFAULT_WORKER_API_TIMEOUT_MS)
+/** 비면 기본값, 아니면 [min, max] 안의 10진 정수(api 설정의 정수 규칙과 같다) */
+function readIntInRange(
+  env: Env,
+  name: string,
+  defaultValue: number,
+  [min, max]: readonly [number, number],
+): number {
+  const raw = env[name] || String(defaultValue)
   const value = Number(raw)
   if (!DIGITS_PATTERN.test(raw) || value < min || value > max) {
-    throw new WorkerConfigError(`WORKER_API_TIMEOUT_MS는 ${min}~${max} 사이의 정수여야 합니다.`)
+    throw new WorkerConfigError(`${name}는 ${min}~${max} 사이의 정수여야 합니다.`)
   }
   return value
 }
 
-/** REDIS_URL(필수, 기본값 없음): redis://·rediss://만. api의 REDIS_URL과 같은 규칙 */
+/**
+ * REDIS_URL(필수, 기본값 없음): 호스트가 있는 소문자 redis://·rediss:// URL.
+ * ioredis는 파싱하지 못한 URL을 원문(비밀번호 포함)을 담은 TypeError로 던지므로 여기서 먼저 파싱한다.
+ * 스킴은 원문에서 소문자로 본다: ioredis는 원문이 소문자 rediss://일 때만 TLS를 켠다.
+ */
 function readRedisUrl(env: Env): string {
-  const url = env.REDIS_URL?.trim()
-  if (!url) throw new WorkerConfigError('REDIS_URL이 없습니다.')
-  if (!REDIS_URL_PATTERN.test(url)) {
+  const raw = env.REDIS_URL?.trim()
+  if (!raw) throw new WorkerConfigError('REDIS_URL이 없습니다.')
+  const hasScheme = raw.startsWith('redis://') || raw.startsWith('rediss://')
+  if (!hasScheme || !URL.parse(raw)?.hostname) {
     throw new WorkerConfigError('REDIS_URL은 redis:// 또는 rediss:// URL이어야 합니다.')
   }
-  return url
+  return raw
 }
 
 /** WORKER_SCRATCH_ROOT(필수): 절대 경로 */

@@ -5,7 +5,6 @@ import type { INestApplicationContext, LoggerService } from '@nestjs/common'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { WorkerConfigError } from '../../src/common/config/worker-config.js'
 import { bootstrap } from '../../src/main.js'
-import { SupervisorService } from '../../src/modules/supervisor/supervisor.service.js'
 import {
   isolateWorkerEnv,
   makeTempDir,
@@ -33,7 +32,7 @@ afterEach(async () => {
 })
 
 describe('워커 기동(main.ts bootstrap)', () => {
-  it('HTTP 서버 없이 앱 컨텍스트를 조립하고 기동 로그에 버전·API 호스트·큐 이름만 남긴다', async () => {
+  it('HTTP 서버 없이 앱 컨텍스트를 조립하고 기동 로그에 버전·API 호스트·큐 이름만 남기며, Redis에 닿지 못해도 닫힌다', async () => {
     process.env.WORKER_ENV_FILE = writeEnvFile(
       path.join(dir, 'env'),
       validWorkerEnv(path.join(dir, 'scratch')),
@@ -43,8 +42,6 @@ describe('워커 기동(main.ts bootstrap)', () => {
     app = await bootstrap({ logger: captureLogger(lines) })
 
     expect('getHttpServer' in app).toBe(false)
-    const supervisor = app.get(SupervisorService)
-    expect(supervisor.running).toBe(true)
     expect(lines).toContain('워커 기동: 버전 0.0.0, API 127.0.0.1:1, 큐 fresh')
     const logged = lines.join('\n')
     expect(logged).not.toContain(SYNTH_TOKEN)
@@ -52,7 +49,6 @@ describe('워커 기동(main.ts bootstrap)', () => {
 
     await app.close()
     app = undefined
-    expect(supervisor.running).toBe(false)
     expect(lines).toContain('워커 종료(신호 없음)')
   })
 

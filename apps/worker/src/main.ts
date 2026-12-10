@@ -4,6 +4,8 @@ import 'reflect-metadata'
 import type { INestApplicationContext, LoggerService, LogLevel } from '@nestjs/common'
 import { NestFactory } from '@nestjs/core'
 import { WorkerAppModule } from './app.module.js'
+import { JobConsumerService } from './modules/job/job.service.js'
+import { SupervisorService } from './modules/supervisor/supervisor.service.js'
 
 export interface BootstrapOptions {
   /** Nest 로거(테스트에서 끈다) */
@@ -12,6 +14,8 @@ export interface BootstrapOptions {
 
 /** 종료 신호: launchd·터미널(Ctrl+C) */
 export const SHUTDOWN_SIGNALS = ['SIGTERM', 'SIGINT'] as const
+/** 워커 토큰 거절(401)로 멈출 때의 종료 코드 */
+export const UNAUTHORIZED_EXIT_CODE = 1
 
 export async function bootstrap(options: BootstrapOptions = {}): Promise<INestApplicationContext> {
   // abortOnError: false -> 설정 오류는 process.exit 대신 throw 되어 테스트에서 잡을 수 있다
@@ -19,12 +23,15 @@ export async function bootstrap(options: BootstrapOptions = {}): Promise<INestAp
     ...options,
     abortOnError: false,
   })
-  // useProcessExit: 정리를 마친 뒤 같은 신호로 자신을 다시 죽이지 않고 exit 0으로 끝난다(정상 종료)
   app.enableShutdownHooks([...SHUTDOWN_SIGNALS], { useProcessExit: true })
+  app.get(SupervisorService).logStarted()
   return app
 }
 
 // main.ts를 직접 node로 띄우면 bootstrap()을 실행한다. 테스트에서 import하면 실행하지 않는다.
 if (import.meta.main) {
-  await bootstrap()
+  const app = await bootstrap()
+  await app.get(JobConsumerService).waitForUnauthorized()
+  await app.close()
+  process.exit(UNAUTHORIZED_EXIT_CODE)
 }

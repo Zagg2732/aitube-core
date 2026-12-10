@@ -16,6 +16,7 @@ const WORKER_ENV_NAMES = [
   'REDIS_URL',
   'WORKER_SCRATCH_ROOT',
   'WORKER_API_TIMEOUT_MS',
+  'WORKER_RETRY_DELAY_MS',
 ] as const
 
 /** 올바른 합성 설정(닿지 않는 루프백 주소만) */

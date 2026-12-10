@@ -336,6 +336,7 @@ function createConfig(overrides: Partial<WorkerConfig['api']> = {}): WorkerConfi
   return {
     api: { url: baseUrl, token: SYNTH_TOKEN, timeoutMs: TIMEOUT_MS, ...overrides },
     redis: { url: 'redis://127.0.0.1:1' },
+    queue: { retryDelayMs: 15_000 },
     scratchRoot: '/synth/aitube-worker/scratch',
   }
 }

@@ -3,13 +3,10 @@ import { describe, expect, it } from 'vitest'
 import {
   decideClaim,
   decideHeartbeat,
-  isLeaseLive,
   type LeaseState,
-  nextLeaseExpiry,
 } from '../../../src/modules/pipeline/domain/lease.js'
 
 const t0 = Date.parse('2026-12-09T00:00:00.000Z')
-const at = (ms: number) => new Date(t0 + ms)
 const durations = { ttlMs: 60_000, deadlineMs: 1_800_000 }
 const hash = 'a'.repeat(64)
 
@@ -51,9 +48,9 @@ describe('claim 판정(decideClaim)', () => {
   })
 
   it('QUEUED·RUNNING이 아닌 상태(종료)는 세대가 같아도 superseded', () => {
-    expect(decideClaim({ ...running, state: 'DONE' }, 1, at(0), durations)).toEqual({
+    expect(decideClaim({ ...running, state: 'COMPLETED' }, 1, at(0), durations)).toEqual({
       outcome: 'superseded',
-      detail: '종료 상태(DONE)',
+      detail: '종료 상태(COMPLETED)',
     })
   })
 
@@ -134,12 +131,6 @@ describe('heartbeat 판정(decideHeartbeat)', () => {
   })
 })
 
-describe('lease 시각 보조 함수', () => {
-  it('nextLeaseExpiry는 기한을 넘지 않고, isLeaseLive는 두 시각이 모두 now 뒤일 때만 true', () => {
-    expect(nextLeaseExpiry(at(0), 60_000, at(30_000))).toEqual(at(30_000))
-    expect(nextLeaseExpiry(at(0), 60_000, at(90_000))).toEqual(at(60_000))
-    expect(isLeaseLive(running, at(59_999))).toBe(true)
-    expect(isLeaseLive(running, at(60_000))).toBe(false)
-    expect(isLeaseLive({ ...running, leaseExpiresAt: null }, at(0))).toBe(false)
-  })
-})
+function at(ms: number): Date {
+  return new Date(t0 + ms)
+}

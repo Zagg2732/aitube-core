@@ -9,16 +9,6 @@ import {
 } from '@nestjs/common'
 import { PipelineWorkerService } from '../pipeline.service.js'
 
-export const WORKER_UNAUTHORIZED_MESSAGE = '워커 인증이 필요합니다.'
-
-const BEARER = /^Bearer (\S+)$/
-
-/** Authorization 헤더의 워커 토큰. 형식이 아니면 null(저장소 조회 없음) */
-function bearerToken(header: string | string[] | undefined): string | null {
-  const token = typeof header === 'string' ? BEARER.exec(header)?.[1] : undefined
-  return token !== undefined && WORKER_TOKEN_PATTERN.test(token) ? token : null
-}
-
 /** 가드를 통과한 요청. workerId는 서버가 토큰으로 찾은 값이다 */
 export interface WorkerRequest {
   headers: Record<string, string | string[] | undefined>
@@ -28,6 +18,10 @@ export interface WorkerRequest {
 interface HeaderResponse {
   setHeader(name: string, value: string): unknown
 }
+
+export const WORKER_UNAUTHORIZED_MESSAGE = '워커 인증이 필요합니다.'
+
+const BEARER_HEADER_PATTERN = /^Bearer (\S+)$/
 
 /**
  * 등록·활성 워커의 토큰이 아니면 핸들러 전에 401로 끝낸다.
@@ -44,8 +38,8 @@ export class WorkerAuthGuard implements CanActivate {
     response.setHeader('Cache-Control', 'no-store')
     const request = http.getRequest<WorkerRequest>()
     request.workerId = undefined
-    const token = bearerToken(request.headers.authorization)
-    const workerId = token === null ? null : await this.workerService.getWorkerId(token)
+    const token = readBearerToken(request.headers.authorization)
+    const workerId = token === null ? null : await this.workerService.findWorkerId(token)
     if (workerId !== null) {
       request.workerId = workerId
       return true
@@ -53,4 +47,10 @@ export class WorkerAuthGuard implements CanActivate {
     response.setHeader('WWW-Authenticate', 'Bearer')
     throw new UnauthorizedException(WORKER_UNAUTHORIZED_MESSAGE)
   }
+}
+
+/** Authorization 헤더의 워커 토큰. 형식이 아니면 null(저장소 조회 없음) */
+function readBearerToken(header: string | string[] | undefined): string | null {
+  const token = typeof header === 'string' ? BEARER_HEADER_PATTERN.exec(header)?.[1] : undefined
+  return token !== undefined && WORKER_TOKEN_PATTERN.test(token) ? token : null
 }

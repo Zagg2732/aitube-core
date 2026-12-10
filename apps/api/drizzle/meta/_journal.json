@@ -57,6 +57,13 @@
       "when": 1796822851230,
       "tag": "0007_short_magus",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1796834027273,
+      "tag": "0008_big_vulture",
+      "breakpoints": true
     }
   ]
 }

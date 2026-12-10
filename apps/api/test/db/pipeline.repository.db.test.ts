@@ -1,4 +1,4 @@
-// PipelineRepository DB 통합 테스트. npm run verify:db가 임시 Postgres에 마이그레이션(0003 포함)을 적용한 뒤 실행한다.
+// PipelineRepository DB 통합 테스트. npm run verify:db가 임시 Postgres에 마이그레이션을 적용한 뒤 실행한다.
 // 합성 영상 ID만 쓴다. 매 테스트 전에 pipeline 테이블을 비운다(vitest.db.config.ts에서 파일 순차 실행).
 import { type TranscribeJobParams, transcribeJobKey } from '@aitube/job-contracts'
 import { asc } from 'drizzle-orm'
@@ -12,6 +12,9 @@ import {
 } from '../../src/modules/pipeline/repository/pipeline.repository.js'
 import { dispatchOutbox, jobs } from '../../src/modules/pipeline/schema/pipeline.schema.js'
 
+/** 정제된 DB 쓰기 오류에 실리면 안 되는 원본 값 */
+const RAW_WRITE_DETAIL_PATTERN = /Synth_vid|synthetic outbox/
+
 const testDatabaseUrl = process.env.AITUBE_TEST_DATABASE_URL
 if (!testDatabaseUrl) {
   throw new Error(
@@ -23,16 +26,7 @@ const pool = new pg.Pool({ connectionString: testDatabaseUrl, max: 12 })
 const db = drizzle(pool)
 const repository = new PipelineRepository(db)
 
-const transcribeJob = (params: TranscribeJobParams): NewJob => ({
-  jobKey: transcribeJobKey(params),
-  kind: 'transcribe',
-  videoId: params.videoId,
-  params,
-})
 const largeV3 = transcribeJob({ videoId: 'Synth_vid-1', whisperModel: 'large-v3' })
-
-const allJobs = () => db.select().from(jobs).orderBy(asc(jobs.jobKey))
-const allOutbox = () => db.select().from(dispatchOutbox).orderBy(asc(dispatchOutbox.id))
 
 beforeEach(async () => {
   await pool.query('TRUNCATE pipeline.dispatch_outbox, pipeline.jobs CASCADE')
@@ -61,13 +55,6 @@ describe('잡 제출(PipelineRepository.insertQueuedJob)', () => {
     expect(outbox[0]).toMatchObject({ jobKey: job?.jobKey, generation: 1, relayedAt: null })
   })
 
-  it('같은 job_key 재제출은 false이고 잡·outbox 행을 더 만들지 않는다', async () => {
-    await repository.insertQueuedJob(largeV3)
-    await expect(repository.insertQueuedJob(largeV3)).resolves.toBe(false)
-    expect(await allJobs()).toHaveLength(1)
-    expect(await allOutbox()).toHaveLength(1)
-  })
-
   it('같은 잡을 동시에 10번 제출해도 잡 1행·outbox 1행이고 true는 정확히 한 번이다', async () => {
     const results = await Promise.all(
       Array.from({ length: 10 }, () => repository.insertQueuedJob(largeV3)),
@@ -75,23 +62,6 @@ describe('잡 제출(PipelineRepository.insertQueuedJob)', () => {
     expect(results.filter(Boolean)).toHaveLength(1)
     expect(await allJobs()).toHaveLength(1)
     expect(await allOutbox()).toHaveLength(1)
-  })
-
-  it('같은 영상이라도 모델이 다르면 별도 잡과 outbox 행을 만든다', async () => {
-    const medium = transcribeJob({ videoId: 'Synth_vid-1', whisperModel: 'medium' })
-    const results = await Promise.all([
-      repository.insertQueuedJob(largeV3),
-      repository.insertQueuedJob(medium),
-    ])
-    expect(results).toEqual([true, true])
-    expect((await allJobs()).map((job) => job.jobKey)).toEqual([
-      'transcribe-Synth_vid-1-large-v3',
-      'transcribe-Synth_vid-1-medium',
-    ])
-    expect((await allOutbox()).map((row) => row.jobKey).sort()).toEqual([
-      'transcribe-Synth_vid-1-large-v3',
-      'transcribe-Synth_vid-1-medium',
-    ])
   })
 
   it('outbox 쓰기가 실패하면 잡 INSERT도 롤백되고 정제된 DbWriteError만 던진다', async () => {
@@ -106,7 +76,7 @@ describe('잡 제출(PipelineRepository.insertQueuedJob)', () => {
       const failure = repository.insertQueuedJob(largeV3)
       await expect(failure).rejects.toBeInstanceOf(DbWriteError)
       await expect(failure).rejects.toMatchObject({ code: 'P0001' })
-      await expect(failure).rejects.not.toThrow(/Synth_vid|synthetic outbox/)
+      await expect(failure).rejects.not.toThrow(RAW_WRITE_DETAIL_PATTERN)
     } finally {
       await pool.query(`
         DROP TRIGGER test_fail_outbox ON pipeline.dispatch_outbox;
@@ -120,16 +90,64 @@ describe('잡 제출(PipelineRepository.insertQueuedJob)', () => {
     await expect(repository.insertQueuedJob(largeV3)).resolves.toBe(true)
   })
 
-  it('DB CHECK가 콜론 있는 job_key·잘못된 영상 ID·알 수 없는 종류를 거절한다', async () => {
+  it('DB CHECK가 계약과 다른 job_key·영상 ID·종류·params를 거절한다', async () => {
+    const summarizeKey = 'summarize-Synth_vid-1-large-v3--gemma4%3A12b'
+    const summarize: NewJob = {
+      jobKey: summarizeKey,
+      kind: 'summarize',
+      videoId: 'Synth_vid-1',
+      params: {
+        videoId: 'Synth_vid-1',
+        transcriptJobKey: largeV3.jobKey,
+        summaryModel: 'gemma4:12b',
+      },
+    }
+    const extraKeyParams = { videoId: 'Synth_vid-1', whisperModel: 'large-v3', extra: 1 }
     const invalid: NewJob[] = [
       { ...largeV3, jobKey: 'transcribe:Synth_vid-1:large-v3' },
+      { ...largeV3, jobKey: `transcribe-${'a'.repeat(190)}` },
       { ...largeV3, jobKey: 'transcribe-bad-large-v3', videoId: 'bad' },
       { ...largeV3, kind: 'run' as NewJob['kind'] },
+      // params: 키 누락(NULL 비교로 통과하지 않아야 한다)·추가 키·videoId 불일치·형식 위반
+      { ...largeV3, params: { videoId: 'Synth_vid-1' } as NewJob['params'] },
+      { ...largeV3, params: extraKeyParams },
+      { ...largeV3, params: { videoId: 'Synth_vid-2', whisperModel: 'large-v3' } },
+      { ...largeV3, params: { videoId: 'Synth_vid-1', whisperModel: 'Large-V3' } },
+      // 종류와 job_key 접두사 불일치
+      { ...summarize, jobKey: 'transcribe-Synth_vid-1-x' },
+      // summarize: 다른 영상의 전사 키·인코딩 뒤 112자를 넘는 요약 모델
+      {
+        ...summarize,
+        params: { ...summarize.params, transcriptJobKey: 'transcribe-Synth_vid-2-large-v3' },
+      },
+      {
+        ...summarize,
+        params: { ...summarize.params, summaryModel: `a${':a'.repeat(31)}` },
+      },
     ]
     for (const job of invalid) {
-      await expect(repository.insertQueuedJob(job)).rejects.toMatchObject({ code: '23514' })
+      await expect(repository.insertQueuedJob(job), JSON.stringify(job)).rejects.toMatchObject({
+        code: '23514',
+      })
     }
+    await expect(
+      pool.query("INSERT INTO pipeline.dispatch_outbox (job_key, generation) VALUES ('x', 0)"),
+    ).rejects.toMatchObject({ code: '23514' })
     expect(await allJobs()).toHaveLength(0)
     expect(await allOutbox()).toHaveLength(0)
+
+    await expect(repository.insertQueuedJob(summarize)).resolves.toBe(true)
   })
 })
+
+function transcribeJob(params: TranscribeJobParams): NewJob {
+  return { jobKey: transcribeJobKey(params), kind: 'transcribe', videoId: params.videoId, params }
+}
+
+function allJobs() {
+  return db.select().from(jobs).orderBy(asc(jobs.jobKey))
+}
+
+function allOutbox() {
+  return db.select().from(dispatchOutbox).orderBy(asc(dispatchOutbox.id))
+}

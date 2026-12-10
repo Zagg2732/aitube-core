@@ -98,7 +98,7 @@ apps/api/
   - 판정이 끝난 뒤의 부수 정리(예: `response.body?.cancel()`)는 `.catch(() => {})` 한 줄로 두고 전용 시험을 두지 않는다.
 - **G5 주석**: 주석은 코드로 드러나지 않는 "왜"만 적는다. 예: 보안상 이유(`redirect: 'manual'`), 순서 제약(원본 먼저 저장). 상태 코드 표와 흐름 설명은 계약 파일이나 `docs/standards`의 정본 한 곳에만 쓰고, 다른 곳에서는 링크만 건다.
 - **판정 방법**: 새 검사·분기마다 입력 출처를 거슬러 올라간다. 같은 조건을 이미 검사하거나 보장한 곳(생성자, 파서, DB 제약)이 있으면 위반이고, 그 위치를 파일:줄로 적는다. 실패 처리는 운영에서 생기는 경로를 한 문장으로 적지 못하면 위반이다.
-- **기존 코드**: 이 절과 §9 T1~T4보다 먼저 들어온 코드·시험·검증 명령(예: §7 후속 잡 params 대조, §12 워커 요청 본문 검증, Ticket 번호 `verify:N`)은 별도 정리 Ticket에서 맞춘다. 새 diff는 이 규칙을 따른다.
+- **기존 코드**: 이 절과 §9 T1~T4보다 먼저 들어온 코드·시험·검증 명령(예: §7 후속 잡 params 대조, §12 워커 요청 본문 검증)은 별도 정리 Ticket에서 맞춘다. 새 diff는 이 규칙을 따른다.
 
 ## 4. import 경계 (자동 강제)
 
@@ -153,7 +153,7 @@ apps/api/
 - 작업 상태의 원천은 Postgres다. **업무 트랜잭션**(잡 생성·상태 변경)은 큐에 직접 넣지 않고 같은 트랜잭션에 Outbox 행만 쓴다(이중 쓰기 금지).
 - 큐 발행은 이미 커밋된 Outbox 행을 처리하는 **relay(디스패처)의 잠금 트랜잭션** 안에서만 허용한다: `SELECT … WHERE relayed_at IS NULL ORDER BY id LIMIT n FOR UPDATE SKIP LOCKED` → 행마다 발행 → 발행이 성공한 행만 `relayed_at = NOW()` → 커밋. 실패하면 배치를 롤백하고 다음 주기에 같은 jobId(`<job_key>-g<generation>`)로 다시 발행해 큐가 중복을 흡수한다(at-least-once). relay는 ROLE=jobs에서만 돈다(`modules/pipeline`의 `PipelineRelayService`·`client/job-queue.client.ts`).
 - **워커 lease(claim·heartbeat, fencing)**: 워커는 실행 전에 `POST /internal/jobs/:jobKey/claim`으로 lease를 받고 `…/heartbeat`로 연장한다(ROLE=api, `modules/pipeline`의 `WorkerAuthGuard`·`PipelineInternalController`·`PipelineLeaseService`). 판정은 잡 행을 `SELECT … FOR UPDATE`로 잠근 뒤 주입된 서버 시계(`LEASE_CLOCK`) 값 하나로 한다(DB `NOW()`·워커 시계 미사용, 유효 조건은 `만료 시각 > now`). claim 200만 `lease_epoch`·`attempt`를 올린다. 워커 토큰(`pipeline.workers`)과 lease 토큰은 SHA-256 해시만 저장하고 원문은 등록 CLI 출력·claim 응답에서 한 번만 준다. 거절 응답은 계약(`@aitube/job-contracts` lease)의 사유만 담고 세부 원인은 서버 로그에만 남긴다.
-- **완료(complete)·영수증**: 워커는 결과를 `POST /internal/jobs/:jobKey/complete`로 낸다(`PipelineCompletionService`·`JobCompletionRepository`). 서버는 잠그기 전에 `@aitube/job-contracts`의 `resultDigest`(키 정렬 정규 JSON의 SHA-256)로 digest를 다시 계산해 다르면 422로 끝내고, 잡 행 `FOR UPDATE` 뒤 lease 판정(`leaseMismatches`, heartbeat와 같은 조건)을 한다. 승인되면 한 트랜잭션에서 결과 리비전(불변, UPDATE 경로 없음) → 완료 영수증(`(job_key, generation)` 유일) → 잡 `COMPLETED`·lease 정리 → 후속 잡 INSERT(`ON CONFLICT DO NOTHING`, 새로 만들 때만 outbox)를 쓴다. 같은 lease·같은 digest 재전송은 기존 영수증을 200으로 다시 준다(멱등). 후속 summarize 잡의 요약 모델은 DB 설정(`pipeline.pipeline_settings` 단일 행, CLI `settings:summary-model`)에서 읽고, job_key는 `summarize-<videoId 11자>-<whisperModel>--<encodeURIComponent(summaryModel)>`다(`@aitube/job-contracts` `summarizeJobKey`, 콜론 없음, 세 값과 전역 1:1). 키가 같으면 params도 같으므로 이미 있는 잡의 params를 다시 대조하지 않는다(§3.2 G2).
+- **완료(complete)·영수증**: 워커는 결과를 `POST /internal/jobs/:jobKey/complete`로 낸다(`PipelineCompletionService`·`JobCompletionRepository`). 서버는 잠그기 전에 `@aitube/job-contracts`의 `resultDigest`(키 정렬 정규 JSON의 SHA-256)로 digest를 다시 계산해 다르면 422로 끝내고, 잡 행 `FOR UPDATE` 뒤 lease 판정(`listLeaseMismatches`, heartbeat와 같은 조건)을 한다. 승인되면 한 트랜잭션에서 결과 리비전(불변, UPDATE 경로 없음) → 완료 영수증(`(job_key, generation)` 유일) → 잡 `COMPLETED`·lease 정리 → 후속 잡 INSERT(`ON CONFLICT DO NOTHING`, 새로 만들 때만 outbox)를 쓴다. 같은 lease·같은 digest 재전송은 기존 영수증을 200으로 다시 준다(멱등). 후속 summarize 잡의 요약 모델은 DB 설정(`pipeline.pipeline_settings` 단일 행, CLI `settings:summary-model`)에서 읽고, job_key는 `summarize-<videoId 11자>-<whisperModel>--<encodeURIComponent(summaryModel)>`다(`@aitube/job-contracts` `summarizeJobKey`, 콜론 없음, 세 값과 전역 1:1). 키가 같으면 params도 같으므로 이미 있는 잡의 params를 다시 대조하지 않는다(§3.2 G2).
 - **본문 한도**: JSON 본문은 전역 기본(body-parser 100kb)을 유지하고, complete 경로만 `COMPLETE_BODY_LIMIT_BYTES`(16MB)다. `main.ts`의 `configureBodyParsers`가 Nest `useBodyParser`로 complete 전용 파서(POST·JSON·Bearer 헤더 형식일 때만)를 기본 파서보다 먼저 등록한다. 새 경로의 한도를 넓힐 때도 전역 한도를 올리지 않고 이 함수에 경로를 더한다.
 - 작업 payload에는 식별자와 최소 파라미터만 넣는다. 엔티티 전체 객체, 비밀 값, 개인정보를 넣지 않는다.
 
@@ -175,6 +175,7 @@ apps/api/
 - `test/unit/<기능>|common/`: 단위 테스트(src 계층 폴더는 생략해 평탄화).
 - `test/http/<기능>.http.test.ts`: `Test.createTestingModule({ imports: [실제 모듈] }).overrideProvider(…).useValue(…)`로 만든 앱을 `listen(0, '127.0.0.1')`로 띄운다.
 - `test/db/*.db.test.ts`: 실제 Postgres·Mongo 통합 테스트. `npm run verify:db`(격리 Compose 프로젝트)로만 실행한다.
+- `test/db/*.queue.test.ts`: 실제 Postgres·Redis 통합 테스트(relay, 빌드된 `ROLE=jobs` 프로세스). `npm run verify:queue`(격리 Compose 프로젝트)로만 실행한다.
 - 테스트 설명은 한글로 쓰고, 데이터는 합성만 쓴다(`test/fixtures/`). 손으로 만든 가짜 Nest 모듈 대신 실제 모듈 + `overrideProvider`를 쓴다. 고정 포트(3000·3001)·사용자 DB·실제 외부 API를 쓰지 않는다.
 - **T1 층별 단일 책임**: 한 업무 분기는 그 분기를 표현할 수 있는 가장 낮은 층 한 곳에서만 망라한다. 위층은 연결이 맞는지와 그 층에서만 생기는 효과만 확인한다.
 
@@ -193,7 +194,7 @@ apps/api/
   - 로그 문장 전체 일치. 식별자나 사유 코드가 들어 있는지 확인하는 것은 허용한다.
   - 업무 효과가 없는 호출 순서·횟수. 원본 저장과 가공 데이터 쓰기, 발행과 `relayed_at` 기록처럼 업무 효과를 결정하는 순서는 검증한다.
   - 가짜 객체가 제대로 동작하는지 확인하는 메타 시험.
-- **T4 검증 명령**: Ticket 번호가 붙은 `verify:N`과 `scripts/verify-<티켓>.mjs`는 새로 만들지 않는다. 기존 `verify`·`verify:db`와 Vitest 파일 지정(`npm run -w @aitube/api test -- <파일>`)으로 실행하고, 보고서에 실행한 명령을 적는다. 새 인프라 종류가 처음 필요할 때만 대상 이름의 공용 명령(예: `verify:queue`)을 두고, 같은 인프라는 기존 명령을 넓힌다.
+- **T4 검증 명령**: Ticket 번호가 붙은 `verify:N`과 `scripts/verify-<티켓>.mjs`는 새로 만들지 않는다. 기존 `verify`·`verify:db`·`verify:queue`와 Vitest 파일 지정(`npm run -w @aitube/api test -- <파일>`)으로 실행하고, 보고서에 실행한 명령을 적는다. 새 인프라 종류가 처음 필요할 때만 대상 이름의 공용 명령(현재 `verify:db`(Postgres·Mongo), `verify:queue`(+Redis), `verify:compose`(Compose 설정))을 두고, 같은 인프라는 기존 명령을 넓힌다. 실제 DB·Redis가 필요한 검증도 스크립트 단계가 아니라 Vitest 시험(`test/db`)으로 쓴다.
 
 ## 10. 마이그레이션
 

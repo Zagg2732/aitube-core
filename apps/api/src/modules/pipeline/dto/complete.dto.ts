@@ -4,7 +4,7 @@ import { HeartbeatBody } from './lease.dto.js'
 
 /**
  * complete 본문(@aitube/job-contracts completeRequestSchema와 같은 형태): claim에서 받은 세대·epoch·토큰, result의 digest, result.
- * result는 객체인지만 여기서 보고, 잡 종류의 결과 계약(전사: transcriptResultSchema)은 서비스가 잡을 잠근 뒤 검증한다.
+ * result는 객체인지만 여기서 보고, 잡 종류의 결과 계약(transcriptResultSchema·summaryResultSchema)은 서비스가 검증한다.
  */
 export class CompleteJobBody extends HeartbeatBody {
   @IsString()

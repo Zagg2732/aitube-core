@@ -1,12 +1,15 @@
 // Postgres `pipeline` 스키마 테이블 정의(Drizzle). 마이그레이션 SQL은 drizzle-kit generate로 apps/api/drizzle/에 만든다.
 import {
+  JOB_KEY_MAX_LENGTH,
   JOB_KINDS,
   type JobKind,
   type JobParams,
+  MODEL_NAME_MAX_LENGTH,
   type NormalizedSummary,
   type NormalizedTranscript,
+  SUMMARY_MODEL_ENCODED_MAX_LENGTH,
 } from '@aitube/job-contracts'
-import { sql } from 'drizzle-orm'
+import { type SQL, type SQLWrapper, sql } from 'drizzle-orm'
 import {
   bigint,
   boolean,
@@ -22,23 +25,22 @@ import {
   unique,
 } from 'drizzle-orm/pg-core'
 
-export const pipelineSchema = pgSchema('pipeline')
+export type JobState = (typeof JOB_STATES)[number]
 
-const timestamptz = (name: string) => timestamp(name, { withTimezone: true })
+/** params CHECK가 대조하는 jobs 열 */
+interface JobParamsColumns {
+  jobKey: SQLWrapper
+  videoId: SQLWrapper
+  params: SQLWrapper
+}
+
+export const pipelineSchema = pgSchema('pipeline')
 
 /**
  * 잡 상태. QUEUED = 실행 대기, RUNNING = 워커가 lease를 받아 실행 중, COMPLETED = complete가 결과·영수증을 기록함(종료).
  * 실패 상태는 19 이후.
  */
 export const JOB_STATES = ['QUEUED', 'RUNNING', 'COMPLETED'] as const
-export type JobState = (typeof JOB_STATES)[number]
-
-/**
- * 배열을 SQL의 IN 리스트로 바꾼다.
- * ex) ['transcribe', 'summarize'] => IN ('transcribe', 'summarize')
- */
-const inList = (values: readonly string[]) =>
-  sql.raw(values.map((value) => `'${value}'`).join(', '))
 
 /**
  * 등록된 워커(내부 API 인증). 토큰 원문은 저장하지 않고 SHA-256 해시(hex)만 둔다. 원문은 등록 CLI가 한 번만 출력한다.
@@ -62,7 +64,8 @@ export const workers = pipelineSchema.table(
 
 /**
  * 파이프라인 잡(상태의 원천). job_key는 결정적(같은 영상·모델이면 같은 키)이고 BullMQ jobId로 쓰므로 콜론이 없다.
- * params는 @aitube/job-contracts 스키마로 검증한 값만 저장한다.
+ * params는 잡 종류의 @aitube/job-contracts 파라미터 계약과 같은 형태만 저장된다(jobs_params_check).
+ * claim 응답과 outbox 발행은 이 제약을 믿고 다시 파싱하지 않는다.
  */
 export const jobs = pipelineSchema.table(
   'jobs',
@@ -88,9 +91,17 @@ export const jobs = pipelineSchema.table(
     updatedAt: timestamptz('updated_at').notNull().defaultNow(),
   },
   (table) => [
-    check('jobs_job_key_check', sql`STRPOS(${table.jobKey}, ':') = 0`),
+    // 생성되는 두 키 형식(transcribe·summarize)의 문자만 허용한다. 큐 계약(콜론·공백 없음, 200자 이하)보다 좁다
+    check(
+      'jobs_job_key_check',
+      sql`${table.jobKey} ~ '^[A-Za-z0-9._%-]+$' AND CHAR_LENGTH(${table.jobKey}) <= ${sql.raw(String(JOB_KEY_MAX_LENGTH))}`,
+    ),
     check('jobs_kind_check', sql`${table.kind} IN (${inList(JOB_KINDS)})`),
     check('jobs_video_id_check', sql`${table.videoId} ~ '^[A-Za-z0-9_-]{11}$'`),
+    check(
+      'jobs_params_check',
+      sql`CASE WHEN JSONB_TYPEOF(${table.params}) <> 'object' THEN FALSE WHEN ${table.kind} = 'transcribe' THEN ${transcribeParamsCheck(table)} WHEN ${table.kind} = 'summarize' THEN ${summarizeParamsCheck(table)} ELSE FALSE END`,
+    ),
     check('jobs_state_check', sql`${table.state} IN (${inList(JOB_STATES)})`),
     check('jobs_generation_check', sql`${table.generation} >= 1`),
     check('jobs_attempt_check', sql`${table.attempt} >= 0`),
@@ -114,7 +125,7 @@ export const jobs = pipelineSchema.table(
 
 /**
  * 큐 발행 대기열(Outbox). 잡을 새로 만든 트랜잭션에서 함께 1행을 쓰고, 커밋 뒤 relay가 읽어 발행한 다음 relayed_at을 채운다.
- * 행에는 식별자(job_key·generation)만 둔다.
+ * 행에는 식별자(job_key·generation)만 둔다. job_key는 jobs FK라 jobs 제약을, generation은 아래 CHECK로 큐 페이로드 계약을 지킨다.
  * 미발행 행 부분 인덱스: relay 폴링(`WHERE relayed_at IS NULL ORDER BY id`)이 발행된 행이 쌓여도 미발행 행만 읽는다.
  */
 export const dispatchOutbox = pipelineSchema.table(
@@ -130,6 +141,7 @@ export const dispatchOutbox = pipelineSchema.table(
   },
   (table) => [
     index('dispatch_outbox_pending_idx').on(table.id).where(sql`${table.relayedAt} IS NULL`),
+    check('dispatch_outbox_generation_check', sql`${table.generation} >= 1`),
   ],
 )
 
@@ -146,11 +158,7 @@ export const pipelineSettings = pipelineSchema.table(
   },
   (table) => [
     check('pipeline_settings_singleton_check', sql`${table.id} = 1`),
-    // @aitube/job-contracts SUMMARY_MODEL_PATTERN·MODEL_NAME_MAX_LENGTH와 같다
-    check(
-      'pipeline_settings_summary_model_check',
-      sql`${table.summaryModel} ~ '^[A-Za-z0-9]+([._:/-][A-Za-z0-9]+)*$' AND CHAR_LENGTH(${table.summaryModel}) <= 64`,
-    ),
+    check('pipeline_settings_summary_model_check', summaryModelCheck(table.summaryModel)),
   ],
 )
 
@@ -218,6 +226,7 @@ export const summaryRevisions = pipelineSchema.table(
 /**
  * 완료 영수증: 잡·세대마다 1행. complete 재전송(커밋 뒤 응답 유실)에 같은 세대·epoch·토큰·digest면 이 행을 그대로 다시 돌려준다.
  * lease 토큰은 SHA-256 해시만 둔다. revision_id(전사)와 summary_revision_id(요약) 중 정확히 하나만 채운다.
+ * complete 응답은 이 행을 그대로 내보내므로 세대·epoch도 영수증 계약(1 이상)을 CHECK로 지킨다.
  */
 export const completionReceipts = pipelineSchema.table(
   'completion_receipts',
@@ -248,5 +257,45 @@ export const completionReceipts = pipelineSchema.table(
       'completion_receipts_revision_xor_check',
       sql`(${table.revisionId} IS NOT NULL) <> (${table.summaryRevisionId} IS NOT NULL)`,
     ),
+    check('completion_receipts_generation_check', sql`${table.generation} >= 1`),
+    check('completion_receipts_lease_epoch_check', sql`${table.leaseEpoch} >= 1`),
   ],
 )
+
+function timestamptz(name: string) {
+  return timestamp(name, { withTimezone: true })
+}
+
+/**
+ * 배열을 SQL의 IN 리스트로 바꾼다.
+ * ex) ['transcribe', 'summarize'] => IN ('transcribe', 'summarize')
+ */
+function inList(values: readonly string[]): SQL {
+  return sql.raw(values.map((value) => `'${value}'`).join(', '))
+}
+
+/**
+ * 요약 모델 이름 계약(@aitube/job-contracts summaryModelSchema): SUMMARY_MODEL_PATTERN, 64자 이하,
+ * encodeURIComponent 뒤 112자 이하. 패턴의 문자 중 인코딩되는 것은 `:`(%3A)·`/`(%2F)뿐이다.
+ */
+function summaryModelCheck(model: SQLWrapper): SQL {
+  return sql`${model} ~ '^[A-Za-z0-9]+([._:/-][A-Za-z0-9]+)*$' AND CHAR_LENGTH(${model}) <= ${sql.raw(String(MODEL_NAME_MAX_LENGTH))} AND CHAR_LENGTH(REPLACE(REPLACE(${model}, ':', '%3A'), '/', '%2F')) <= ${sql.raw(String(SUMMARY_MODEL_ENCODED_MAX_LENGTH))}`
+}
+
+/**
+ * transcribe params 계약(transcribeJobParamsSchema): 키는 videoId·whisperModel뿐, videoId = video_id, whisperModel은 패턴·64자 이하.
+ * 키가 없으면 비교식이 NULL이 되어 CHECK를 통과하므로 `?&`로 먼저 확인한다. job_key 접두사로 종류를 고정한다.
+ */
+function transcribeParamsCheck(columns: JobParamsColumns): SQL {
+  const { jobKey, videoId, params } = columns
+  return sql`(${params} ?& ARRAY['videoId', 'whisperModel'] AND ${params} - ARRAY['videoId', 'whisperModel'] = '{}'::JSONB AND ${params} -> 'videoId' = TO_JSONB(${videoId}) AND JSONB_TYPEOF(${params} -> 'whisperModel') = 'string' AND (${params} ->> 'whisperModel') ~ '^[a-z0-9]+([._-][a-z0-9]+)*$' AND CHAR_LENGTH(${params} ->> 'whisperModel') <= ${sql.raw(String(MODEL_NAME_MAX_LENGTH))} AND STRPOS(${jobKey}, 'transcribe-') = 1)`
+}
+
+/**
+ * summarize params 계약(summarizeJobParamsSchema): 키는 videoId·transcriptJobKey·summaryModel뿐, videoId = video_id,
+ * transcriptJobKey는 같은 영상의 전사 키 형식·200자 이하, summaryModel은 요약 모델 계약. job_key 접두사로 종류를 고정한다.
+ */
+function summarizeParamsCheck(columns: JobParamsColumns): SQL {
+  const { jobKey, videoId, params } = columns
+  return sql`(${params} ?& ARRAY['videoId', 'transcriptJobKey', 'summaryModel'] AND ${params} - ARRAY['videoId', 'transcriptJobKey', 'summaryModel'] = '{}'::JSONB AND ${params} -> 'videoId' = TO_JSONB(${videoId}) AND JSONB_TYPEOF(${params} -> 'transcriptJobKey') = 'string' AND (${params} ->> 'transcriptJobKey') ~ '^transcribe-[A-Za-z0-9_-]{11}-[a-z0-9]+([._-][a-z0-9]+)*$' AND CHAR_LENGTH(${params} ->> 'transcriptJobKey') <= ${sql.raw(String(JOB_KEY_MAX_LENGTH))} AND STRPOS(${params} ->> 'transcriptJobKey', 'transcribe-' || ${videoId} || '-') = 1 AND JSONB_TYPEOF(${params} -> 'summaryModel') = 'string' AND ${summaryModelCheck(sql`(${params} ->> 'summaryModel')`)} AND STRPOS(${jobKey}, 'summarize-') = 1)`
+}

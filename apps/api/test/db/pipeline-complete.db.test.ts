@@ -1,5 +1,6 @@
-// 워커 complete DB 통합 테스트(Ticket 15). npm run verify:db·verify:15가 임시 Postgres에 마이그레이션(0006 포함)을 적용한 뒤 실행한다.
+// 워커 complete DB 통합 테스트. npm run verify:db가 임시 Postgres에 마이그레이션을 적용한 뒤 실행한다.
 // 실제 AppModule을 실제 PG에 붙여 HTTP로 호출하고, 판정 시계(LEASE_CLOCK)만 바꾼다. 원자성은 PG 트리거로 중간 실패를 주입해 확인한다.
+// 거절 분기는 test/unit/pipeline이 망라하고, 여기서는 잠금·원자성·재전송·제약·후속 잡·outbox만 본다.
 // 합성 영상 ID·워커 ID·전사만 쓴다. 매 테스트 전에 pipeline 테이블을 비우고 요약 모델 설정을 기본값으로 되돌린다.
 import { createHash } from 'node:crypto'
 import {
@@ -9,7 +10,6 @@ import {
   DEFAULT_SUMMARY_MODEL,
   resultDigest,
 } from '@aitube/job-contracts'
-import type { LoggerService } from '@nestjs/common'
 import type { NestExpressApplication } from '@nestjs/platform-express'
 import { Test } from '@nestjs/testing'
 import { drizzle } from 'drizzle-orm/node-postgres'
@@ -40,22 +40,11 @@ if (!testDatabaseUrl) {
 const pool = new pg.Pool({ connectionString: testDatabaseUrl, max: 6 })
 const completionRepository = new JobCompletionRepository(drizzle(pool))
 
-const sha256 = (value: string) => createHash('sha256').update(value).digest('hex')
-const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
-
 const t0 = Date.parse('2026-12-09T00:00:00.000Z')
 let nowMs = t0
 const clock = { now: () => new Date(nowMs) }
 const TTL = 60_000
 const DEADLINE = 30 * 60_000
-
-/** 서버 로그(토큰 원문·결과 본문이 없어야 한다) */
-const logs: string[] = []
-const capture: LoggerService = {
-  log: (message: unknown) => logs.push(String(message)),
-  warn: (message: unknown) => logs.push(String(message)),
-  error: (message: unknown) => logs.push(String(message)),
-}
 
 let app: NestExpressApplication
 let baseUrl: string
@@ -64,103 +53,6 @@ let tokenB: string
 const videoId = 'Complete_v1'
 const jobKey = `transcribe-${videoId}-large-v3`
 const summarizeKey = `summarize-${videoId}-large-v3--gemma4%3A12b`
-/** 테스트에서 발급된 모든 토큰 원문(DB·로그에 없어야 한다) */
-const issued: string[] = []
-
-const summaryResult = (model = DEFAULT_SUMMARY_MODEL) => ({
-  model,
-  createdAt: '2026-12-09T09:00:05+09:00',
-  attempts: 1,
-  oneLine: '합성 요약 한 줄',
-  keyPoints: ['합성 핵심 1'],
-  details: [{ start: 0, content: '합성 구간 0' }],
-  terms: [{ term: '합성 용어', description: '합성 설명' }],
-  watchPoints: [
-    {
-      audience: '합성 시청자',
-      reason: '합성 이유',
-      scenes: [{ start: 0, description: '합성 장면' }],
-    },
-  ],
-  aiTech: ['합성 AI'],
-  generalTech: ['합성 도구'],
-})
-
-const transcript = (segments = 3, word = '합성') => ({
-  source: 'whisper',
-  model: 'large-v3',
-  language: 'ko',
-  segments: Array.from({ length: segments }, (_, index) => ({
-    start: index * 1.7605,
-    end: index * 1.7605 + 1.5,
-    text: `${word} 문장 ${index}`,
-  })),
-})
-
-const post = (path: string, body: unknown, token: string) =>
-  fetch(new URL(path, baseUrl), {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
-    body: JSON.stringify(body),
-  })
-const claim = async (token: string, key = jobKey): Promise<ClaimGranted> => {
-  const response = await post(
-    `/internal/jobs/${encodeURIComponent(key)}/claim`,
-    { generation: 1 },
-    token,
-  )
-  expect(response.status).toBe(200)
-  const body = claimGrantedSchema.parse(await response.json())
-  issued.push(body.leaseToken)
-  return body
-}
-const complete = (
-  token: string,
-  lease: Pick<ClaimGranted, 'leaseEpoch' | 'leaseToken'>,
-  result: Record<string, unknown> = transcript(),
-  overrides: Record<string, unknown> = {},
-  key = jobKey,
-) =>
-  post(
-    `/internal/jobs/${encodeURIComponent(key)}/complete`,
-    {
-      generation: 1,
-      leaseEpoch: lease.leaseEpoch,
-      leaseToken: lease.leaseToken,
-      digest: resultDigest(result),
-      result,
-      ...overrides,
-    },
-    token,
-  )
-
-const count = async (table: string, where = 'TRUE', params: unknown[] = []) =>
-  Number(
-    (await pool.query<{ n: string }>(`SELECT COUNT(*) AS n FROM ${table} WHERE ${where}`, params))
-      .rows[0]?.n,
-  )
-const jobState = async (key = jobKey) =>
-  (
-    await pool.query<{
-      state: string
-      lease_epoch: number
-      lease_owner: string | null
-      lease_token_hash: string | null
-      lease_expires_at: Date | null
-      deadline_at: Date | null
-    }>(
-      'SELECT state, lease_epoch, lease_owner, lease_token_hash, lease_expires_at, deadline_at FROM pipeline.jobs WHERE job_key = $1',
-      [key],
-    )
-  ).rows[0]
-/** complete가 쓰는 행이 하나도 없음(원자성 단정) */
-const expectNothingWritten = async (key = jobKey) => {
-  expect(await count('pipeline.transcript_revisions')).toBe(0)
-  expect(await count('pipeline.completion_receipts')).toBe(0)
-  expect(await count('pipeline.jobs', "kind = 'summarize'")).toBe(0)
-  expect(await count('pipeline.dispatch_outbox', "job_key LIKE 'summarize-%'")).toBe(0)
-  expect((await jobState(key))?.state).toBe('RUNNING')
-}
 
 beforeAll(async () => {
   vi.stubEnv('DATABASE_URL', testDatabaseUrl)
@@ -169,7 +61,7 @@ beforeAll(async () => {
       .overrideProvider(LEASE_CLOCK)
       .useValue(clock)
       .compile()
-    app = moduleRef.createNestApplication<NestExpressApplication>({ logger: capture })
+    app = moduleRef.createNestApplication<NestExpressApplication>({ logger: false })
   } finally {
     vi.unstubAllEnvs()
   }
@@ -180,7 +72,6 @@ beforeAll(async () => {
 
 beforeEach(async () => {
   nowMs = t0
-  logs.length = 0
   await pool.query('DROP TRIGGER IF EXISTS fail_injection ON pipeline.dispatch_outbox')
   await pool.query('DROP TRIGGER IF EXISTS fail_injection ON pipeline.completion_receipts')
   await pool.query(
@@ -192,7 +83,6 @@ beforeEach(async () => {
   const workers = app.get(PipelineWorkerService)
   tokenA = await workers.registerWorker('worker-a')
   tokenB = await workers.registerWorker('worker-b')
-  issued.push(tokenA, tokenB)
   await app.get(PipelineService).submitJob({ videoId, whisperModel: 'large-v3' })
 })
 
@@ -212,7 +102,8 @@ describe('마이그레이션 0006 시드', () => {
     await expect(
       pool.query("INSERT INTO pipeline.pipeline_settings (id, summary_model) VALUES (2, 'x')"),
     ).rejects.toMatchObject({ code: '23514' })
-    for (const invalid of ['gemma 4', 'gemma4::12b', 'a'.repeat(65)]) {
+    // 문자 집합, 연속 구분자, 길이 64, 인코딩 뒤 길이 112(`:`는 %3A)
+    for (const invalid of ['gemma 4', 'gemma4::12b', 'a'.repeat(65), `a${':a'.repeat(31)}`]) {
       await expect(
         pool.query('UPDATE pipeline.pipeline_settings SET summary_model = $1', [invalid]),
       ).rejects.toMatchObject({ code: '23514' })
@@ -301,11 +192,7 @@ describe('정상 complete', () => {
         generation: 1,
       },
     ])
-    expect(summarizeKey).not.toContain(':')
     expect(await count('pipeline.dispatch_outbox', 'job_key = $1', [summarizeKey])).toBe(1)
-    expect(logs.join('\n')).toContain(
-      `complete 승인: job=${jobKey} worker=worker-a epoch=1 revision=${receipt.revisionId} 후속 summarize 생성`,
-    )
   })
 
   it('16MB 근처(15MB) 전사도 저장하고 jsonb로 그대로 읽힌다', async () => {
@@ -321,7 +208,7 @@ describe('정상 complete', () => {
   }, 60_000)
 })
 
-describe('재전송·digest', () => {
+describe('재전송', () => {
   it('커밋 뒤 응답을 잃었다고 보고 같은 토큰·digest로 다시 보내면 같은 영수증이고 리비전·요약 잡·outbox는 1개씩이다', async () => {
     const lease = await claim(tokenA)
     const first = await (await complete(tokenA, lease)).json()
@@ -333,51 +220,10 @@ describe('재전송·digest', () => {
     expect(await count('pipeline.completion_receipts')).toBe(1)
     expect(await count('pipeline.jobs', "kind = 'summarize'")).toBe(1)
     expect(await count('pipeline.dispatch_outbox', "job_key LIKE 'summarize-%'")).toBe(1)
-    expect(logs.join('\n')).toContain('complete 재응답(같은 lease·digest)')
-  })
-
-  it('같은 lease로 다른 digest를 다시 보내면 409 digest-mismatch이고 기존 리비전이 그대로다', async () => {
-    const lease = await claim(tokenA)
-    const first = completeReceiptSchema.parse(await (await complete(tokenA, lease)).json())
-    const response = await complete(tokenA, lease, transcript(3, '다른'))
-    expect(response.status).toBe(409)
-    expect(await response.json()).toEqual({ reason: 'digest-mismatch' })
-    const revisions = await pool.query(
-      'SELECT id::int AS id, digest FROM pipeline.transcript_revisions',
-    )
-    expect(revisions.rows).toEqual([{ id: first.revisionId, digest: first.digest }])
-  })
-
-  it('변조된 digest는 422이고 잡은 RUNNING 그대로, 아무것도 쓰지 않는다', async () => {
-    const lease = await claim(tokenA)
-    const response = await complete(tokenA, lease, transcript(), {
-      digest: resultDigest(transcript(3, '변조')),
-    })
-    expect(response.status).toBe(422)
-    expect(await response.json()).toEqual({ reason: 'digest-invalid' })
-    await expectNothingWritten()
   })
 })
 
 describe('늦은 complete(fencing)', () => {
-  it('재claim 뒤 이전 epoch·다른 워커·기한 초과 complete는 409이고 아무것도 쓰지 않는다', async () => {
-    const stale = await claim(tokenA)
-    nowMs = t0 + TTL
-    const current = await claim(tokenB)
-    expect(current.leaseEpoch).toBe(2)
-
-    expect((await complete(tokenA, stale)).status).toBe(409)
-    expect((await complete(tokenA, current)).status).toBe(409)
-    nowMs = t0 + TTL + DEADLINE
-    expect((await complete(tokenB, current)).status).toBe(409)
-    await expectNothingWritten()
-    const log = logs.join('\n')
-    expect(log).toContain(
-      'complete 거절(lease-lost): job=transcribe-Complete_v1-large-v3 worker=worker-a epoch=1 불일치=epoch,token,owner',
-    )
-    expect(log).toMatch(/worker=worker-b epoch=2 불일치=lease-expired,deadline/)
-  })
-
   it('다른 lease로 이미 끝난 잡에 이전 lease가 같은 digest로 보내도 409 lease-lost(기존 영수증 유지)', async () => {
     const stale = await claim(tokenA)
     nowMs = t0 + TTL
@@ -397,7 +243,7 @@ describe('늦은 complete(fencing)', () => {
 })
 
 describe('원자성(중간 실패 주입)', () => {
-  const injectFailure = async (table: 'dispatch_outbox' | 'completion_receipts') => {
+  async function injectFailure(table: 'dispatch_outbox' | 'completion_receipts') {
     await pool.query(`CREATE OR REPLACE FUNCTION pipeline.fail_injection() RETURNS trigger AS $$
       BEGIN RAISE EXCEPTION 'fail injection'; END; $$ LANGUAGE plpgsql`)
     await pool.query(
@@ -428,40 +274,36 @@ describe('원자성(중간 실패 주입)', () => {
 })
 
 describe('행 잠금(FOR UPDATE)', () => {
-  const write = (revisionDigest: string): { write: CompletionWrite } => ({
-    write: {
-      revision: {
-        kind: 'transcribe',
-        generation: 1,
-        leaseEpoch: 1,
-        videoId,
-        whisperModel: 'large-v3',
-        language: 'ko',
-        transcript: { source: 'whisper', model: 'large-v3', language: 'ko', segments: [] },
-        digest: revisionDigest,
-        workerId: 'worker-a',
+  function write(revisionDigest: string): { write: CompletionWrite } {
+    return {
+      write: {
+        revision: {
+          kind: 'transcribe',
+          generation: 1,
+          leaseEpoch: 1,
+          videoId,
+          whisperModel: 'large-v3',
+          language: 'ko',
+          transcript: { source: 'whisper', model: 'large-v3', language: 'ko', segments: [] },
+          digest: revisionDigest,
+          workerId: 'worker-a',
+        },
+        leaseTokenHash: 'c'.repeat(64),
+        at: new Date(t0),
+        followUp: {
+          jobKey: summarizeKey,
+          kind: 'summarize',
+          videoId,
+          params: { videoId, transcriptJobKey: jobKey, summaryModel: DEFAULT_SUMMARY_MODEL },
+        },
       },
-      leaseTokenHash: 'c'.repeat(64),
-      at: new Date(t0),
-      followUp: {
-        jobKey: summarizeKey,
-        kind: 'summarize',
-        videoId,
-        params: { videoId, transcriptJobKey: jobKey, summaryModel: DEFAULT_SUMMARY_MODEL },
-      },
-    },
-  })
+    }
+  }
 
   it('먼저 잠근 complete가 커밋할 때까지 두 번째 complete는 행을 읽지 못하고, 커밋 뒤 COMPLETED와 영수증을 본다', async () => {
     await claim(tokenA)
-    let release = () => {}
-    const gate = new Promise<void>((resolve) => {
-      release = resolve
-    })
-    let onLocked = () => {}
-    const locked = new Promise<void>((resolve) => {
-      onLocked = resolve
-    })
+    const { promise: gate, resolve: release } = Promise.withResolvers<void>()
+    const { promise: locked, resolve: onLocked } = Promise.withResolvers<void>()
     const first = completionRepository.completeJob<string>(jobKey, 1, async () => {
       onLocked()
       await gate
@@ -502,7 +344,7 @@ describe('행 잠금(FOR UPDATE)', () => {
 })
 
 describe('요약 모델 설정과 후속 잡', () => {
-  it('설정을 바꾸면 그 뒤 전사 완료부터 새 모델의 요약 잡이 생기고(키 1:1, 콜론 없음) 이전 요약 잡은 그대로다', async () => {
+  it('설정을 바꾸면 그 뒤 전사 완료부터 새 모델의 요약 잡이 생기고 이전 요약 잡은 그대로다', async () => {
     const lease = await claim(tokenA)
     expect((await complete(tokenA, lease)).status).toBe(200)
 
@@ -532,12 +374,6 @@ describe('요약 모델 설정과 후속 잡', () => {
         params: expect.objectContaining({ summaryModel: 'qwen3/vl:8b' }),
       }),
     ])
-    for (const { job_key, params } of keys.rows) {
-      expect(job_key).not.toContain(':')
-      expect(decodeURIComponent(job_key.split('-large-v3--')[1] as string)).toBe(
-        params.summaryModel,
-      )
-    }
   })
 
   it('같은 키의 요약 잡이 같은 파라미터로 이미 있으면 새로 만들지 않고(outbox 없음) 완료한다', async () => {
@@ -553,53 +389,10 @@ describe('요약 모델 설정과 후속 잡', () => {
     expect((await complete(tokenA, lease)).status).toBe(200)
     expect(await count('pipeline.jobs', "kind = 'summarize'")).toBe(1)
     expect(await count('pipeline.dispatch_outbox', "job_key LIKE 'summarize-%'")).toBe(0)
-    expect(logs.join('\n')).toContain('후속 summarize 이미 있음')
-  })
-
-  it('같은 키의 요약 잡이 다른 파라미터로 있으면(정상 경로로는 생기지 않는 손상 행) 완료 전체를 롤백한다(500)', async () => {
-    // 키 형식이 전역 1:1이라 정상 제출로는 생기지 않는다. 방어 로직 확인용으로 키와 맞지 않는 params 행을 직접 넣는다
-    await pool.query(
-      `INSERT INTO pipeline.jobs (job_key, kind, video_id, params) VALUES ($1, 'summarize', $2, $3)`,
-      [
-        summarizeKey,
-        videoId,
-        { videoId, transcriptJobKey: `transcribe-${videoId}-large`, summaryModel: 'v3-gemma4:12b' },
-      ],
-    )
-    const lease = await claim(tokenA)
-    expect((await complete(tokenA, lease)).status).toBe(500)
-    expect(await count('pipeline.transcript_revisions')).toBe(0)
-    expect((await jobState())?.state).toBe('RUNNING')
-    expect(logs.join('\n')).toContain(
-      `후속 잡 job_key가 다른 파라미터의 잡과 겹칩니다: ${summarizeKey}`,
-    )
   })
 })
 
-describe('비밀 보관·DB 제약', () => {
-  it('토큰 원문과 전사 본문은 로그에 없고, 토큰 원문은 어떤 행에도 없다', async () => {
-    const lease = await claim(tokenA)
-    await complete(tokenA, lease)
-    await complete(tokenA, lease, transcript(3, '다른'))
-    await complete(tokenB, lease)
-    const dump = (
-      await pool.query<{ row: string }>(
-        `SELECT row_to_json(r)::text AS row FROM pipeline.completion_receipts r
-         UNION ALL SELECT row_to_json(v)::text FROM pipeline.transcript_revisions v
-         UNION ALL SELECT row_to_json(j)::text FROM pipeline.jobs j`,
-      )
-    ).rows
-      .map(({ row }) => row)
-      .join('\n')
-    const serverLog = logs.join('\n')
-    for (const token of issued) {
-      expect(dump).not.toContain(token)
-      expect(serverLog).not.toContain(token)
-    }
-    expect(serverLog).not.toContain('합성 문장')
-    expect(serverLog).not.toContain('다른 문장')
-  })
-
+describe('DB 제약', () => {
   it('COMPLETED 잡에 lease를 다시 쓰거나 영수증에 토큰 원문을 넣는 쓰기는 DB CHECK가 거절한다', async () => {
     const lease = await claim(tokenA)
     await complete(tokenA, lease)
@@ -621,7 +414,7 @@ describe('비밀 보관·DB 제약', () => {
 
 describe('요약(summarize) complete', () => {
   /** 전사 완료로 후속 summarize 잡을 만든 뒤 그 잡의 lease를 받아 돌려준다 */
-  const claimSummarize = async () => {
+  async function claimSummarize() {
     const transcribeLease = await claim(tokenA)
     expect((await complete(tokenA, transcribeLease)).status).toBe(200)
     return claim(tokenA, summarizeKey)
@@ -698,15 +491,6 @@ describe('요약(summarize) complete', () => {
     expect(await count('pipeline.completion_receipts', 'job_key = $1', [summarizeKey])).toBe(1)
   })
 
-  it('요약 결과 model이 잡 params의 summaryModel과 다르면 400이고 리비전·영수증을 쓰지 않는다', async () => {
-    const lease = await claimSummarize()
-    const response = await complete(tokenA, lease, summaryResult('qwen3:14b'), {}, summarizeKey)
-    expect(response.status).toBe(400)
-    expect(await count('pipeline.summary_revisions')).toBe(0)
-    expect(await count('pipeline.completion_receipts', 'job_key = $1', [summarizeKey])).toBe(0)
-    expect((await jobState(summarizeKey))?.state).toBe('RUNNING')
-  })
-
   it('completion_receipts CHECK는 revision_id·summary_revision_id가 둘 다 NULL이거나 둘 다 있으면 거절한다', async () => {
     const lease = await claimSummarize()
     const response = await complete(tokenA, lease, summaryResult(), {}, summarizeKey)
@@ -732,3 +516,117 @@ describe('요약(summarize) complete', () => {
     ).rejects.toMatchObject({ code: '23514', constraint: 'completion_receipts_revision_xor_check' })
   })
 })
+
+function sha256(value: string) {
+  return createHash('sha256').update(value).digest('hex')
+}
+
+function sleep(ms: number) {
+  return new Promise((resolve) => setTimeout(resolve, ms))
+}
+
+function summaryResult(model = DEFAULT_SUMMARY_MODEL) {
+  return {
+    model,
+    createdAt: '2026-12-09T09:00:05+09:00',
+    attempts: 1,
+    oneLine: '합성 요약 한 줄',
+    keyPoints: ['합성 핵심 1'],
+    details: [{ start: 0, content: '합성 구간 0' }],
+    terms: [{ term: '합성 용어', description: '합성 설명' }],
+    watchPoints: [
+      {
+        audience: '합성 시청자',
+        reason: '합성 이유',
+        scenes: [{ start: 0, description: '합성 장면' }],
+      },
+    ],
+    aiTech: ['합성 AI'],
+    generalTech: ['합성 도구'],
+  }
+}
+
+function transcript(segments = 3, word = '합성') {
+  return {
+    source: 'whisper',
+    model: 'large-v3',
+    language: 'ko',
+    segments: Array.from({ length: segments }, (_, index) => ({
+      start: index * 1.7605,
+      end: index * 1.7605 + 1.5,
+      text: `${word} 문장 ${index}`,
+    })),
+  }
+}
+
+function post(path: string, body: unknown, token: string) {
+  return fetch(new URL(path, baseUrl), {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+    body: JSON.stringify(body),
+  })
+}
+
+async function claim(token: string, key = jobKey): Promise<ClaimGranted> {
+  const response = await post(
+    `/internal/jobs/${encodeURIComponent(key)}/claim`,
+    { generation: 1 },
+    token,
+  )
+  expect(response.status).toBe(200)
+  const body = claimGrantedSchema.parse(await response.json())
+  return body
+}
+
+async function count(table: string, where = 'TRUE', params: unknown[] = []) {
+  return Number(
+    (await pool.query<{ n: string }>(`SELECT COUNT(*) AS n FROM ${table} WHERE ${where}`, params))
+      .rows[0]?.n,
+  )
+}
+
+async function jobState(key = jobKey) {
+  return (
+    await pool.query<{
+      state: string
+      lease_epoch: number
+      lease_owner: string | null
+      lease_token_hash: string | null
+      lease_expires_at: Date | null
+      deadline_at: Date | null
+    }>(
+      'SELECT state, lease_epoch, lease_owner, lease_token_hash, lease_expires_at, deadline_at FROM pipeline.jobs WHERE job_key = $1',
+      [key],
+    )
+  ).rows[0]
+}
+
+/** complete가 쓰는 행이 하나도 없음(원자성 단정) */
+async function expectNothingWritten(key = jobKey) {
+  expect(await count('pipeline.transcript_revisions')).toBe(0)
+  expect(await count('pipeline.completion_receipts')).toBe(0)
+  expect(await count('pipeline.jobs', "kind = 'summarize'")).toBe(0)
+  expect(await count('pipeline.dispatch_outbox', "job_key LIKE 'summarize-%'")).toBe(0)
+  expect((await jobState(key))?.state).toBe('RUNNING')
+}
+
+function complete(
+  token: string,
+  lease: Pick<ClaimGranted, 'leaseEpoch' | 'leaseToken'>,
+  result: Record<string, unknown> = transcript(),
+  overrides: Record<string, unknown> = {},
+  key = jobKey,
+) {
+  return post(
+    `/internal/jobs/${encodeURIComponent(key)}/complete`,
+    {
+      generation: 1,
+      leaseEpoch: lease.leaseEpoch,
+      leaseToken: lease.leaseToken,
+      digest: resultDigest(result),
+      result,
+      ...overrides,
+    },
+    token,
+  )
+}

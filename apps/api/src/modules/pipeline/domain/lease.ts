@@ -1,16 +1,7 @@
 // 워커 lease 판정 규칙. 시각은 호출자가 넘기는 서버 시계 값(now) 하나로만 비교한다.
-/** 판정 시각을 주는 시계 DI 토큰: `@Inject(LEASE_CLOCK) clock: Clock` */
-export const LEASE_CLOCK = Symbol('LEASE_CLOCK')
-
 export interface Clock {
   now(): Date
 }
-
-/** api 프로세스의 시스템 시계 */
-export const systemClock: Clock = { now: () => new Date() }
-
-/** 워커 ID: 소문자·숫자로 시작하고 소문자·숫자·하이픈, 최대 63자(DB CHECK와 같다) */
-export const WORKER_ID_PATTERN = /^[a-z0-9][a-z0-9-]{0,62}$/
 
 /** 판정에 필요한 잠긴 잡 행의 lease 상태 */
 export interface LeaseState {
@@ -29,26 +20,33 @@ export interface LeaseDurations {
   deadlineMs: number
 }
 
-/** 시각이 now보다 뒤일 때만 유효(같으면 만료) */
-const isAfter = (at: Date | null, now: Date) => at !== null && at.getTime() > now.getTime()
-
-const earlier = (a: Date, b: Date) => (a.getTime() <= b.getTime() ? a : b)
-
-/** 연장할 만료 시각: MIN(now + TTL, 절대 기한) */
-export function nextLeaseExpiry(now: Date, ttlMs: number, deadlineAt: Date): Date {
-  return earlier(new Date(now.getTime() + ttlMs), deadlineAt)
-}
-
-/** RUNNING 잡의 lease가 아직 유효한지: lease 만료와 절대 기한이 모두 now 뒤 */
-export function isLeaseLive(job: LeaseState, now: Date): boolean {
-  return isAfter(job.leaseExpiresAt, now) && isAfter(job.deadlineAt, now)
-}
-
 export type ClaimDecision =
   | { outcome: 'granted'; leaseExpiresAt: Date; deadlineAt: Date }
   | { outcome: 'not-found' }
   | { outcome: 'superseded'; detail: string }
   | { outcome: 'lease-active'; retryAt: Date }
+
+/** heartbeat 요청(토큰은 해시로만 다룬다)과 인증된 워커 */
+export interface HeartbeatClaim {
+  generation: number
+  leaseEpoch: number
+  leaseTokenHash: string
+  workerId: string
+}
+
+export type HeartbeatDecision =
+  | { outcome: 'extended'; leaseExpiresAt: Date; deadlineAt: Date }
+  | { outcome: 'not-found' }
+  | { outcome: 'lease-lost'; failed: string[] }
+
+/** 판정 시각을 주는 시계 DI 토큰: `@Inject(LEASE_CLOCK) clock: Clock` */
+export const LEASE_CLOCK = Symbol('LEASE_CLOCK')
+
+/** api 프로세스의 시스템 시계 */
+export const systemClock: Clock = { now: () => new Date() }
+
+/** 워커 ID: 소문자·숫자로 시작하고 소문자·숫자·하이픈, 최대 63자(DB CHECK와 같다) */
+export const WORKER_ID_PATTERN = /^[a-z0-9][a-z0-9-]{0,62}$/
 
 /**
  * claim 판정.
@@ -75,44 +73,15 @@ export function decideClaim(
   if (job.state === 'RUNNING' && isLeaseLive(job, now)) {
     return {
       outcome: 'lease-active',
-      retryAt: earlier(job.leaseExpiresAt as Date, job.deadlineAt as Date),
+      retryAt: pickEarlier(job.leaseExpiresAt as Date, job.deadlineAt as Date),
     }
   }
   const deadlineAt = new Date(now.getTime() + durations.deadlineMs)
   return {
     outcome: 'granted',
-    leaseExpiresAt: nextLeaseExpiry(now, durations.ttlMs, deadlineAt),
+    leaseExpiresAt: computeLeaseExpiry(now, durations.ttlMs, deadlineAt),
     deadlineAt,
   }
-}
-
-/** heartbeat 요청(토큰은 해시로만 다룬다)과 인증된 워커 */
-export interface HeartbeatClaim {
-  generation: number
-  leaseEpoch: number
-  leaseTokenHash: string
-  workerId: string
-}
-
-export type HeartbeatDecision =
-  | { outcome: 'extended'; leaseExpiresAt: Date; deadlineAt: Date }
-  | { outcome: 'not-found' }
-  | { outcome: 'lease-lost'; failed: string[] }
-
-/**
- * 요청이 현재 lease의 주인인지 확인하고 틀린 조건 이름을 돌려준다(빈 배열이면 유효한 lease 보유자).
- * 상태 RUNNING·세대·epoch·토큰 해시·소유자·lease 만료·절대 기한을 모두 본다(heartbeat·complete 공용).
- */
-export function leaseMismatches(job: LeaseState, claim: HeartbeatClaim, now: Date): string[] {
-  return [
-    job.state !== 'RUNNING' && 'state',
-    claim.generation !== job.generation && 'generation',
-    claim.leaseEpoch !== job.leaseEpoch && 'epoch',
-    claim.leaseTokenHash !== job.leaseTokenHash && 'token',
-    claim.workerId !== job.leaseOwner && 'owner',
-    !isAfter(job.leaseExpiresAt, now) && 'lease-expired',
-    !isAfter(job.deadlineAt, now) && 'deadline',
-  ].filter((reason): reason is string => reason !== false)
 }
 
 /**
@@ -127,11 +96,48 @@ export function decideHeartbeat(
   ttlMs: number,
 ): HeartbeatDecision {
   if (job === null) return { outcome: 'not-found' }
-  const failed = leaseMismatches(job, claim, now)
-  if (failed.length > 0 || job.deadlineAt === null) return { outcome: 'lease-lost', failed }
+  const failed = listLeaseMismatches(job, claim, now)
+  if (failed.length > 0) return { outcome: 'lease-lost', failed }
+  // 불일치가 없으면 절대 기한이 now 뒤에 있다(null이 아니다)
+  const deadlineAt = job.deadlineAt as Date
   return {
     outcome: 'extended',
-    leaseExpiresAt: nextLeaseExpiry(now, ttlMs, job.deadlineAt),
-    deadlineAt: job.deadlineAt,
+    leaseExpiresAt: computeLeaseExpiry(now, ttlMs, deadlineAt),
+    deadlineAt,
   }
+}
+
+/**
+ * 요청이 현재 lease의 주인인지 확인하고 틀린 조건 이름을 돌려준다(빈 배열이면 유효한 lease 보유자).
+ * 상태 RUNNING·세대·epoch·토큰 해시·소유자·lease 만료·절대 기한을 모두 본다(heartbeat·complete 공용).
+ */
+export function listLeaseMismatches(job: LeaseState, claim: HeartbeatClaim, now: Date): string[] {
+  return [
+    job.state !== 'RUNNING' && 'state',
+    claim.generation !== job.generation && 'generation',
+    claim.leaseEpoch !== job.leaseEpoch && 'epoch',
+    claim.leaseTokenHash !== job.leaseTokenHash && 'token',
+    claim.workerId !== job.leaseOwner && 'owner',
+    !isAfter(job.leaseExpiresAt, now) && 'lease-expired',
+    !isAfter(job.deadlineAt, now) && 'deadline',
+  ].filter((reason): reason is string => reason !== false)
+}
+
+/** RUNNING 잡의 lease가 아직 유효한지: lease 만료와 절대 기한이 모두 now 뒤 */
+function isLeaseLive(job: LeaseState, now: Date): boolean {
+  return isAfter(job.leaseExpiresAt, now) && isAfter(job.deadlineAt, now)
+}
+
+/** 연장할 만료 시각: MIN(now + TTL, 절대 기한) */
+function computeLeaseExpiry(now: Date, ttlMs: number, deadlineAt: Date): Date {
+  return pickEarlier(new Date(now.getTime() + ttlMs), deadlineAt)
+}
+
+/** 시각이 now보다 뒤일 때만 유효(같으면 만료) */
+function isAfter(at: Date | null, now: Date): boolean {
+  return at !== null && at.getTime() > now.getTime()
+}
+
+function pickEarlier(a: Date, b: Date): Date {
+  return a.getTime() <= b.getTime() ? a : b
 }

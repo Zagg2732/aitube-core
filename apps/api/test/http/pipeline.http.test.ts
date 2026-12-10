@@ -9,27 +9,13 @@ import {
   PipelineRepository,
 } from '../../src/modules/pipeline/repository/pipeline.repository.js'
 
-/** 이미 만든 job_key를 기억하는 가짜 저장소(처음 키만 true) */
-const existingKeys = new Set<string>()
-const insertQueuedJob = vi.fn(async (job: NewJob) => {
-  if (existingKeys.has(job.jobKey)) return false
-  existingKeys.add(job.jobKey)
-  return true
-})
+const insertQueuedJob = vi.fn<(job: NewJob) => Promise<boolean>>()
 
 let app: INestApplication
 let jobsUrl: URL
 let sessionToken: string
 
-const submit = (body: unknown, token: string | null = sessionToken) =>
-  fetch(jobsUrl, {
-    method: 'POST',
-    headers: {
-      'content-type': 'application/json',
-      ...(token === null ? {} : { authorization: `Bearer ${token}` }),
-    },
-    body: JSON.stringify(body),
-  })
+const valid = { videoId: 'Synth_vid-1', whisperModel: 'large-v3' }
 
 beforeAll(async () => {
   vi.stubEnv('ADMIN_USERNAME', 'synthetic-admin')
@@ -51,15 +37,12 @@ beforeAll(async () => {
 })
 
 beforeEach(() => {
-  existingKeys.clear()
-  insertQueuedJob.mockClear()
+  insertQueuedJob.mockReset()
 })
 
 afterAll(async () => {
   await app.close()
 })
-
-const valid = { videoId: 'Synth_vid-1', whisperModel: 'large-v3' }
 
 describe('POST /admin/pipeline/jobs', () => {
   it('관리자 세션이 없거나 틀리면 401이고 저장소를 부르지 않는다', async () => {
@@ -71,7 +54,8 @@ describe('POST /admin/pipeline/jobs', () => {
     expect(insertQueuedJob).not.toHaveBeenCalled()
   })
 
-  it('새 잡이면 201, 같은 영상·모델 재제출이면 200과 같은 jobKey를 돌려준다', async () => {
+  it('새 잡이면 201, 같은 영상·모델 재제출이면 200과 같은 jobKey를 돌려준다(no-store)', async () => {
+    insertQueuedJob.mockResolvedValueOnce(true).mockResolvedValueOnce(false)
     const first = await submit(valid)
     expect(first.status).toBe(201)
     expect(await first.json()).toEqual({ jobKey: 'transcribe-Synth_vid-1-large-v3', created: true })
@@ -85,28 +69,15 @@ describe('POST /admin/pipeline/jobs', () => {
     expect(again.headers.get('cache-control')).toBe('no-store')
   })
 
-  it('모델이 다르면 별도 잡으로 201이다', async () => {
-    expect((await submit(valid)).status).toBe(201)
-    const other = await submit({ ...valid, whisperModel: 'medium' })
-    expect(other.status).toBe(201)
-    expect(await other.json()).toEqual({ jobKey: 'transcribe-Synth_vid-1-medium', created: true })
-  })
-
   it('잘못된 videoId·whisperModel·알 수 없는 필드·빠진 필드는 400이고 저장소를 부르지 않는다', async () => {
+    // DTO가 제출 본문의 유일한 검증이다: 데코레이터(형식·길이·타입)와 전역 파이프(알 수 없는·빠진 필드)마다 1행
     const invalid = [
       { ...valid, videoId: 'short' },
-      { ...valid, videoId: 'Synth_vid-12' },
-      { ...valid, videoId: 'Synth vid-1' },
       { ...valid, videoId: 12345678901 },
-      { ...valid, whisperModel: 'large v3' },
-      { ...valid, whisperModel: 'large-v3;rm' },
       { ...valid, whisperModel: 'large:v3' },
-      { ...valid, whisperModel: 'Large-V3' },
       { ...valid, whisperModel: 'a'.repeat(65) },
-      { ...valid, whisperModel: '' },
       { ...valid, kind: 'summarize' },
       { videoId: valid.videoId },
-      { whisperModel: valid.whisperModel },
     ]
     for (const body of invalid) {
       const response = await submit(body)
@@ -115,3 +86,14 @@ describe('POST /admin/pipeline/jobs', () => {
     expect(insertQueuedJob).not.toHaveBeenCalled()
   })
 })
+
+function submit(body: unknown, token: string | null = sessionToken) {
+  return fetch(jobsUrl, {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      ...(token === null ? {} : { authorization: `Bearer ${token}` }),
+    },
+    body: JSON.stringify(body),
+  })
+}

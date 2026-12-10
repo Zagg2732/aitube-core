@@ -10,7 +10,7 @@ export type NewJob = Pick<typeof jobs.$inferInsert, 'jobKey' | 'kind' | 'videoId
 
 type JobRow = typeof jobs.$inferSelect
 
-/** claim·heartbeat가 `FOR UPDATE`로 잠근 잡 행: lease 판정 값과 응답에 필요한 값 */
+/** claim·heartbeat·complete가 `FOR UPDATE`로 잠근 잡 행: lease 판정 값과 응답·결과 저장에 필요한 값 */
 export type LockedJob = LeaseState & Pick<JobRow, 'jobKey' | 'kind' | 'videoId' | 'params'>
 
 /** 잠근 행에 대한 판정: write면 그 값을 쓰고 커밋, reject면 아무것도 쓰지 않는다 */
@@ -38,7 +38,16 @@ export interface LeaseExtension {
   at: Date
 }
 
-const lockedJobColumns = {
+type ClaimDecider<R> = (
+  job: LockedJob | null,
+) => LockedDecision<ClaimWrite, R> | Promise<LockedDecision<ClaimWrite, R>>
+
+type LeaseDecider<R> = (job: LockedJob | null) => LockedDecision<LeaseExtension, R>
+
+type Publish = (payload: DispatchPayload) => Promise<void>
+
+/** LockedJob 열(claim·heartbeat·complete 공용) */
+export const lockedJobColumns = {
   jobKey: jobs.jobKey,
   kind: jobs.kind,
   videoId: jobs.videoId,
@@ -50,11 +59,6 @@ const lockedJobColumns = {
   leaseOwner: jobs.leaseOwner,
   leaseExpiresAt: jobs.leaseExpiresAt,
   deadlineAt: jobs.deadlineAt,
-}
-
-/** 트랜잭션 콜백 안의 publish 실패 표시(DB 오류와 구분해 원래 오류를 그대로 다시 던진다) */
-class PublishFailure {
-  constructor(readonly error: unknown) {}
 }
 
 @Injectable()
@@ -90,11 +94,9 @@ export class PipelineRepository {
    * write면 `state = RUNNING, lease_epoch += 1, attempt += 1`과 새 토큰 해시·소유자·시각을 쓰고 증가 후 값을 돌려준다.
    * reject면 아무것도 쓰지 않고 reject를 돌려준다.
    */
-  async claimJob<R>(
+  claimJob<R>(
     jobKey: string,
-    decide: (
-      job: LockedJob | null,
-    ) => LockedDecision<ClaimWrite, R> | Promise<LockedDecision<ClaimWrite, R>>,
+    decide: ClaimDecider<R>,
   ): Promise<{ claimed: ClaimedJob } | { reject: R }> {
     return dbWrite(getTableName(jobs), 'claim', () =>
       this.#db.transaction(async (tx) => {
@@ -144,9 +146,9 @@ export class PipelineRepository {
    * 잡 행을 `SELECT … FOR UPDATE`로 잠그고 decide의 판정대로 lease 만료 시각만 연장한다(heartbeat).
    * claim과 같은 행 잠금을 쓰므로 재claim과 heartbeat가 겹쳐도 한쪽이 끝난 상태를 보고 판정한다.
    */
-  async extendLease<R>(
+  extendLease<R>(
     jobKey: string,
-    decide: (job: LockedJob | null) => LockedDecision<LeaseExtension, R>,
+    decide: LeaseDecider<R>,
   ): Promise<{ extended: LeaseExtension } | { reject: R }> {
     return dbWrite(getTableName(jobs), 'heartbeat', () =>
       this.#db.transaction(async (tx) => {
@@ -209,12 +211,10 @@ export class PipelineRepository {
    * 2. 행마다 publish가 성공한 뒤에만 그 행의 relayed_at = NOW()를 쓴다.
    * 3. 커밋. publish나 기록·커밋이 실패하면 배치 전체가 롤백되어 relayed_at이 그대로 남고, 다음 주기에 같은 jobId로
    *    다시 발행된다.
+   * 행의 job_key·generation은 jobs·outbox CHECK가 큐 페이로드 계약과 같게 보장하므로 다시 파싱하지 않는다.
    * publish 오류는 그대로 던지고(발행 계층이 정제), DB 오류는 DbWriteError로 바꾼다.
    */
-  async relayPendingOutbox(
-    limit: number,
-    publish: (payload: DispatchPayload) => Promise<void>,
-  ): Promise<number> {
+  async relayPendingOutbox(limit: number, publish: Publish): Promise<number> {
     try {
       return await this.#db.transaction(async (tx) => {
         const pending = await tx
@@ -244,4 +244,9 @@ export class PipelineRepository {
       throw new DbWriteError(getTableName(dispatchOutbox), '발행 기록', pgErrorCode(error))
     }
   }
+}
+
+/** 트랜잭션 콜백 안의 publish 실패 표시(DB 오류와 구분해 원래 오류를 그대로 다시 던진다) */
+class PublishFailure {
+  constructor(readonly error: unknown) {}
 }

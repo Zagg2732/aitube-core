@@ -3,7 +3,6 @@ import {
   DISPATCH_JOB_NAME,
   type DispatchPayload,
   dispatchJobId,
-  dispatchPayloadSchema,
   FRESH_QUEUE,
 } from '@aitube/job-contracts'
 import { Inject, Injectable, Logger, type OnApplicationShutdown } from '@nestjs/common'
@@ -12,16 +11,13 @@ import { Redis } from 'ioredis'
 import type { RedisConfig } from '../../../common/config/api-config.js'
 import { REDIS_CONFIG } from '../../../common/config/api-config.module.js'
 
-/** 큐 발행 포트 DI 토큰: `@Inject(JOB_QUEUE) queue: JobQueuePort` */
-export const JOB_QUEUE = Symbol('JOB_QUEUE')
-
 export interface JobQueuePort {
   /** 잡 식별자를 발행한다. 같은 jobKey·generation 재발행은 같은 jobId라 큐에 1개만 남는다 */
   publish(payload: DispatchPayload): Promise<void>
 }
 
-/** 발행 실패. 메시지는 오류 코드만 담는다(접속 URL·비밀번호·원본 예외 없음, cause 없음) */
-export class JobQueueError extends Error {}
+/** 큐 발행 포트 DI 토큰: `@Inject(JOB_QUEUE) queue: JobQueuePort` */
+export const JOB_QUEUE = Symbol('JOB_QUEUE')
 
 const DAY_SECONDS = 24 * 60 * 60
 
@@ -31,19 +27,24 @@ const DAY_SECONDS = 24 * 60 * 60
  * 같은 jobId로 흡수되려면 기록이 남아 있어야 한다. 완료 7일·실패 30일(조사용) 보존하고, Redis(maxmemory 256mb, noeviction)를
  * 채우지 않게 개수 상한 10,000을 둔다. 제거는 BullMQ가 잡이 끝날 때 판정한다(별도 타이머 없음).
  */
+// biome-ignore-start lint/style/noMagicNumbers: 이름 상수의 단위 계산(code-style 3.7 준수)
 export const DISPATCH_JOB_OPTIONS = {
   attempts: 1,
   removeOnComplete: { age: 7 * DAY_SECONDS, count: 10_000 },
   removeOnFail: { age: 30 * DAY_SECONDS, count: 10_000 },
 } as const satisfies JobsOptions
+// biome-ignore-end lint/style/noMagicNumbers: 이름 상수 구간 끝
 
-/** 오류 코드만 꺼낸다(ECONNREFUSED·ETIMEDOUT 등). 메시지에는 호스트·포트가 섞일 수 있어 쓰지 않는다 */
-export function queueErrorCode(error: unknown): string {
-  const code = (error as { code?: unknown } | null)?.code
-  if (typeof code === 'string' && /^[A-Z0-9_]+$/.test(code)) return code
-  const name = (error as { name?: unknown } | null)?.name
-  return typeof name === 'string' && /^[A-Za-z]+$/.test(name) ? name : '알 수 없음'
-}
+/** 로그에 실어도 안전한 오류 코드(ECONNREFUSED·ETIMEDOUT 등)와 오류 이름 */
+const ERROR_CODE_PATTERN = /^[A-Z0-9_]+$/
+const ERROR_NAME_PATTERN = /^[A-Za-z]+$/
+
+/** Redis 재연결 간격: 시도마다 200ms씩 늘리고 2초에서 멈춘다 */
+const RECONNECT_STEP_MS = 200
+const RECONNECT_MAX_MS = 2000
+
+/** 발행 실패. 메시지는 오류 코드만 담는다(접속 URL·비밀번호·원본 예외 없음, cause 없음) */
+export class JobQueueError extends Error {}
 
 /**
  * BullMQ 어댑터. Redis 연결과 Queue는 첫 발행 때 만든다(부팅 때 연결하지 않음).
@@ -62,12 +63,9 @@ export class BullMqJobQueue implements JobQueuePort, OnApplicationShutdown {
   constructor(@Inject(REDIS_CONFIG) private readonly config: RedisConfig) {}
 
   async publish(payload: DispatchPayload): Promise<void> {
-    const parsed = dispatchPayloadSchema.safeParse(payload)
-    if (!parsed.success) throw new JobQueueError('큐 페이로드 형식 오류(jobKey·generation)')
-    const data = parsed.data
-    const add = this.#getQueue().add(DISPATCH_JOB_NAME, data, {
+    const add = this.#getQueue().add(DISPATCH_JOB_NAME, payload, {
       ...DISPATCH_JOB_OPTIONS,
-      jobId: dispatchJobId(data),
+      jobId: dispatchJobId(payload),
     })
     let timer: NodeJS.Timeout | undefined
     const timeout = new Promise<never>((_, reject) => {
@@ -82,7 +80,7 @@ export class BullMqJobQueue implements JobQueuePort, OnApplicationShutdown {
       add.catch(() => {}) // 시간 초과 뒤 늦게 끝난 발행의 거부는 무시(다음 주기 재발행이 흡수)
       throw error instanceof JobQueueError
         ? error
-        : new JobQueueError(`큐 발행 실패(코드 ${queueErrorCode(error)})`)
+        : new JobQueueError(`큐 발행 실패(코드 ${readQueueErrorCode(error)})`)
     } finally {
       clearTimeout(timer)
     }
@@ -104,7 +102,7 @@ export class BullMqJobQueue implements JobQueuePort, OnApplicationShutdown {
       maxRetriesPerRequest: 1,
       commandTimeout: this.config.commandTimeoutMs,
       connectTimeout: this.config.commandTimeoutMs,
-      retryStrategy: (times) => Math.min(times * 200, 2000),
+      retryStrategy: (times) => Math.min(times * RECONNECT_STEP_MS, RECONNECT_MAX_MS),
     })
     redis.on('error', (error) => this.#logConnectionError(error))
     redis.on('ready', () => {
@@ -119,9 +117,17 @@ export class BullMqJobQueue implements JobQueuePort, OnApplicationShutdown {
   }
 
   #logConnectionError(error: unknown): void {
-    const code = queueErrorCode(error)
+    const code = readQueueErrorCode(error)
     if (code === this.#lastErrorCode) return
     this.#lastErrorCode = code
     this.#logger.warn(`Redis 연결 오류(코드 ${code}). 재연결을 시도합니다.`)
   }
+}
+
+/** 오류 코드만 꺼낸다(ECONNREFUSED·ETIMEDOUT 등). 메시지에는 호스트·포트가 섞일 수 있어 쓰지 않는다 */
+function readQueueErrorCode(error: unknown): string {
+  const code = (error as { code?: unknown } | null)?.code
+  if (typeof code === 'string' && ERROR_CODE_PATTERN.test(code)) return code
+  const name = (error as { name?: unknown } | null)?.name
+  return typeof name === 'string' && ERROR_NAME_PATTERN.test(name) ? name : '알 수 없음'
 }

@@ -1,5 +1,5 @@
-// outbox → BullMQ relay 통합 테스트(실제 Postgres·Redis). npm run verify:13이 격리 Compose(postgres·redis, 임의 포트)를 띄우고
-// 마이그레이션(0004 포함)을 적용한 뒤 실행한다. 합성 영상 ID만 쓴다. 매 테스트 전에 pipeline 테이블과 Redis DB를 비운다.
+// outbox → BullMQ relay 통합 테스트(실제 Postgres·Redis). npm run verify:queue(scripts/verify-queue.mjs)가 격리 Compose(postgres·redis, 임의 포트)를 띄우고
+// 마이그레이션을 적용한 뒤 실행한다. 합성 영상 ID만 쓴다. 매 테스트 전에 pipeline 테이블과 Redis DB를 비운다.
 // Redis 장애 테스트는 같은 격리 프로젝트의 redis 서비스를 멈췄다가 다시 띄운다(사용자 스택은 건드리지 않음).
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
@@ -28,16 +28,20 @@ import { PipelineRelayService } from '../../src/modules/pipeline/pipeline.servic
 import { PipelineRepository } from '../../src/modules/pipeline/repository/pipeline.repository.js'
 import { dispatchOutbox } from '../../src/modules/pipeline/schema/pipeline.schema.js'
 
+/** 정제된 큐 발행 오류 메시지 */
+const SANITIZED_PUBLISH_ERROR_PATTERN = /^큐 발행 (실패\(코드 [A-Za-z0-9_]+\)|시간 초과)$/
+
 const testDatabaseUrl = process.env.AITUBE_TEST_DATABASE_URL
 const testRedisUrl = process.env.AITUBE_TEST_REDIS_URL
 const composeFile = process.env.AITUBE_TEST_COMPOSE_FILE
 const composeProject = process.env.AITUBE_TEST_COMPOSE_PROJECT
 if (!testDatabaseUrl || !testRedisUrl || !composeFile || !composeProject) {
   throw new Error(
-    'AITUBE_TEST_DATABASE_URL·AITUBE_TEST_REDIS_URL 등이 없습니다. 큐 테스트는 npm run verify:13으로 실행하세요.',
+    'AITUBE_TEST_DATABASE_URL·AITUBE_TEST_REDIS_URL 등이 없습니다. 큐 테스트는 npm run verify:queue로 실행하세요.',
   )
 }
 const redisPort = new URL(testRedisUrl).port
+const composeArgs = ['compose', '-f', composeFile, '-p', composeProject]
 
 const pool = new pg.Pool({ connectionString: testDatabaseUrl, max: 12 })
 const db = drizzle(pool)
@@ -50,10 +54,7 @@ const inspectQueue = new Queue(FRESH_QUEUE, { connection: inspectRedis })
 inspectQueue.on('error', () => {})
 
 const execFileAsync = promisify(execFile)
-const compose = (...args: string[]) =>
-  execFileAsync('docker', ['compose', '-f', composeFile, '-p', composeProject, ...args])
 
-const videoId = (n: number) => `Synth_v${String(n).padStart(3, '0')}-`.slice(0, 11)
 async function submit(count: number, offset = 0): Promise<DispatchPayload[]> {
   const payloads: DispatchPayload[] = []
   for (let n = offset; n < offset + count; n += 1) {
@@ -69,14 +70,6 @@ async function submit(count: number, offset = 0): Promise<DispatchPayload[]> {
   }
   return payloads
 }
-
-const outbox = () => db.select().from(dispatchOutbox).orderBy(asc(dispatchOutbox.id))
-const pendingCount = async () =>
-  (await db.select().from(dispatchOutbox).where(isNull(dispatchOutbox.relayedAt))).length
-const queuedJobIds = async () =>
-  (await inspectQueue.getJobs(['waiting', 'delayed', 'prioritized'])).map((job) => job.id).sort()
-const relayWith = (port: JobQueuePort, batchSize: number) =>
-  new PipelineRelayService(repository, port, { intervalMs: 100, batchSize })
 
 /** 발행 호출을 세는 큐 포트(실제 BullMQ 발행은 그대로) */
 function countingQueue(calls: string[]): JobQueuePort {
@@ -226,7 +219,7 @@ describe('outbox relay(실제 PG·Redis)', () => {
   it('relay 2개가 동시에 돌아도 행마다 정확히 한 번만 발행한다(중복 발행 0)', async () => {
     const payloads = await submit(40)
     const calls: string[] = []
-    const drain = async (relay: PipelineRelayService) => {
+    async function drain(relay: PipelineRelayService) {
       while ((await relay.relayBatch()) > 0) {}
     }
     await Promise.all([
@@ -258,7 +251,7 @@ describe('outbox relay(실제 PG·Redis)', () => {
       // 직접 한 배치: 발행 실패 → 롤백(relayed_at 그대로), 정제된 오류
       const failed = relay.relayBatch()
       await expect(failed).rejects.toBeInstanceOf(JobQueueError)
-      await expect(failed).rejects.toThrow(/^큐 발행 (실패\(코드 [A-Za-z0-9_]+\)|시간 초과)$/)
+      await expect(failed).rejects.toThrow(SANITIZED_PUBLISH_ERROR_PATTERN)
 
       // 루프는 여러 주기 동안 실패하면서도 계속 돈다
       await new Promise((resolve) => setTimeout(resolve, 2500))
@@ -285,3 +278,29 @@ describe('outbox relay(실제 PG·Redis)', () => {
     }
   }, 60_000)
 })
+
+function compose(...args: string[]) {
+  return execFileAsync('docker', [...composeArgs, ...args])
+}
+
+function videoId(n: number) {
+  return `Synth_v${String(n).padStart(3, '0')}-`.slice(0, 11)
+}
+
+function outbox() {
+  return db.select().from(dispatchOutbox).orderBy(asc(dispatchOutbox.id))
+}
+
+async function pendingCount() {
+  return (await db.select().from(dispatchOutbox).where(isNull(dispatchOutbox.relayedAt))).length
+}
+
+async function queuedJobIds() {
+  return (await inspectQueue.getJobs(['waiting', 'delayed', 'prioritized']))
+    .map((job) => job.id)
+    .sort()
+}
+
+function relayWith(port: JobQueuePort, batchSize: number) {
+  return new PipelineRelayService(repository, port, { intervalMs: 100, batchSize })
+}

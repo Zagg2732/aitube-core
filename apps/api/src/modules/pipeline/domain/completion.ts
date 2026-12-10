@@ -1,5 +1,5 @@
 // 잡 완료(complete) 판정 규칙. 시각은 호출자가 넘기는 서버 시계 값(now) 하나로만 비교한다(lease 판정과 같은 시계).
-import { type HeartbeatClaim, type LeaseState, leaseMismatches } from './lease.js'
+import { type HeartbeatClaim, type LeaseState, listLeaseMismatches } from './lease.js'
 
 /** complete 요청(토큰은 해시로만 다룬다)과 인증된 워커, 요청 digest(서버 재계산과 이미 일치한 값) */
 export interface CompleteClaim extends HeartbeatClaim {
@@ -45,7 +45,7 @@ export function decideComplete(
   ) {
     return receipt.digest === claim.digest ? { outcome: 'replay' } : { outcome: 'digest-mismatch' }
   }
-  const failed = leaseMismatches(job, claim, now)
+  const failed = listLeaseMismatches(job, claim, now)
   if (failed.length > 0) return { outcome: 'lease-lost', failed }
   return { outcome: 'accepted' }
 }

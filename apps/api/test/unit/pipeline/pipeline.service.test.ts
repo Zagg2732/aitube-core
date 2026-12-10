@@ -28,7 +28,7 @@ afterEach(async () => {
 })
 
 describe('전사 잡 제출(PipelineService.submitJob)', () => {
-  it('계약으로 검증한 파라미터와 결정적 job_key로 QUEUED 잡 삽입을 요청하고 생성 여부를 돌려준다', async () => {
+  it('DTO가 검증한 본문으로 결정적 job_key·전사 파라미터의 QUEUED 잡 삽입을 요청하고 생성 여부를 돌려준다', async () => {
     insertQueuedJob.mockResolvedValue(true)
     const result = await service.submitJob({ videoId: 'Synth_vid-1', whisperModel: 'large-v3' })
     expect(result).toEqual({ jobKey: 'transcribe-Synth_vid-1-large-v3', created: true })
@@ -38,19 +38,5 @@ describe('전사 잡 제출(PipelineService.submitJob)', () => {
       videoId: 'Synth_vid-1',
       params: { videoId: 'Synth_vid-1', whisperModel: 'large-v3' },
     })
-  })
-
-  it('이미 있는 잡이면 같은 job_key와 created=false를 돌려준다', async () => {
-    insertQueuedJob.mockResolvedValue(false)
-    await expect(
-      service.submitJob({ videoId: 'Synth_vid-1', whisperModel: 'large-v3' }),
-    ).resolves.toEqual({ jobKey: 'transcribe-Synth_vid-1-large-v3', created: false })
-  })
-
-  it('계약을 통과하지 못한 값은 저장 전에 400으로 거절하고 원래 값을 메시지에 싣지 않는다', async () => {
-    const rejected = service.submitJob({ videoId: 'Synth_vid-1', whisperModel: 'large v3; ls' })
-    await expect(rejected).rejects.toMatchObject({ status: 400 })
-    await expect(rejected).rejects.not.toThrow(/ls/)
-    expect(insertQueuedJob).not.toHaveBeenCalled()
   })
 })

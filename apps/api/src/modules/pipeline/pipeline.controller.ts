@@ -26,6 +26,11 @@ interface StatusResponse {
   status(code: number): unknown
 }
 
+/** WorkerAuthGuard를 통과한 요청 */
+interface AuthenticatedWorker {
+  workerId: string
+}
+
 @Controller('admin/pipeline')
 @UseGuards(AdminAuthGuard)
 export class PipelineController {
@@ -41,11 +46,6 @@ export class PipelineController {
     response.status(result.created ? HttpStatus.CREATED : HttpStatus.OK)
     return result
   }
-}
-
-/** WorkerAuthGuard를 통과한 요청 */
-interface AuthenticatedWorker {
-  workerId: string
 }
 
 /**

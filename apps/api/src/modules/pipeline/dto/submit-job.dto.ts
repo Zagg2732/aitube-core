@@ -6,7 +6,7 @@ import {
 import { IsString, Matches, MaxLength } from 'class-validator'
 
 /**
- * 전사 job 제출 본문(transcribe만). 형식은 @aitube/job-contracts 패턴과 같고, 서비스가 계약 스키마로 한 번 더 검증한다.
+ * 전사 job 제출 본문(transcribe만). @aitube/job-contracts transcribeJobParamsSchema와 같은 패턴·길이로 검증하는 유일한 지점이다.
  * 알 수 없는 필드는 AppModule의 전역 검증 파이프가 400으로 거절한다.
  */
 export class SubmitJobBody {

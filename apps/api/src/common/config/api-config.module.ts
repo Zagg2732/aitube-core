@@ -5,6 +5,7 @@ import {
   type HttpConfig,
   type LeaseConfig,
   type MongoConfig,
+  type ReconcileConfig,
   type RedisConfig,
   type RelayConfig,
   readAdminAuthConfig,
@@ -12,6 +13,7 @@ import {
   readHttpConfig,
   readLeaseConfig,
   readMongoConfig,
+  readReconcileConfig,
   readRedisConfig,
   readRelayConfig,
   readYouTubeConfig,
@@ -27,6 +29,7 @@ export const ADMIN_AUTH_CONFIG = Symbol('ADMIN_AUTH_CONFIG')
 export const REDIS_CONFIG = Symbol('REDIS_CONFIG')
 export const RELAY_CONFIG = Symbol('RELAY_CONFIG')
 export const LEASE_CONFIG = Symbol('LEASE_CONFIG')
+export const RECONCILE_CONFIG = Symbol('RECONCILE_CONFIG')
 
 const PROVIDERS = {
   http: { provide: HTTP_CONFIG, useFactory: (): HttpConfig => readHttpConfig() },
@@ -40,6 +43,10 @@ const PROVIDERS = {
   redis: { provide: REDIS_CONFIG, useFactory: (): RedisConfig => readRedisConfig() },
   relay: { provide: RELAY_CONFIG, useFactory: (): RelayConfig => readRelayConfig() },
   lease: { provide: LEASE_CONFIG, useFactory: (): LeaseConfig => readLeaseConfig() },
+  reconcile: {
+    provide: RECONCILE_CONFIG,
+    useFactory: (): ReconcileConfig => readReconcileConfig(),
+  },
 } satisfies Record<string, FactoryProvider>
 
 export type ApiConfigFeature = keyof typeof PROVIDERS

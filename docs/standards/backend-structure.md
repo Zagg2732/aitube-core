@@ -25,9 +25,9 @@
 ```text
 apps/api/
 ├── src/
-│   ├── main.ts                 # 서버 진입점(ROLE 분기): ROLE=api(기본) → AppModule HTTP 앱 listen(경로별 JSON 본문 한도 configureBodyParsers), ROLE=jobs → JobsAppModule 앱 컨텍스트(HTTP 없음, outbox relay)
+│   ├── main.ts                 # 서버 진입점(ROLE 분기): ROLE=api(기본) → AppModule HTTP 앱 listen(경로별 JSON 본문 한도 configureBodyParsers), ROLE=jobs → JobsAppModule 앱 컨텍스트(HTTP 없음, outbox relay·고아 잡 reconciler)
 │   ├── cli.ts                  # 운영 명령(db:migrate·discovery:*·worker:register·worker:revoke·settings:summary-model·jobs:failed·jobs:retry): 명령별 최소 모듈로 애플리케이션 컨텍스트
-│   ├── app.module.ts           # 조립만: AppModule(ROLE=api, 모듈·전역 provider APP_PIPE 등)과 JobsAppModule(ROLE=jobs, DatabaseModule + 기능의 relay 모듈)
+│   ├── app.module.ts           # 조립만: AppModule(ROLE=api, 모듈·전역 provider APP_PIPE 등)과 JobsAppModule(ROLE=jobs, DatabaseModule + 기능의 relay·reconciler 모듈)
 │   ├── common/                 # 횡단 인프라(도메인 지식 없음)
 │   │   ├── config/             # 환경 설정: process.env를 읽는 유일한 위치, 타입 지정 설정 provider
 │   │   ├── database/           # Postgres Pool·Drizzle 토큰, 마이그레이션 실행, DB 쓰기 오류
@@ -51,7 +51,7 @@ apps/api/
 ```
 
 - `src` 루트에는 `main.ts`, `cli.ts`, `app.module.ts`만 둔다. 루트 폴더는 `common/`과 `modules/`뿐이다.
-- **역할(ROLE)**: 같은 빌드를 `ROLE=api`(기본, HTTP 서버, relay 없음)와 `ROLE=jobs`(HTTP 없이 애플리케이션 컨텍스트, outbox relay 실행)로 띄운다. 역할별 루트 모듈은 새 루트 파일 없이 `app.module.ts`에 두고(`AppModule`·`JobsAppModule`), 기능은 역할별 모듈을 `<기능>.module.ts` 안에 나눠 export한다(예: `PipelineModule`(api)·`PipelineRelayModule`(jobs)). 알 수 없는 ROLE은 모듈을 만들기 전에 기동 실패한다.
+- **역할(ROLE)**: 같은 빌드를 `ROLE=api`(기본, HTTP 서버, relay 없음)와 `ROLE=jobs`(HTTP 없이 애플리케이션 컨텍스트, outbox relay·reconciler 실행)로 띄운다. 역할별 루트 모듈은 새 루트 파일 없이 `app.module.ts`에 두고(`AppModule`·`JobsAppModule`), 기능은 역할별 모듈을 `<기능>.module.ts` 안에 나눠 export한다(예: `PipelineModule`(api)·`PipelineRelayModule`(jobs)). 알 수 없는 ROLE은 모듈을 만들기 전에 기동 실패한다.
 - 전역 기술 계층 폴더(`controllers/`, `services/`, `repositories/`, `entities/`, `utils/`, `helpers/`, `shared/` 등)는 만들지 않는다.
 - 기능 폴더 하위에는 `dto/`·`domain/`·`repository/`·`schema/`·`client/`·`guard/`·`pipe/`만 쓴다(모두 단수형). 필요할 때만 만들고 한 단계까지만 둔다(`modules/<기능>/<역할>/x.ts`). 빈 폴더는 두지 않는다.
 - 기능 루트에는 `<기능>.{module,controller,service}.ts`만 둔다. 모듈 파일은 필수이고 Controller·Service는 필요할 때만 둔다. 수집처럼 큰 흐름도 별도 루트 서비스 파일이 아니라 `<기능>.service.ts` 안에 둔다.
@@ -115,8 +115,8 @@ apps/api/
 ## 5. 설정 (`src/common/config/`)
 
 - `api-config.ts`: 환경 읽기 함수와 설정 타입을 둔다. 함수는 `env` 인자(기본 `process.env`)로 순수 테스트가 가능하다.
-- `api-config.module.ts`: `ApiConfigModule.forFeature('http' | 'database' | 'mongo' | 'youtube' | 'adminAuth' | 'redis' | 'relay' | 'lease')`로 **필요한 설정 provider만** 등록한다. 토큰은 `HTTP_CONFIG`·`DATABASE_CONFIG`·`MONGO_CONFIG`·`YOUTUBE_CONFIG`·`ADMIN_AUTH_CONFIG`·`REDIS_CONFIG`·`RELAY_CONFIG`·`LEASE_CONFIG`이다.
-- 소비 위치: `DatabaseModule`(database), `MongoModule`(mongo), `DiscoveryModule`(youtube), `AdminAuthModule`(adminAuth), `PipelineModule`(lease, ROLE=api의 워커 claim·heartbeat), `PipelineRelayModule`(redis·relay, ROLE=jobs만), `AppModule`(http, `main.ts`가 `app.get(HTTP_CONFIG)`로 읽음). `main.ts`는 `readRole()`로 ROLE을 읽는다.
+- `api-config.module.ts`: `ApiConfigModule.forFeature('http' | 'database' | 'mongo' | 'youtube' | 'adminAuth' | 'redis' | 'relay' | 'reconcile' | 'lease')`로 **필요한 설정 provider만** 등록한다. 토큰은 `HTTP_CONFIG`·`DATABASE_CONFIG`·`MONGO_CONFIG`·`YOUTUBE_CONFIG`·`ADMIN_AUTH_CONFIG`·`REDIS_CONFIG`·`RELAY_CONFIG`·`RECONCILE_CONFIG`·`LEASE_CONFIG`이다.
+- 소비 위치: `DatabaseModule`(database), `MongoModule`(mongo), `DiscoveryModule`(youtube), `AdminAuthModule`(adminAuth), `PipelineModule`(lease, ROLE=api의 워커 claim·heartbeat), `PipelineRelayModule`(redis·relay·reconcile, ROLE=jobs만), `AppModule`(http, `main.ts`가 `app.get(HTTP_CONFIG)`로 읽음). `main.ts`는 `readRole()`로 ROLE을 읽는다.
 - 환경 전체를 한 번에 검증하지 않는다. 각 설정은 그 설정을 쓰는 컨텍스트에서만 읽는다. `db:migrate` 컨텍스트는 HTTP·Mongo·YouTube·Redis 설정을 만들지 않고, HTTP 서버(ROLE=api)·재평가는 YouTube 키·Redis 설정을 요구하지 않고, `worker:*`·`settings:*`·`jobs:*` CLI는 DB 설정만 쓴다(lease 설정 불필요).
 - 값 규칙:
 
@@ -134,6 +134,8 @@ apps/api/
 | `REDIS_COMMAND_TIMEOUT_MS`   | Redis 명령·큐 발행 대기 상한. 비면 5000, 100~60000 정수                                                          |
 | `RELAY_INTERVAL_MS`          | outbox relay 폴링 주기. 비면 1000, 100~60000 정수                                                                |
 | `RELAY_BATCH_SIZE`           | relay 한 트랜잭션의 최대 행 수. 비면 50, 1~1000 정수                                                             |
+| `RECONCILE_INTERVAL_MS`      | 고아 잡 reconciler 주기(ROLE=jobs). 비면 300000(5분), 1000~3600000 정수                                          |
+| `RECONCILE_STALE_AFTER_MS`   | 마지막 변경(`updated_at`) 뒤 이만큼 지난 잡만 고아 후보로 본다. 비면 1800000(30분), 60000~86400000 정수          |
 | `LEASE_TTL_MS`               | 워커 lease 수명(claim·heartbeat 연장 단위). 비면 60000, 10000~600000 정수                                        |
 | `JOB_DEADLINE_TRANSCRIBE_MS` | 전사 잡 절대 기한(claim 때 정함, 연장 불가). 비면 1800000(30분), 60000~86400000 정수, `LEASE_TTL_MS`보다 커야 함 |
 | `JOB_DEADLINE_SUMMARIZE_MS`  | 요약 잡 절대 기한. 비면 1800000(30분), 범위·조건은 전사와 같음                                                   |
@@ -142,7 +144,7 @@ apps/api/
 
 ## 6. 인프라 라이프사이클
 
-- Postgres Pool·MongoClient·Redis(BullMQ 큐)는 부팅 때 연결하지 않는다. 각 쓰는 쪽이 첫 사용 때 연결하고(Redis는 첫 발행 때), 모듈·provider의 `onApplicationShutdown`이 닫는다. relay 루프는 `beforeApplicationShutdown`에서 먼저 멈춰 진행 중 배치를 끝낸 뒤 큐 연결이 닫힌다.
+- Postgres Pool·MongoClient·Redis(BullMQ 큐)는 부팅 때 연결하지 않는다. 각 쓰는 쪽이 첫 사용 때 연결하고(Redis는 첫 발행 때), 모듈·provider의 `onApplicationShutdown`이 닫는다. relay·reconciler 루프는 `beforeApplicationShutdown`에서 먼저 멈춰 진행 중 배치·주기를 끝낸 뒤 큐 연결이 닫힌다.
 - 수집 순서는 키 확인 → Postgres 사전 점검 → Mongo 연결·인덱스 확인 → 외부 API이다. 원본 저장에 실패하면 가공 데이터를 쓰지 않는다(fail-closed).
 - Mongo·DB 오류는 `common/`의 정제 함수(`common/mongo/mongo-error.ts` 등)로 자격 증명을 지운 메시지만 내보내고, 원본 예외를 `cause`로 붙이지 않는다.
 - CLI 명령은 그 명령에 필요한 모듈만 import한 애플리케이션 컨텍스트로 실행한다.
@@ -154,10 +156,16 @@ apps/api/
 - **워커 lease(claim·heartbeat, fencing)**: 워커는 실행 전에 `POST /internal/jobs/:jobKey/claim`으로 lease를 받고 `…/heartbeat`로 연장한다(ROLE=api, `modules/pipeline`의 `WorkerAuthGuard`·`PipelineInternalController`·`PipelineLeaseService`). 판정은 잡 행을 `SELECT … FOR UPDATE`로 잠근 뒤 주입된 서버 시계(`LEASE_CLOCK`) 값 하나로 한다(DB `NOW()`·워커 시계 미사용, 유효 조건은 `만료 시각 > now`). claim 200만 `lease_epoch`·`attempt`를 올린다(lease 만료 뒤 재claim도 한 번으로 센다). 워커 토큰(`pipeline.workers`)과 lease 토큰은 SHA-256 해시만 저장하고 원문은 등록 CLI 출력·claim 응답에서 한 번만 준다. 거절 응답은 계약(`@aitube/job-contracts` lease)의 사유만 담고 세부 원인은 서버 로그에만 남긴다.
 - **요약 잡 실행 입력**: 워커는 DB를 읽지 않으므로 summarize 잡의 claim 200 응답에는 `input: { title, segments }`가 더 있다(`summarizeJobInputSchema`, transcribe 응답에는 없다). `segments`는 `params.transcriptJobKey`의 최신 세대 전사 리비전 세그먼트를 정수 ms에서 초로 되돌린 값(`msToSeconds`, 전사 결과 계약의 세그먼트 형태)이고, `title`은 discovery가 수집한 영상 제목(`DiscoveryVideoModule`의 `DiscoveryVideoService`, `discovery.channel_videos.title`)이며 수집하지 않은 영상이면 빈 문자열이다. 둘 다 claim 커밋 뒤 잡 행 잠금 밖에서 읽는다(리비전은 불변이고 제목은 실행 입력일 뿐이다). summarize 잡은 전사 리비전을 쓰는 complete 트랜잭션에서만 만들어지므로 리비전이 없는 경우를 따로 처리하지 않는다(§3.2 G4).
 - **완료(complete)·영수증**: 워커는 결과를 `POST /internal/jobs/:jobKey/complete`로 낸다(`PipelineCompletionService`·`JobCompletionRepository`). 서버는 잠그기 전에 `@aitube/job-contracts`의 `resultDigest`(키 정렬 정규 JSON의 SHA-256)로 digest를 다시 계산해 다르면 422로 끝내고, 잡 행 `FOR UPDATE` 뒤 lease 판정(`listLeaseMismatches`, heartbeat와 같은 조건)을 한다. 승인되면 한 트랜잭션에서 결과 리비전(불변, UPDATE 경로 없음) → 완료 영수증(`(job_key, generation)` 유일) → 잡 `COMPLETED`·lease 정리 → 후속 잡 INSERT(`ON CONFLICT DO NOTHING`, 새로 만들 때만 outbox)를 쓴다. 같은 lease·같은 digest 재전송은 기존 영수증을 200으로 다시 준다(멱등). 후속 summarize 잡의 요약 모델은 DB 설정(`pipeline.pipeline_settings` 단일 행, CLI `settings:summary-model`)에서 읽고, job_key는 `summarize-<videoId 11자>-<whisperModel>--<encodeURIComponent(summaryModel)>`다(`@aitube/job-contracts` `summarizeJobKey`, 콜론 없음, 세 값과 전역 1:1). 키가 같으면 params도 같으므로 이미 있는 잡의 params를 다시 대조하지 않는다(§3.2 G2).
-- **실패 종료(FAILED)**: 잡의 실패 종료 상태는 `FAILED`다. 실패 기록은 `jobs.failure_kind`(`@aitube/job-contracts` `JOB_FAILURE_KINDS`)·`failure_stage`(`JOB_FAILURE_STAGES`, 단계 없는 실패는 NULL)·`failed_at`뿐이고 오류 원문·도구 출력은 저장하지 않는다. 불변식은 DB CHECK다: FAILED면 lease(토큰·소유자·만료·기한)를 정리하고 kind·시각이 있으며(`jobs_failed_check`), 그 밖의 상태에는 실패 기록이 없다(`jobs_failure_cleared_check`). epoch·`claimed_at`·attempt는 이력으로 남는다. FAILED가 되는 경로는 둘이다.
+- **실패 종료(FAILED)**: 잡의 실패 종료 상태는 `FAILED`다. 실패 기록은 `jobs.failure_kind`(`@aitube/job-contracts` `JOB_FAILURE_KINDS`)·`failure_stage`(`JOB_FAILURE_STAGES`, 단계 없는 실패는 NULL)·`failed_at`뿐이고 오류 원문·도구 출력은 저장하지 않는다. 불변식은 DB CHECK다: FAILED면 lease(토큰·소유자·만료·기한)를 정리하고 kind·시각이 있으며(`jobs_failed_check`), 그 밖의 상태에는 실패 기록이 없다(`jobs_failure_cleared_check`). epoch·`claimed_at`·attempt는 이력으로 남는다. FAILED가 되는 경로는 셋이다(셋째는 아래 **고아 잡 reconciler**의 세대 상한).
   - **claim 시도 상한**: 잡당 claim 200은 `MAX_JOB_ATTEMPTS`(3)번이다. claim을 이미 3번 받은 잡의 다음 claim(lease가 만료됐거나 QUEUED일 때)은 같은 잠금 트랜잭션에서 잡을 FAILED(`attempts-exhausted`, 단계 없음)로 바꾸고 410 `failed`로 거절한다. lease가 유효한 동안은 423(마지막 시도를 끊지 않는다). 이미 FAILED인 잡(같은 세대)의 claim은 쓰지 않고 410이다. 워커는 410이면 BullMQ 잡을 ACK한다.
   - **fail(영구 실패)**: 워커는 다시 실행해도 결과가 같은 실패(`PERMANENT_FAILURE_KINDS`: yt2script `video-unavailable`·`live-stream`·`invalid-input`, 실행기가 실행하지 않는 잡 `unsupported-job`)를 `POST /internal/jobs/:jobKey/fail`(세대·epoch·lease 토큰 + `{ kind, stage }`, `PipelineFailureService`·`PipelineRepository.failJob`)로 낸다. 잡 행 `FOR UPDATE` 뒤 complete와 같은 lease 판정(`listLeaseMismatches`)을 통과하면 잡을 FAILED로 끝내고 200(잡·세대·epoch·kind·단계·`failedAt`)이다. 같은 세대·epoch·kind·단계로 이미 FAILED면 기존 기록을 200으로 다시 준다(멱등, FAILED는 토큰을 지우므로 epoch로 대조한다). 그 밖은 409 lease-lost, 잡이 없으면 404이고 아무것도 쓰지 않는다. 그 밖의 실패(`tool-missing`·전사·요약 실패 등)는 fail 없이 미뤄 시도 상한에서 끝난다.
   - **운영자 재시도(CLI)**: `jobs:failed`는 FAILED 잡을 최근 실패 순으로 출력한다(jobKey·종류·세대·attempt·kind@단계·실패 시각). `jobs:retry <jobKey>`는 FAILED 잡만 한 트랜잭션에서 `QUEUED`·`attempt = 0`·`generation + 1`·실패 기록 삭제와 새 세대 outbox 1행을 쓴다(조건부 UPDATE라 동시 재시도는 한 번만 성공). 이전 세대의 큐 잡은 claim에서 409 superseded로 ACK되고 relay가 새 세대를 발행한다. FAILED가 아닌 잡은 거절한다.
+- **고아 잡 reconciler**: 큐에서 사라졌거나 끝났는데 DB는 끝나지 않은 잡(고아)을 새 세대로 다시 발행한다. 고아는 Redis 데이터 유실(BullMQ 기록 없음)과 워커의 미룸 쓰기 실패(BullMQ `failed`)로 생긴다. 워커 사망은 BullMQ stalled 재전달이, 미발행 outbox는 relay가 처리하므로 reconciler 대상이 아니다. ROLE=jobs의 `PipelineReconcilerService`가 relay와 같은 수명주기(부팅 시작, 종료 시 진행 중 주기 대기)로 `RECONCILE_INTERVAL_MS`마다 돈다. 기준 시각은 lease 판정과 같은 서버 시계(`LEASE_CLOCK`)다.
+  - 후보(DB, `PipelineRepository.listOrphanCandidates`): `QUEUED`·`RUNNING`이고 lease가 무효(없음·만료·절대 기한 경과)이며, `updated_at`이 `RECONCILE_STALE_AFTER_MS` 이전이고, 그 잡의 미발행 outbox 행이 없다.
+  - 판정(`domain/reconcile.ts` `decideOrphan`): 후보마다 큐 포트 `findDispatchJobState`(발행과 같은 연결·`REDIS_COMMAND_TIMEOUT_MS` 상한)로 그 세대 jobId의 BullMQ 상태를 읽는다. 기록이 없거나 `completed`·`failed`면 고아이고, 그 밖(waiting·delayed·active 등)은 건드리지 않는다. Redis 조회가 실패하면 그 주기의 나머지를 건너뛴다(복구하지 않고 다음 주기에 다시 본다).
+  - 복구: 한 트랜잭션의 조건부 UPDATE(관찰한 세대 그대로·비종료·lease 무효를 다시 확인)로 `QUEUED`·`generation + 1`·lease 정리(attempt·epoch·`claimed_at` 유지)와 새 세대 outbox 1행을 쓴다(`requeueOrphanJob`). 관찰 뒤 claim·complete·fail·다른 복구가 끼었으면 조건이 맞지 않아 아무것도 쓰지 않는다. 큐에 직접 넣지 않고 relay가 발행한다. 이전 세대의 큐 잡이 다시 나타나도 claim에서 409 superseded로 ACK된다.
+  - 세대 상한: 이미 `MAX_ORPHAN_GENERATION`(8) 세대인 고아는 더 올리지 않고 같은 조건부 UPDATE로 FAILED(`orphan-exhausted`, 단계 없음)로 끝낸다(`failOrphanJob`, outbox 없음). 운영자 재시도(`jobs:retry`)는 상한이 없다.
+  - 로그: 복구마다 경고 1줄(jobKey, 세대 전→후 또는 FAILED, BullMQ 상태), 복구가 1건 이상인 주기만 요약 1줄. 주기 실패는 정제된 메시지(코드만)만 남긴다(접속 URL·비밀번호 없음).
 - **본문 한도**: JSON 본문은 전역 기본(body-parser 100kb)을 유지하고, complete 경로만 `COMPLETE_BODY_LIMIT_BYTES`(16MB)다. `main.ts`의 `configureBodyParsers`가 Nest `useBodyParser`로 complete 전용 파서(POST·JSON·Bearer 헤더 형식일 때만)를 기본 파서보다 먼저 등록한다. 새 경로의 한도를 넓힐 때도 전역 한도를 올리지 않고 이 함수에 경로를 더한다.
 - 작업 payload에는 식별자와 최소 파라미터만 넣는다. 엔티티 전체 객체, 비밀 값, 개인정보를 넣지 않는다.
 
@@ -225,7 +233,7 @@ apps/api/
 - **기동 방식**: HTTP 없이 `NestFactory.createApplicationContext(WorkerAppModule)`로 뜬다. ROLE 분기와 `cli.ts`가 없으므로 `src` 루트에는 `main.ts`·`app.module.ts`만 둔다. `main.ts`는 `enableShutdownHooks(['SIGTERM','SIGINT'], { useProcessExit: true })`를 쓴다. 정리를 마친 뒤 같은 신호로 자신을 다시 죽이지 않고 코드 0으로 끝난다.
 - **저장소 접근 없음**: DB·Mongo 모듈과 `schema/`·`repository/`를 두지 않는다. 상태는 api의 내부 API(claim·heartbeat·complete·fail)로만 바꾼다.
 - **api 클라이언트**: 내부 API 호출은 `modules/job/client/job-api.client.ts`(`JobApiClient`)가 맡는다. Node 내장 `fetch`만 쓰고 응답을 `@aitube/job-contracts` lease·complete 스키마로 검증한다. 요청 본문은 워커가 만든 값이라 송신 전에 검증하지 않는다(§3.2 G1·G2). 응답은 결과 유니온(claim: granted·superseded·failed·lease-active·not-found, heartbeat: extended·lease-lost·not-found, complete: completed(영수증)·rejected(계약 거절 사유), fail: recorded(기록 응답)·rejected(계약 거절 사유), 공통 unauthorized(401)·unavailable(429·5xx·네트워크·시간 초과))으로 돌려주고, 2xx 계약 위반·예상 밖 상태 코드·3xx(리다이렉트를 따라가지 않음)는 `JobApiError`로 던진다. 재시도는 하지 않는다(호출자 정책). 워커 토큰 형식은 api 가드·`worker:register`와 같은 계약 상수 `WORKER_TOKEN_PATTERN`이다.
-- **큐 소비**: `modules/job`의 `JobConsumerService`(`job.service.ts`)가 기동 때 `fresh` 큐 소비를 시작하고(`client/job-queue.client.ts`의 `JobQueueConsumer`, BullMQ `Worker` 동시 실행 1, `bullmq`·`ioredis`는 api와 같은 정확 버전), 잡마다 claim한 결과로 BullMQ 잡을 ACK하거나 미룬다. 큐 payload는 우리 relay만 쓰므로 `DispatchPayload` 타입 그대로 쓰고 형식 검사를 두지 않는다. 잡을 failed로 끝내지 않는다(발행 옵션 `attempts: 1`이라 BullMQ 재시도가 없고, relay가 failed 기록을 보존하므로 같은 jobId 재발행도 그 기록에 흡수돼 그 세대는 다시 소비되지 않는다. 재시도·세대는 DB가 소유한다). 미룸은 `moveToDelayed` + `DelayedError`다.
+- **큐 소비**: `modules/job`의 `JobConsumerService`(`job.service.ts`)가 기동 때 `fresh` 큐 소비를 시작하고(`client/job-queue.client.ts`의 `JobQueueConsumer`, BullMQ `Worker` 동시 실행 1, `bullmq`·`ioredis`는 api와 같은 정확 버전), 잡마다 claim한 결과로 BullMQ 잡을 ACK하거나 미룬다. 큐 payload는 우리 relay만 쓰므로 `DispatchPayload` 타입 그대로 쓰고 형식 검사를 두지 않는다. 잡을 failed로 끝내지 않는다(발행 옵션 `attempts: 1`이라 BullMQ 재시도가 없고, relay가 failed 기록을 보존하므로 같은 jobId 재발행도 그 기록에 흡수돼 그 세대는 다시 소비되지 않는다. 재시도·세대는 DB가 소유하고, 미룸 쓰기 실패로 failed가 된 세대는 api reconciler가 새 세대로 다시 발행한다(§7 **고아 잡 reconciler**)). 미룸은 `moveToDelayed` + `DelayedError`다.
 
 | claim 결과                              | BullMQ                                                                                                                              |
 | --------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |

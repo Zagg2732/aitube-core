@@ -1,4 +1,4 @@
-// 작업 큐 발행 포트와 BullMQ(Redis) 어댑터. relay(jobs 역할)만 쓴다. 발행 외(수신·claim)는 워커 Ticket(14·16) 범위다.
+// 작업 큐 포트와 BullMQ(Redis) 어댑터. jobs 역할의 relay(발행)와 reconciler(상태 조회)만 쓴다. 수신·claim은 워커가 한다.
 import {
   DISPATCH_JOB_NAME,
   type DispatchPayload,
@@ -6,14 +6,19 @@ import {
   FRESH_QUEUE,
 } from '@aitube/job-contracts'
 import { Inject, Injectable, Logger, type OnApplicationShutdown } from '@nestjs/common'
-import { type JobsOptions, Queue } from 'bullmq'
+import { type JobState, type JobsOptions, Queue } from 'bullmq'
 import { Redis } from 'ioredis'
 import type { RedisConfig } from '../../../common/config/api-config.js'
 import { REDIS_CONFIG } from '../../../common/config/api-config.module.js'
 
+/** 발행된 큐 잡의 BullMQ 상태 */
+export type DispatchJobState = JobState
+
 export interface JobQueuePort {
   /** 잡 식별자를 발행한다. 같은 jobKey·generation 재발행은 같은 jobId라 큐에 1개만 남는다 */
   publish(payload: DispatchPayload): Promise<void>
+  /** 그 세대 jobId의 BullMQ 상태. 기록이 없으면 null */
+  findDispatchJobState(payload: DispatchPayload): Promise<DispatchJobState | null>
 }
 
 /** 큐 발행 포트 DI 토큰: `@Inject(JOB_QUEUE) queue: JobQueuePort` */
@@ -23,8 +28,8 @@ const DAY_SECONDS = 24 * 60 * 60
 
 /**
  * 잡 옵션. 실행 재시도는 db(generation)에서 관리하므로 BullMQ 재시도는 끈다(attempts 1).
- * 완료·실패 기록 보존: reconciler(19)가 getJob(jobId)로 "발행됐고 끝났는지"를 판정하고, relay 재발행(커밋 실패 후 다음 주기)이
- * 같은 jobId로 흡수되려면 기록이 남아 있어야 한다. 완료 7일·실패 30일(조사용) 보존하고, Redis(maxmemory 256mb, noeviction)를
+ * 완료·실패 기록 보존: relay 재발행(커밋 실패 후 다음 주기)이 같은 jobId로 흡수되려면 기록이 남아 있어야 한다.
+ * reconciler는 기록이 없거나 끝난(completed·failed) 세대를 같은 고아로 보므로 보존 기간은 판정에 영향이 없다. 완료 7일·실패 30일(조사용) 보존하고, Redis(maxmemory 256mb, noeviction)를
  * 채우지 않게 개수 상한 10,000을 둔다. 제거는 BullMQ가 잡이 끝날 때 판정한다(별도 타이머 없음).
  */
 // biome-ignore-start lint/style/noMagicNumbers: 이름 상수의 단위 계산(code-style 3.7 준수)
@@ -39,11 +44,14 @@ export const DISPATCH_JOB_OPTIONS = {
 const ERROR_CODE_PATTERN = /^[A-Z0-9_]+$/
 const ERROR_NAME_PATTERN = /^[A-Za-z]+$/
 
+/** BullMQ getJobState가 기록 없는 jobId에 돌려주는 값 */
+const UNKNOWN_JOB_STATE = 'unknown'
+
 /** Redis 재연결 간격: 시도마다 200ms씩 늘리고 2초에서 멈춘다 */
 const RECONNECT_STEP_MS = 200
 const RECONNECT_MAX_MS = 2000
 
-/** 발행 실패. 메시지는 오류 코드만 담는다(접속 URL·비밀번호·원본 예외 없음, cause 없음) */
+/** 발행·조회 실패. 메시지는 오류 코드만 담는다(접속 URL·비밀번호·원본 예외 없음, cause 없음) */
 export class JobQueueError extends Error {}
 
 /**
@@ -67,23 +75,15 @@ export class BullMqJobQueue implements JobQueuePort, OnApplicationShutdown {
       ...DISPATCH_JOB_OPTIONS,
       jobId: dispatchJobId(payload),
     })
-    let timer: NodeJS.Timeout | undefined
-    const timeout = new Promise<never>((_, reject) => {
-      timer = setTimeout(
-        () => reject(new JobQueueError('큐 발행 시간 초과')),
-        this.config.commandTimeoutMs,
-      )
-    })
-    try {
-      await Promise.race([add, timeout])
-    } catch (error) {
-      add.catch(() => {}) // 시간 초과 뒤 늦게 끝난 발행의 거부는 무시(다음 주기 재발행이 흡수)
-      throw error instanceof JobQueueError
-        ? error
-        : new JobQueueError(`큐 발행 실패(코드 ${readQueueErrorCode(error)})`)
-    } finally {
-      clearTimeout(timer)
-    }
+    await this.#withinTimeout(add, '큐 발행')
+  }
+
+  async findDispatchJobState(payload: DispatchPayload): Promise<DispatchJobState | null> {
+    const state = await this.#withinTimeout(
+      this.#getQueue().getJobState(dispatchJobId(payload)),
+      '큐 조회',
+    )
+    return state === UNKNOWN_JOB_STATE ? null : state
   }
 
   async onApplicationShutdown(): Promise<void> {
@@ -114,6 +114,27 @@ export class BullMqJobQueue implements JobQueuePort, OnApplicationShutdown {
     this.#redis = redis
     this.#queue = queue
     return queue
+  }
+
+  /** 명령 시간 제한(commandTimeoutMs) 안에 끝나지 않거나 실패하면 코드만 담은 JobQueueError로 던진다 */
+  async #withinTimeout<T>(command: Promise<T>, action: string): Promise<T> {
+    let timer: NodeJS.Timeout | undefined
+    const timeout = new Promise<never>((_, reject) => {
+      timer = setTimeout(
+        () => reject(new JobQueueError(`${action} 시간 초과`)),
+        this.config.commandTimeoutMs,
+      )
+    })
+    try {
+      return await Promise.race([command, timeout])
+    } catch (error) {
+      command.catch(() => {}) // 시간 초과 뒤 늦게 끝난 명령의 거부는 무시(발행은 다음 주기 재발행이 흡수)
+      throw error instanceof JobQueueError
+        ? error
+        : new JobQueueError(`${action} 실패(코드 ${readQueueErrorCode(error)})`)
+    } finally {
+      clearTimeout(timer)
+    }
   }
 
   #logConnectionError(error: unknown): void {

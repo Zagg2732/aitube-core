@@ -5,7 +5,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ApiConfigError } from '../../src/common/config/api-config.js'
 import { HTTP_CONFIG } from '../../src/common/config/api-config.module.js'
 import { bootstrap } from '../../src/main.js'
-import { PipelineRelayService } from '../../src/modules/pipeline/pipeline.service.js'
+import {
+  PipelineReconcilerService,
+  PipelineRelayService,
+} from '../../src/modules/pipeline/pipeline.service.js'
 
 const UNREACHABLE_DATABASE_URL = 'postgres://synth:synth@127.0.0.1:1/aitube'
 let app: INestApplicationContext | undefined
@@ -22,22 +25,24 @@ afterEach(async () => {
 
 describe('ROLE별 기동(main.ts bootstrap)', () => {
   // ROLE 기본값(빈 값 → api)은 readRole 단위 시험이 본다
-  it('ROLE=api: HTTP 서버를 루프백 임의 포트로 열고 relay는 없으며 Redis 설정을 요구하지 않는다', async () => {
+  it('ROLE=api: HTTP 서버를 루프백 임의 포트로 열고 relay·reconciler는 없으며 Redis 설정을 요구하지 않는다', async () => {
     stubEnv({ ROLE: 'api' })
     app = await bootstrap({ logger: false })
     const server = (app as INestApplication).getHttpServer()
     expect(server.listening).toBe(true)
     expect(server.address()).toMatchObject({ address: '127.0.0.1' })
     expect(() => app?.get(PipelineRelayService, { strict: false })).toThrow()
+    expect(() => app?.get(PipelineReconcilerService, { strict: false })).toThrow()
     expect(relayBoot).not.toHaveBeenCalled()
   })
 
-  it('ROLE=jobs: HTTP 서버 없이 컨텍스트만 띄우고 relay 루프가 돈다', async () => {
+  it('ROLE=jobs: HTTP 서버 없이 컨텍스트만 띄우고 relay·reconciler 루프가 돈다', async () => {
     stubEnv({ ROLE: 'jobs', REDIS_URL: 'redis://127.0.0.1:1' })
     app = await bootstrap({ logger: false })
     expect('getHttpServer' in app).toBe(false)
     expect(() => app?.get(HTTP_CONFIG, { strict: false })).toThrow()
     expect(app.get(PipelineRelayService).running).toBe(true)
+    expect(app.get(PipelineReconcilerService).running).toBe(true)
     expect(relayBoot).toHaveBeenCalledOnce()
   })
 

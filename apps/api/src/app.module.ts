@@ -38,7 +38,7 @@ import { StatusModule } from './modules/status/status.module.js'
 export class AppModule {}
 
 /**
- * ROLE=jobs 조립: HTTP 없이 애플리케이션 컨텍스트로 띄워 outbox relay만 실행한다.
+ * ROLE=jobs 조립: HTTP 없이 애플리케이션 컨텍스트로 띄워 outbox relay와 고아 잡 reconciler만 실행한다.
  * HTTP·Mongo·YouTube·관리자 설정을 만들지 않고, DB 풀은 jobs 크기(DATABASE_POOL_MAX_JOBS)를 쓴다.
  */
 @Module({

@@ -78,6 +78,7 @@ function countingQueue(calls: string[]): JobQueuePort {
       calls.push(dispatchJobId(payload))
       await queue.publish(payload)
     },
+    findDispatchJobState: (payload) => queue.findDispatchJobState(payload),
   }
 }
 
@@ -197,6 +198,7 @@ describe('outbox relay(실제 PG·Redis)', () => {
         await gate
         await queue.publish(payload)
       },
+      findDispatchJobState: (payload) => queue.findDispatchJobState(payload),
     }
     const first = relayWith(slowQueue, 5).relayBatch() // 1~5행을 잠근 채 대기
     await started

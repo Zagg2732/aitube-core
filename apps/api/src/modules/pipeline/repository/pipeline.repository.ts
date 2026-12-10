@@ -5,7 +5,20 @@ import type {
   NormalizedTranscript,
 } from '@aitube/job-contracts'
 import { Inject, Injectable } from '@nestjs/common'
-import { and, asc, desc, eq, getTableName, isNull, sql } from 'drizzle-orm'
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  getTableName,
+  inArray,
+  isNull,
+  lte,
+  notExists,
+  or,
+  type SQL,
+  sql,
+} from 'drizzle-orm'
 import { type Database, DB } from '../../../common/database/database.module.js'
 import { DbWriteError, dbWrite, pgErrorCode } from '../../../common/database/db-write.js'
 import type { FailureState } from '../domain/failure.js'
@@ -84,6 +97,9 @@ type FailDecider<R> = (job: FailureLockedJob | null) => FailDecision<R>
 type LeaseDecider<R> = (job: LockedJob | null) => LockedDecision<LeaseExtension, R>
 
 type Publish = (payload: DispatchPayload) => Promise<void>
+
+/** 끝나지 않은(비종료) 상태: reconciler 후보와 복구 조건 */
+const ACTIVE_JOB_STATES = ['QUEUED', 'RUNNING'] as const
 
 /** LockedJob 열(claim·heartbeat·complete 공용) */
 export const lockedJobColumns = {
@@ -317,6 +333,76 @@ export class PipelineRepository {
   }
 
   /**
+   * reconciler 고아 후보(관찰한 job_key·세대). 비종료(QUEUED·RUNNING)이고 now 기준 lease가 무효(없음·만료·절대 기한 경과)이며,
+   * 마지막 변경이 staleBefore 이전이고, 미발행 outbox 행이 없는 잡(relay가 곧 발행할 잡은 제외)을 오래된 순으로 준다.
+   */
+  listOrphanCandidates(now: Date, staleBefore: Date): Promise<DispatchPayload[]> {
+    return dbWrite(getTableName(jobs), '고아 후보 조회', () =>
+      this.#db
+        .select({ jobKey: jobs.jobKey, generation: jobs.generation })
+        .from(jobs)
+        .where(
+          and(
+            inArray(jobs.state, ACTIVE_JOB_STATES),
+            isLeaseInvalidAt(now),
+            lte(jobs.updatedAt, staleBefore),
+            notExists(
+              this.#db
+                .select({ jobKey: dispatchOutbox.jobKey })
+                .from(dispatchOutbox)
+                .where(
+                  and(eq(dispatchOutbox.jobKey, jobs.jobKey), isNull(dispatchOutbox.relayedAt)),
+                ),
+            ),
+          ),
+        )
+        .orderBy(asc(jobs.updatedAt), asc(jobs.jobKey)),
+    )
+  }
+
+  /**
+   * 고아 잡을 새 세대로 다시 대기시킨다(reconciler). 한 트랜잭션에서 조건부 UPDATE(관찰한 세대 그대로·비종료·at 기준 lease 무효)로
+   * `state = QUEUED, generation += 1`, lease 정리(attempt·epoch·claimed_at은 유지)와 새 세대의 outbox 1행을 쓴다.
+   * 관찰 뒤 claim·complete·fail·다른 복구가 끼었으면 조건이 맞지 않아 아무것도 쓰지 않고 null이다. 쓰면 새 세대
+   */
+  requeueOrphanJob(observed: DispatchPayload, at: Date): Promise<number | null> {
+    return dbWrite(getTableName(jobs), '고아 복구', () =>
+      this.#db.transaction(async (tx) => {
+        const [requeued] = await tx
+          .update(jobs)
+          .set({
+            state: 'QUEUED',
+            generation: sql`${jobs.generation} + 1`,
+            leaseTokenHash: null,
+            leaseOwner: null,
+            leaseExpiresAt: null,
+            deadlineAt: null,
+            updatedAt: at,
+          })
+          .where(isUnchangedOrphan(observed, at))
+          .returning({ jobKey: jobs.jobKey, generation: jobs.generation })
+        if (!requeued) return null
+        await tx.insert(dispatchOutbox).values(requeued)
+        return requeued.generation
+      }),
+    )
+  }
+
+  /**
+   * 세대 상한의 고아 잡을 FAILED로 끝낸다(reconciler, outbox 없음). 조건은 requeueOrphanJob과 같고, 맞지 않으면 쓰지 않고 false
+   */
+  async failOrphanJob(observed: DispatchPayload, write: JobFailureWrite): Promise<boolean> {
+    const failed = await dbWrite(getTableName(jobs), '고아 실패 종료', () =>
+      this.#db
+        .update(jobs)
+        .set(failedJobValues(write))
+        .where(isUnchangedOrphan(observed, write.at))
+        .returning({ jobKey: jobs.jobKey }),
+    )
+    return failed.length === 1
+  }
+
+  /**
    * 전사 잡의 최신 세대 리비전 전사(정규화, ms). 리비전은 불변이라 잠그지 않는다.
    * summarize 잡은 그 전사 리비전을 쓰는 complete 트랜잭션에서만 만들어지므로 summarize 잡의 전사 키에는 리비전이 있다.
    */
@@ -423,6 +509,25 @@ function failedJobValues(write: JobFailureWrite) {
     failedAt: write.at,
     updatedAt: write.at,
   }
+}
+
+/** lease가 at 기준 무효: 없음(QUEUED)·만료·절대 기한 경과. 유효 조건(만료 시각 > at)의 반대다 */
+function isLeaseInvalidAt(at: Date): SQL {
+  return or(
+    isNull(jobs.leaseExpiresAt),
+    lte(jobs.leaseExpiresAt, at),
+    lte(jobs.deadlineAt, at),
+  ) as SQL
+}
+
+/** 관찰한 고아 잡이 그대로인지: 같은 세대·비종료·at 기준 lease 무효(그사이 claim·complete·fail·다른 복구가 없었다) */
+function isUnchangedOrphan(observed: DispatchPayload, at: Date): SQL {
+  return and(
+    eq(jobs.jobKey, observed.jobKey),
+    eq(jobs.generation, observed.generation),
+    inArray(jobs.state, ACTIVE_JOB_STATES),
+    isLeaseInvalidAt(at),
+  ) as SQL
 }
 
 /** 트랜잭션 콜백 안의 publish 실패 표시(DB 오류와 구분해 원래 오류를 그대로 다시 던진다) */

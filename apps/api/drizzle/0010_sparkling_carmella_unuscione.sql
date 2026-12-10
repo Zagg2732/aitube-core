@@ -1,0 +1,2 @@
+ALTER TABLE "pipeline"."jobs" DROP CONSTRAINT "jobs_failure_kind_check";--> statement-breakpoint
+ALTER TABLE "pipeline"."jobs" ADD CONSTRAINT "jobs_failure_kind_check" CHECK ("pipeline"."jobs"."failure_kind" IN ('video-unavailable', 'live-stream', 'invalid-input', 'unsupported-job', 'attempts-exhausted', 'orphan-exhausted'));

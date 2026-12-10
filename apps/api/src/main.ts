@@ -1,4 +1,4 @@
-// 서버 진입점. 같은 빌드를 ROLE로 나눠 띄운다: api = HTTP 서버(relay 없음), jobs = outbox relay(HTTP 없음)
+// 서버 진입점. 같은 빌드를 ROLE로 나눠 띄운다: api = HTTP 서버(relay 없음), jobs = outbox relay·reconciler(HTTP 없음)
 // ROLE은 common/config/api-config.ts의 readRole()이 process.env.ROLE을 읽어 결정한다.
 import 'reflect-metadata'
 import type { IncomingMessage } from 'node:http'
@@ -29,7 +29,7 @@ export function configureBodyParsers(app: NestExpressApplication): void {
   app.useBodyParser('json') // Nest는 이미 jsonParser가 등록돼 있으면 기본 JSON 파서를 다시 넣지 않음
 }
 
-/** ROLE에 맞는 앱을 띄운다. api는 listen까지 한 HTTP 앱, jobs는 relay가 도는 애플리케이션 컨텍스트를 돌려준다 */
+/** ROLE에 맞는 앱을 띄운다. api는 listen까지 한 HTTP 앱, jobs는 relay·reconciler가 도는 애플리케이션 컨텍스트를 돌려준다 */
 export async function bootstrap(options: BootstrapOptions = {}): Promise<INestApplicationContext> {
   const role = readRole()
   // abortOnError: false -> 설정 누락 등 부팅 오류는 process.exit 대신 throw 되어 테스트에서 잡을 수 있다

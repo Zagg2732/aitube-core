@@ -25,8 +25,13 @@ describe('잡 실패 종료(fail) 계약', () => {
     expect(failRequestSchema.safeParse(missingStage).success).toBe(false)
   })
 
-  it('영구 실패가 아닌 kind(재시도 대상·서버 전용 상한 kind)와 오류 원문 필드는 거절한다', () => {
-    for (const kind of ['transcription-failed', 'tool-missing', 'attempts-exhausted']) {
+  it('영구 실패가 아닌 kind(재시도 대상·서버 전용 상한 kind 둘)와 오류 원문 필드는 거절한다', () => {
+    for (const kind of [
+      'transcription-failed',
+      'tool-missing',
+      'attempts-exhausted',
+      'orphan-exhausted',
+    ]) {
       expect(failRequestSchema.safeParse({ ...request, kind }).success).toBe(false)
     }
     expect(failRequestSchema.safeParse({ ...request, message: '원문' }).success).toBe(false)

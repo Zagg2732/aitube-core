@@ -32,10 +32,14 @@ export const PERMANENT_FAILURE_KINDS = [
 /** api가 claim 시도 상한에서 잡을 끝낼 때의 kind(워커는 보내지 않는다) */
 export const ATTEMPTS_EXHAUSTED_FAILURE_KIND = 'attempts-exhausted'
 
+/** api reconciler가 고아 잡을 세대 상한에서 더 올리지 않고 끝낼 때의 kind(워커는 보내지 않는다) */
+export const ORPHAN_EXHAUSTED_FAILURE_KIND = 'orphan-exhausted'
+
 /** jobs.failure_kind에 저장되는 값 전체 */
 export const JOB_FAILURE_KINDS = [
   ...PERMANENT_FAILURE_KINDS,
   ATTEMPTS_EXHAUSTED_FAILURE_KIND,
+  ORPHAN_EXHAUSTED_FAILURE_KIND,
 ] as const
 
 /** 실패한 처리 단계(yt2script 단계 이름 그대로). 입력 검사·실행 전 거절은 단계가 없다(null) */

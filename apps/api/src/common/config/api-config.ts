@@ -4,7 +4,7 @@
 type Env = Readonly<Record<string, string | undefined>>
 type IntRange = readonly [min: number, max: number]
 
-/** 프로세스 역할: api(HTTP 서버, relay 없음) · jobs(HTTP 없음, outbox relay 실행) */
+/** 프로세스 역할: api(HTTP 서버, relay 없음) · jobs(HTTP 없음, outbox relay·reconciler 실행) */
 export type Role = (typeof ROLES)[number]
 
 export interface HttpConfig {
@@ -31,6 +31,13 @@ export interface RelayConfig {
   readonly intervalMs: number
   /** 한 트랜잭션에서 잠그고 발행하는 최대 행 수 */
   readonly batchSize: number
+}
+
+export interface ReconcileConfig {
+  /** 고아 잡 점검 주기(ms) */
+  readonly intervalMs: number
+  /** 마지막 변경(updated_at) 뒤 이만큼 지난 잡만 고아 후보로 본다(ms) */
+  readonly staleAfterMs: number
 }
 
 export interface LeaseConfig {
@@ -75,7 +82,7 @@ export const DEFAULT_DATABASE_URL = 'postgres://aitube:aitube_local@127.0.0.1:54
 export const DEFAULT_MONGODB_URI =
   'mongodb://aitube:aitube_local@127.0.0.1:27017/aitube?authSource=admin'
 
-/** 역할별 DB 풀 기본 크기. jobs는 relay 한 배치가 연결 1개를 쓴다 */
+/** 역할별 DB 풀 기본 크기. jobs는 relay 한 배치와 reconciler 한 쿼리·트랜잭션이 각각 연결 1개를 쓴다 */
 const DEFAULT_DATABASE_POOL_MAX: Readonly<Record<Role, number>> = { api: 10, jobs: 2 }
 const DATABASE_POOL_MAX_RANGE: IntRange = [1, 100]
 
@@ -87,6 +94,11 @@ const DEFAULT_RELAY_INTERVAL_MS = 1000
 const DEFAULT_RELAY_BATCH_SIZE = 50
 const RELAY_INTERVAL_RANGE: IntRange = [100, 60_000]
 const RELAY_BATCH_SIZE_RANGE: IntRange = [1, 1000]
+
+const DEFAULT_RECONCILE_INTERVAL_MS = 5 * 60_000
+const DEFAULT_RECONCILE_STALE_AFTER_MS = 30 * 60_000
+const RECONCILE_INTERVAL_RANGE: IntRange = [1000, 60 * 60_000]
+const RECONCILE_STALE_AFTER_RANGE: IntRange = [60_000, 24 * 60 * 60_000]
 
 const DEFAULT_LEASE_TTL_MS = 60_000
 const DEFAULT_JOB_DEADLINE_MS = 30 * 60_000
@@ -165,6 +177,24 @@ export function readRelayConfig(env: Env = process.env): RelayConfig {
       'RELAY_BATCH_SIZE',
       DEFAULT_RELAY_BATCH_SIZE,
       RELAY_BATCH_SIZE_RANGE,
+    ),
+  }
+}
+
+/** reconciler(ROLE=jobs) 점검 주기와 고아 후보 기준 시간 */
+export function readReconcileConfig(env: Env = process.env): ReconcileConfig {
+  return {
+    intervalMs: readIntInRange(
+      env,
+      'RECONCILE_INTERVAL_MS',
+      DEFAULT_RECONCILE_INTERVAL_MS,
+      RECONCILE_INTERVAL_RANGE,
+    ),
+    staleAfterMs: readIntInRange(
+      env,
+      'RECONCILE_STALE_AFTER_MS',
+      DEFAULT_RECONCILE_STALE_AFTER_MS,
+      RECONCILE_STALE_AFTER_RANGE,
     ),
   }
 }

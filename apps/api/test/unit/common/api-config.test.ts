@@ -10,6 +10,7 @@ import {
   readHttpConfig,
   readLeaseConfig,
   readMongoConfig,
+  readReconcileConfig,
   readRedisConfig,
   readRelayConfig,
   readRole,
@@ -21,6 +22,7 @@ import {
   HTTP_CONFIG,
   LEASE_CONFIG,
   MONGO_CONFIG,
+  RECONCILE_CONFIG,
   REDIS_CONFIG,
   RELAY_CONFIG,
 } from '../../../src/common/config/api-config.module.js'
@@ -186,7 +188,7 @@ describe('역할(ROLE)과 역할별 DB 풀', () => {
   )
 })
 
-describe('Redis·relay 설정', () => {
+describe('Redis·relay·reconciler 설정', () => {
   afterEach(() => {
     vi.unstubAllEnvs()
   })
@@ -235,7 +237,20 @@ describe('Redis·relay 설정', () => {
     )
   })
 
-  it('redis·relay 설정은 요청한 컨텍스트에서만 만들고, 누락이면 컨텍스트 생성이 실패한다', async () => {
+  it('reconciler 주기·고아 기준 시간은 기본 5분·30분이고 경계 안 값은 그대로, 밖은 실패한다', () => {
+    expect(readReconcileConfig({})).toEqual({ intervalMs: 300_000, staleAfterMs: 1_800_000 })
+    expect(
+      readReconcileConfig({ RECONCILE_INTERVAL_MS: '1000', RECONCILE_STALE_AFTER_MS: '86400000' }),
+    ).toEqual({ intervalMs: 1000, staleAfterMs: 86_400_000 })
+    expect(() => readReconcileConfig({ RECONCILE_INTERVAL_MS: '3600001' })).toThrow(
+      new ApiConfigError('RECONCILE_INTERVAL_MS는 1000~3600000 사이의 정수여야 합니다.'),
+    )
+    expect(() => readReconcileConfig({ RECONCILE_STALE_AFTER_MS: '59999' })).toThrow(
+      new ApiConfigError('RECONCILE_STALE_AFTER_MS는 60000~86400000 사이의 정수여야 합니다.'),
+    )
+  })
+
+  it('redis·relay·reconcile 설정은 요청한 컨텍스트에서만 만들고, 누락이면 컨텍스트 생성이 실패한다', async () => {
     vi.stubEnv('REDIS_URL', '')
     await expect(
       Test.createTestingModule({ imports: [ApiConfigModule.forFeature('redis')] }).compile(),
@@ -247,6 +262,7 @@ describe('Redis·relay 설정', () => {
     try {
       expect(() => database.get(REDIS_CONFIG)).toThrow()
       expect(() => database.get(RELAY_CONFIG)).toThrow()
+      expect(() => database.get(RECONCILE_CONFIG)).toThrow()
     } finally {
       await database.close()
     }

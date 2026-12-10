@@ -8,6 +8,7 @@ import {
   PipelineCompletionService,
   PipelineFailureService,
   PipelineLeaseService,
+  PipelineReconcilerService,
   PipelineRelayService,
   PipelineService,
   PipelineSettingsService,
@@ -63,14 +64,17 @@ export class PipelineWorkerModule {}
 export class PipelineSettingsModule {}
 
 /**
- * jobs 역할: outbox → BullMQ relay. HTTP 없음. Redis·relay 설정은 이 모듈이 만들어질 때만 읽는다.
+ * jobs 역할: outbox → BullMQ relay와 고아 잡 reconciler(같은 큐 연결). HTTP 없음. Redis·relay·reconcile 설정은 이 모듈이
+ * 만들어질 때만 읽는다. reconciler의 기준 시각은 api lease 판정과 같은 서버 시계다.
  */
 @Module({
-  imports: [ApiConfigModule.forFeature('redis', 'relay')],
+  imports: [ApiConfigModule.forFeature('redis', 'relay', 'reconcile')],
   providers: [
     PipelineRepository,
     PipelineRelayService,
+    PipelineReconcilerService,
     { provide: JOB_QUEUE, useClass: BullMqJobQueue },
+    clockProvider,
   ],
 })
 export class PipelineRelayModule {}

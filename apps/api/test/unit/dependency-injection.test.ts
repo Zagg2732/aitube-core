@@ -28,6 +28,7 @@ import {
   PipelineCompletionService,
   PipelineFailureService,
   PipelineLeaseService,
+  PipelineReconcilerService,
   PipelineRelayService,
   PipelineService,
   PipelineSettingsService,
@@ -67,6 +68,7 @@ const CLASS_INJECTIONS: readonly ClassInjection[] = [
 /** ROLE=jobs(JobsAppModule)에서만 등록되는 클래스 주입 */
 const JOBS_CLASS_INJECTIONS: readonly ClassInjection[] = [
   [PipelineRelayService, 0, PipelineRepository],
+  [PipelineReconcilerService, 0, PipelineRepository],
 ]
 
 /** CLI(settings:summary-model)의 PipelineSettingsModule에서만 등록되는 클래스 주입 */
@@ -75,7 +77,7 @@ const SETTINGS_CLASS_INJECTIONS: readonly ClassInjection[] = [
 ]
 
 describeInjections('AppModule', [AppModule], CLASS_INJECTIONS)
-// 컴파일만 한다(onApplicationBootstrap 미호출 → relay 미시작, Redis 미연결)
+// 컴파일만 한다(onApplicationBootstrap 미호출 → relay·reconciler 미시작, Redis 미연결)
 describeInjections('JobsAppModule', [JobsAppModule], JOBS_CLASS_INJECTIONS, {
   REDIS_URL: 'redis://127.0.0.1:1',
 })

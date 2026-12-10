@@ -5,6 +5,7 @@ import {
   COMPLETE_REJECTION_STATUS,
   type CompleteReceipt,
   type CompleteRejection,
+  type DispatchPayload,
   FAIL_REJECTION_STATUS,
   type FailReceipt,
   type FailRejection,
@@ -18,6 +19,7 @@ import {
   type NormalizedTranscript,
   normalizeSummary,
   normalizeTranscript,
+  ORPHAN_EXHAUSTED_FAILURE_KIND,
   resultDigest,
   type SummarizeJobInput,
   type SummarizeJobParams,
@@ -37,11 +39,20 @@ import {
   Logger,
   type OnApplicationBootstrap,
 } from '@nestjs/common'
-import type { LeaseConfig, RelayConfig } from '../../common/config/api-config.js'
-import { LEASE_CONFIG, RELAY_CONFIG } from '../../common/config/api-config.module.js'
+import type { LeaseConfig, ReconcileConfig, RelayConfig } from '../../common/config/api-config.js'
+import {
+  LEASE_CONFIG,
+  RECONCILE_CONFIG,
+  RELAY_CONFIG,
+} from '../../common/config/api-config.module.js'
 import { DbWriteError } from '../../common/database/db-write.js'
 import { DiscoveryVideoService } from '../discovery/discovery.service.js'
-import { JOB_QUEUE, JobQueueError, type JobQueuePort } from './client/job-queue.client.js'
+import {
+  type DispatchJobState,
+  JOB_QUEUE,
+  JobQueueError,
+  type JobQueuePort,
+} from './client/job-queue.client.js'
 import { type CompleteDecision, decideComplete } from './domain/completion.js'
 import { decideFail, type FailDecision } from './domain/failure.js'
 import {
@@ -53,6 +64,7 @@ import {
   LEASE_CLOCK,
   WORKER_ID_PATTERN,
 } from './domain/lease.js'
+import { decideOrphan } from './domain/reconcile.js'
 import type { CompleteJobBody } from './dto/complete.dto.js'
 import type { FailJobBody } from './dto/fail.dto.js'
 import type { ClaimJobBody, HeartbeatBody } from './dto/lease.dto.js'
@@ -198,6 +210,121 @@ export class PipelineRelayService implements OnApplicationBootstrap, BeforeAppli
         `outbox relay 실패: ${formatRelayFailure(error)}. 다음 주기에 다시 시도합니다.`,
       )
       return false
+    }
+  }
+}
+
+/** reconciler 한 주기의 결과 수 */
+interface ReconcileCount {
+  requeued: number
+  failed: number
+}
+
+/**
+ * 고아 잡 reconciler(jobs 역할에서만 PipelineRelayModule이 등록한다). 수명주기는 relay와 같다: 부팅이 끝나면 루프를 시작하고,
+ * 종료 시 다음 주기를 취소하고 진행 중인 주기가 끝나기를 기다린다. 주기 실패(DB·Redis 장애)는 로그만 남기고 다음 주기에 다시 한다.
+ * 한 주기: DB 후보(domain/reconcile.ts 머리말) → 후보마다 그 세대의 BullMQ 상태 조회 → 고아면 조건부 UPDATE로 새 세대 QUEUED + outbox
+ * (발행은 relay가 한다), 세대 상한이면 FAILED(orphan-exhausted). Redis 조회가 실패하면 그 주기의 나머지를 건너뛴다(복구하지 않음).
+ */
+@Injectable()
+export class PipelineReconcilerService
+  implements OnApplicationBootstrap, BeforeApplicationShutdown
+{
+  readonly #logger = new Logger('PipelineReconciler')
+  #timer: NodeJS.Timeout | undefined
+  #inFlight: Promise<void> | undefined
+  #stopped = false
+
+  constructor(
+    private readonly repository: PipelineRepository,
+    @Inject(JOB_QUEUE) private readonly queue: JobQueuePort,
+    @Inject(RECONCILE_CONFIG) private readonly config: ReconcileConfig,
+    @Inject(LEASE_CLOCK) private readonly clock: Clock,
+  ) {}
+
+  onApplicationBootstrap(): void {
+    this.#schedule(0)
+  }
+
+  async beforeApplicationShutdown(): Promise<void> {
+    this.#stopped = true
+    clearTimeout(this.#timer)
+    await this.#inFlight
+    this.#logger.log('reconciler 중지')
+  }
+
+  /** 루프가 돌고 있는지(종료 전이고 시작됨) */
+  get running(): boolean {
+    return !this.#stopped && (this.#timer !== undefined || this.#inFlight !== undefined)
+  }
+
+  /** 한 주기를 돌고 복구 수를 돌려준다(DB·Redis 실패면 던진다). 복구가 1건 이상이면 요약 1줄을 남긴다 */
+  async reconcileOrphanJobs(): Promise<ReconcileCount> {
+    const now = this.clock.now()
+    const candidates = await this.repository.listOrphanCandidates(
+      now,
+      new Date(now.getTime() - this.config.staleAfterMs),
+    )
+    const count: ReconcileCount = { requeued: 0, failed: 0 }
+    for (const candidate of candidates) {
+      const queueState = await this.queue.findDispatchJobState(candidate)
+      const outcome = await this.#recoverOrphan(candidate, queueState)
+      if (outcome !== null) count[outcome] += 1
+    }
+    if (count.requeued + count.failed > 0) {
+      this.#logger.log(
+        `reconciler 주기: 후보 ${candidates.length}건 중 재발행 ${count.requeued}건, FAILED ${count.failed}건`,
+      )
+    }
+    return count
+  }
+
+  /** 후보 하나를 판정해 복구한다. 쓴 결과 종류, 살아 있거나 그사이 바뀌어 쓰지 않았으면 null */
+  async #recoverOrphan(
+    candidate: DispatchPayload,
+    queueState: DispatchJobState | null,
+  ): Promise<keyof ReconcileCount | null> {
+    const decision = decideOrphan(candidate.generation, queueState)
+    if (decision.outcome === 'live') return null
+    const context = `job=${candidate.jobKey} BullMQ=${queueState ?? '없음'}`
+    const at = this.clock.now()
+    if (decision.outcome === 'exhausted') {
+      const isFailed = await this.repository.failOrphanJob(candidate, {
+        failureKind: ORPHAN_EXHAUSTED_FAILURE_KIND,
+        failureStage: null,
+        at,
+      })
+      if (!isFailed) return null
+      this.#logger.warn(
+        `고아 잡 세대 상한: ${context} 세대 ${candidate.generation} → FAILED(${ORPHAN_EXHAUSTED_FAILURE_KIND})`,
+      )
+      return 'failed'
+    }
+    const generation = await this.repository.requeueOrphanJob(candidate, at)
+    if (generation === null) return null
+    this.#logger.warn(`고아 잡 복구: ${context} 세대 ${candidate.generation} → ${generation}`)
+    return 'requeued'
+  }
+
+  #schedule(delayMs: number): void {
+    if (this.#stopped) return
+    this.#timer = setTimeout(() => {
+      this.#timer = undefined
+      this.#inFlight = this.#reconcileOnce().then(() => {
+        this.#inFlight = undefined
+        this.#schedule(this.config.intervalMs)
+      })
+    }, delayMs)
+  }
+
+  /** 한 주기. throw하지 않는다 */
+  async #reconcileOnce(): Promise<void> {
+    try {
+      await this.reconcileOrphanJobs()
+    } catch (error) {
+      this.#logger.error(
+        `reconciler 주기 건너뜀: ${formatRelayFailure(error)}. 다음 주기에 다시 시도합니다.`,
+      )
     }
   }
 }

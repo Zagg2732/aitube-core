@@ -1,8 +1,25 @@
 // transcribe 잡 결과(워커 → 서버) 계약: yt2script --no-summary 전사 결과 형태. 시각은 소수 초로 오고 정수 ms로 정규화한다.
 import { z } from 'zod'
 
+export type TranscriptResult = z.infer<typeof transcriptResultSchema>
+
+export interface NormalizedTranscriptSegment {
+  startMs: number
+  endMs: number
+  text: string
+}
+
+export interface NormalizedTranscript {
+  source: 'whisper'
+  model: string
+  language: string
+  segments: NormalizedTranscriptSegment[]
+}
+
 /** 0 이상 유한 소수 초 */
 const secondsSchema = z.number().nonnegative()
+
+const MS_PER_SECOND = 1000
 
 /** 세그먼트 1개. end == start(길이 0)는 허용하고 end < start(시각 역전)는 거절한다 */
 export const transcriptSegmentSchema = z
@@ -38,24 +55,10 @@ export const transcriptResultSchema = z
       }
     }
   })
-export type TranscriptResult = z.infer<typeof transcriptResultSchema>
 
-export interface NormalizedTranscriptSegment {
-  startMs: number
-  endMs: number
-  text: string
-}
-
-export interface NormalizedTranscript {
-  source: 'whisper'
-  model: string
-  language: string
-  segments: NormalizedTranscriptSegment[]
-}
-
-/** 소수 초 → 정수 ms(반올림). 예: 1.7605초 → 1761ms */
-export function secondsToMs(seconds: number): number {
-  return Math.round(seconds * 1000)
+/** 알 수 없는 입력을 검증하고 정규화한다. 형식이 틀리면 ZodError를 던진다 */
+export function parseTranscriptResult(input: unknown): NormalizedTranscript {
+  return normalizeTranscript(transcriptResultSchema.parse(input))
 }
 
 /** 검증된 전사 결과의 세그먼트 시각을 정수 ms로 바꾼다(반올림은 단조라 순서·end ≥ start가 유지된다) */
@@ -72,7 +75,7 @@ export function normalizeTranscript(result: TranscriptResult): NormalizedTranscr
   }
 }
 
-/** 알 수 없는 입력을 검증하고 정규화한다. 형식이 틀리면 ZodError를 던진다 */
-export function parseTranscriptResult(input: unknown): NormalizedTranscript {
-  return normalizeTranscript(transcriptResultSchema.parse(input))
+/** 소수 초 → 정수 ms(반올림). 예: 1.7605초 → 1761ms */
+export function secondsToMs(seconds: number): number {
+  return Math.round(seconds * MS_PER_SECOND)
 }

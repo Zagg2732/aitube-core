@@ -2,12 +2,24 @@
 import { z } from 'zod'
 import { JOB_KEY_MAX_LENGTH } from './queue.js'
 
-export const JOB_KINDS = ['transcribe', 'summarize'] as const
 export type JobKind = (typeof JOB_KINDS)[number]
+export type TranscribeJobParams = z.infer<typeof transcribeJobParamsSchema>
+export type SummarizeJobParams = z.infer<typeof summarizeJobParamsSchema>
+export type JobParams = TranscribeJobParams | SummarizeJobParams
+
+/** summarize job_key 입력: 전사 잡의 영상·whisper 모델과 요약 모델 */
+export interface SummarizeJobKeyInput {
+  videoId: string
+  whisperModel: string
+  summaryModel: string
+}
+
+export const JOB_KINDS = ['transcribe', 'summarize'] as const
 export const jobKindSchema = z.enum(JOB_KINDS)
 
 /** YouTube 영상 ID: 11자 [A-Za-z0-9_-] */
 export const VIDEO_ID_PATTERN = /^[A-Za-z0-9_-]{11}$/
+const VIDEO_ID_LENGTH = 11
 
 /** 모델 이름 최대 길이(whisper·요약 공통) */
 export const MODEL_NAME_MAX_LENGTH = 64
@@ -50,7 +62,7 @@ const SUMMARIZE_JOB_KEY_MODEL_SEPARATOR = '--'
 export const SUMMARY_MODEL_ENCODED_MAX_LENGTH =
   JOB_KEY_MAX_LENGTH -
   SUMMARIZE_JOB_KEY_PREFIX.length -
-  11 -
+  VIDEO_ID_LENGTH -
   1 -
   MODEL_NAME_MAX_LENGTH -
   SUMMARIZE_JOB_KEY_MODEL_SEPARATOR.length
@@ -69,7 +81,6 @@ export const transcribeJobParamsSchema = z.strictObject({
   videoId: videoIdSchema,
   whisperModel: whisperModelSchema,
 })
-export type TranscribeJobParams = z.infer<typeof transcribeJobParamsSchema>
 
 /** summarize 잡 파라미터(= yt2script sum <영상폴더>). 전사 잡과 같은 영상이어야 한다 */
 export const summarizeJobParamsSchema = z
@@ -77,7 +88,7 @@ export const summarizeJobParamsSchema = z
     videoId: videoIdSchema,
     transcriptJobKey: z
       .string()
-      .max(200)
+      .max(JOB_KEY_MAX_LENGTH)
       .regex(TRANSCRIBE_JOB_KEY_PATTERN, '전사 job_key 형식이 아닙니다.'),
     summaryModel: summaryModelSchema,
   })
@@ -85,9 +96,6 @@ export const summarizeJobParamsSchema = z
     message: '전사 job_key의 영상 ID가 videoId와 다릅니다.',
     path: ['transcriptJobKey'],
   })
-export type SummarizeJobParams = z.infer<typeof summarizeJobParamsSchema>
-
-export type JobParams = TranscribeJobParams | SummarizeJobParams
 
 /**
  * 같은 영상·같은 모델의 전사 요청이 같은 키가 되는 결정적 job_key(BullMQ jobId로도 쓰므로 콜론 없음).
@@ -95,13 +103,6 @@ export type JobParams = TranscribeJobParams | SummarizeJobParams
  */
 export function transcribeJobKey(params: TranscribeJobParams): string {
   return `transcribe-${params.videoId}-${params.whisperModel}`
-}
-
-/** summarize job_key 입력: 전사 잡의 영상·whisper 모델과 요약 모델 */
-export interface SummarizeJobKeyInput {
-  videoId: string
-  whisperModel: string
-  summaryModel: string
 }
 
 /**

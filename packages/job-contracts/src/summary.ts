@@ -1,6 +1,13 @@
 // summarize 잡 결과(워커 → 서버) 계약: yt2script sum 요약 결과 형태. 장면 시각은 정수 초, createdAt은 UTC 정수 ms로 정규화한다.
 import { z } from 'zod'
 
+export type SummaryResult = z.infer<typeof summaryResultSchema>
+
+export type NormalizedSummary = Omit<SummaryResult, 'createdAt'> & {
+  /** createdAt을 UTC 기준 epoch 정수 ms로 바꾼 값 */
+  createdAtMs: number
+}
+
 /** 빈 문자열이 아닌 텍스트 */
 const textSchema = z.string().min(1)
 
@@ -26,20 +33,14 @@ export const summaryResultSchema = z.object({
   aiTech: z.array(textSchema),
   generalTech: z.array(textSchema),
 })
-export type SummaryResult = z.infer<typeof summaryResultSchema>
 
-export type NormalizedSummary = Omit<SummaryResult, 'createdAt'> & {
-  /** createdAt을 UTC 기준 epoch 정수 ms로 바꾼 값 */
-  createdAtMs: number
+/** 알 수 없는 입력을 검증하고 정규화한다. 형식이 틀리면 ZodError를 던진다 */
+export function parseSummaryResult(input: unknown): NormalizedSummary {
+  return normalizeSummary(summaryResultSchema.parse(input))
 }
 
 /** 검증된 요약 결과의 createdAt을 UTC 정수 ms로 바꾼다 */
 export function normalizeSummary(result: SummaryResult): NormalizedSummary {
   const { createdAt, ...rest } = result
   return { ...rest, createdAtMs: Date.parse(createdAt) }
-}
-
-/** 알 수 없는 입력을 검증하고 정규화한다. 형식이 틀리면 ZodError를 던진다 */
-export function parseSummaryResult(input: unknown): NormalizedSummary {
-  return normalizeSummary(summaryResultSchema.parse(input))
 }

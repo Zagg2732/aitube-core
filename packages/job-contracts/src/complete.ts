@@ -16,43 +16,16 @@ import { z } from 'zod'
 import { LEASE_TOKEN_PATTERN } from './lease.js'
 import { dispatchPayloadSchema } from './queue.js'
 
+export type CompleteRejection = (typeof COMPLETE_REJECTIONS)[keyof typeof COMPLETE_REJECTIONS]
+export type CompleteRequest = z.infer<typeof completeRequestSchema>
+export type CompleteReceipt = z.infer<typeof completeReceiptSchema>
+export type CompleteRejectionBody = z.infer<typeof completeRejectionSchema>
+
 /** 결과 digest: SHA-256 hex 64자 */
 export const DIGEST_PATTERN = /^[0-9a-f]{64}$/
 
-/**
- * 키를 정렬한 정규 JSON 문자열. JSON 값(null·불리언·유한 수·문자열·배열·일반 객체)만 받는다.
- * undefined·함수·bigint·심볼·NaN·Infinity가 있으면 TypeError를 던진다(JSON.stringify처럼 조용히 바꾸지 않는다).
- */
-export function canonicalJson(value: unknown): string {
-  if (value === null) return 'null'
-  switch (typeof value) {
-    case 'boolean':
-    case 'string':
-      return JSON.stringify(value)
-    case 'number':
-      if (!Number.isFinite(value)) throw new TypeError('JSON에 넣을 수 없는 수입니다.')
-      return JSON.stringify(value)
-    case 'object': {
-      if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`
-      const entries = Object.keys(value)
-        .sort()
-        .map(
-          (key) =>
-            `${JSON.stringify(key)}:${canonicalJson((value as Record<string, unknown>)[key])}`,
-        )
-      return `{${entries.join(',')}}`
-    }
-    default:
-      throw new TypeError(`JSON 값이 아닙니다(${typeof value}).`)
-  }
-}
-
-/** 결과 객체의 digest: SHA-256(UTF-8 canonicalJson) hex */
-export function resultDigest(result: unknown): string {
-  return createHash('sha256').update(canonicalJson(result), 'utf8').digest('hex')
-}
-
 /** complete 본문 최대 크기(이 경로만, 다른 경로는 전역 기본 한도) */
+// biome-ignore lint/style/noMagicNumbers: 이름 상수의 단위 계산(code-style 3.7 준수)
 export const COMPLETE_BODY_LIMIT_BYTES = 16 * 1024 * 1024
 
 /** 거절 사유(응답 본문 reason). 세부 원인은 응답에 넣지 않고 서버 로그에만 남긴다 */
@@ -62,7 +35,6 @@ export const COMPLETE_REJECTIONS = {
   digestInvalid: 'digest-invalid',
   notFound: 'not-found',
 } as const
-export type CompleteRejection = (typeof COMPLETE_REJECTIONS)[keyof typeof COMPLETE_REJECTIONS]
 
 /** 사유별 HTTP 상태 코드 */
 export const COMPLETE_REJECTION_STATUS: Readonly<Record<CompleteRejection, number>> = {
@@ -73,6 +45,7 @@ export const COMPLETE_REJECTION_STATUS: Readonly<Record<CompleteRejection, numbe
 }
 
 const generationSchema = dispatchPayloadSchema.shape.generation
+const leaseEpochSchema = z.number().int().min(1)
 const digestSchema = z.string().regex(DIGEST_PATTERN, 'digest는 SHA-256 hex 64자여야 합니다.')
 
 /**
@@ -81,28 +54,54 @@ const digestSchema = z.string().regex(DIGEST_PATTERN, 'digest는 SHA-256 hex 64�
  */
 export const completeRequestSchema = z.strictObject({
   generation: generationSchema,
-  leaseEpoch: z.number().int().min(1),
+  leaseEpoch: leaseEpochSchema,
   leaseToken: z.string().regex(LEASE_TOKEN_PATTERN, 'lease 토큰 형식이 아닙니다.'),
   digest: digestSchema,
   result: z.record(z.string(), z.unknown()),
 })
-export type CompleteRequest = z.infer<typeof completeRequestSchema>
 
 /** 200 완료 영수증. 재전송에도 같은 값이다 */
 export const completeReceiptSchema = z.strictObject({
   jobKey: dispatchPayloadSchema.shape.jobKey,
   generation: generationSchema,
-  leaseEpoch: z.number().int().min(1),
+  leaseEpoch: leaseEpochSchema,
   digest: digestSchema,
   /** 저장된 결과 리비전 ID */
   revisionId: z.number().int().min(1),
   /** 서버가 완료를 기록한 시각(ISO 8601 UTC) */
   completedAt: z.iso.datetime(),
 })
-export type CompleteReceipt = z.infer<typeof completeReceiptSchema>
 
 /** 거절 응답 본문 */
 export const completeRejectionSchema = z.strictObject({
   reason: z.enum(COMPLETE_REJECTIONS),
 })
-export type CompleteRejectionBody = z.infer<typeof completeRejectionSchema>
+
+/** 결과 객체의 digest: SHA-256(UTF-8 canonicalJson) hex */
+export function resultDigest(result: unknown): string {
+  return createHash('sha256').update(canonicalJson(result), 'utf8').digest('hex')
+}
+
+/**
+ * 키를 정렬한 정규 JSON 문자열. 유한수가 아닌 수는 JSON.stringify처럼 null이 된다(워커는 JSON 본문만 보내므로 생기지 않는다).
+ * undefined·함수·bigint·심볼은 JSON 값이 아니므로 TypeError를 던진다.
+ */
+export function canonicalJson(value: unknown): string {
+  if (value === null) return 'null'
+  switch (typeof value) {
+    case 'boolean':
+    case 'number':
+    case 'string':
+      return JSON.stringify(value)
+    case 'object': {
+      if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`
+      const record = value as Record<string, unknown>
+      const entries = Object.keys(record)
+        .sort()
+        .map((key) => `${JSON.stringify(key)}:${canonicalJson(record[key])}`)
+      return `{${entries.join(',')}}`
+    }
+    default:
+      throw new TypeError(`JSON 값이 아닙니다(${typeof value}).`)
+  }
+}

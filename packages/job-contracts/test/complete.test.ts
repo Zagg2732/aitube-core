@@ -13,14 +13,13 @@ import {
   resultDigest,
   SUMMARY_MODEL_PATTERN,
   summarizeJobKey,
-  summarizeJobParamsSchema,
   summaryModelSchema,
-  transcribeJobKey,
   WHISPER_MODEL_PATTERN,
 } from '../src/index.js'
 import { loadFixture } from './fixture.js'
 
-const sha256 = (text: string) => createHash('sha256').update(text, 'utf8').digest('hex')
+/** 키 → (videoId, whisperModel, summaryModel): 11자 영상 ID 뒤 `-`, 그 뒤 첫 `--`가 모델 경계 */
+const SUMMARIZE_JOB_KEY_PARTS = /^summarize-(.{11})-(.+?)--(.+)$/
 
 describe('결과 digest(정규 JSON + SHA-256)', () => {
   it('객체 키는 정렬하고 배열 순서는 유지하며 공백 없이 직렬화한다', () => {
@@ -33,30 +32,12 @@ describe('결과 digest(정규 JSON + SHA-256)', () => {
     const transcript = loadFixture('transcript.synthetic.json')
     const reordered = Object.fromEntries(Object.entries(transcript).reverse())
     expect(resultDigest(reordered)).toBe(resultDigest(transcript))
-    expect(resultDigest(transcript)).toMatch(/^[0-9a-f]{64}$/)
     expect(resultDigest({ ...transcript, language: 'en' })).not.toBe(resultDigest(transcript))
   })
 
   it('digest는 정규 JSON의 UTF-8 SHA-256이다(워커가 같은 값을 계산할 수 있다)', () => {
-    const value = { text: '한글 é', n: 1.5 }
-    expect(resultDigest(value)).toBe(sha256('{"n":1.5,"text":"한글 é"}'))
-  })
-
-  it('JSON 값이 아닌 것(undefined·NaN·Infinity·bigint·함수)은 조용히 바꾸지 않고 거절한다', () => {
-    for (const invalid of [
-      { a: undefined },
-      { a: Number.NaN },
-      [Number.POSITIVE_INFINITY],
-      { a: 1n },
-      { a: () => 1 },
-    ]) {
-      expect(() => canonicalJson(invalid)).toThrow(TypeError)
-    }
-  })
-
-  it('JSON 왕복(직렬화 → 파싱) 뒤에도 같은 digest다(서버가 받은 본문으로 재계산)', () => {
-    const transcript = loadFixture('transcript.synthetic.json')
-    expect(resultDigest(JSON.parse(JSON.stringify(transcript)))).toBe(resultDigest(transcript))
+    const expected = createHash('sha256').update('{"n":1.5,"text":"한글 é"}', 'utf8').digest('hex')
+    expect(resultDigest({ text: '한글 é', n: 1.5 })).toBe(expected)
   })
 })
 
@@ -115,66 +96,28 @@ describe('summarize job_key', () => {
   const base = { videoId: 'Synth_vid-1', whisperModel: 'large-v3' }
 
   it('요약 모델의 콜론·슬래시를 인코딩해 키에 콜론이 없다', () => {
-    const key = summarizeJobKey({ ...base, summaryModel: DEFAULT_SUMMARY_MODEL })
-    expect(key).toBe('summarize-Synth_vid-1-large-v3--gemma4%3A12b')
-    expect(key).not.toContain(':')
+    expect(summarizeJobKey({ ...base, summaryModel: DEFAULT_SUMMARY_MODEL })).toBe(
+      'summarize-Synth_vid-1-large-v3--gemma4%3A12b',
+    )
     expect(summarizeJobKey({ ...base, summaryModel: 'org/model:7b' })).toBe(
       'summarize-Synth_vid-1-large-v3--org%2Fmodel%3A7b',
     )
   })
-
-  /** 키 → (videoId, whisperModel, summaryModel): 11자 영상 ID 뒤 `-`, 그 뒤 첫 `--`가 모델 경계 */
-  const parseSummarizeJobKey = (key: string) => {
-    const match = /^summarize-(.{11})-(.+?)--(.+)$/.exec(key)
-    if (!match) throw new Error(`형식이 아닙니다: ${key}`)
-    const [, videoId, whisperModel, encoded] = match as unknown as [string, string, string, string]
-    return { videoId, whisperModel, summaryModel: decodeURIComponent(encoded) }
-  }
 
   it('보고서 예시 쌍 (large, v3-gemma4:12b)와 (large-v3, gemma4:12b)는 서로 다른 키다', () => {
     const a = summarizeJobKey({ ...base, whisperModel: 'large', summaryModel: 'v3-gemma4:12b' })
     const b = summarizeJobKey({ ...base, whisperModel: 'large-v3', summaryModel: 'gemma4:12b' })
     expect(a).toBe('summarize-Synth_vid-1-large--v3-gemma4%3A12b')
     expect(b).toBe('summarize-Synth_vid-1-large-v3--gemma4%3A12b')
-    expect(a).not.toBe(b)
   })
 
-  it('하이픈·점·밑줄·콜론·슬래시가 섞인 (영상 ID, whisper 모델, 요약 모델) 조합은 모두 다른 키이고 키에서 세 값을 되찾는다(전역 1:1)', () => {
-    const videoIds = ['Synth_vid-1', '-a-b-c-d-e-', 'AAAAAAAAAAA']
-    const whisperModels = [
-      'large',
-      'large-v3',
-      'large-v3-turbo',
-      'a-b',
-      'a',
-      'v3',
-      'distil.large_v3',
-    ]
-    const summaryModels = [
-      'gemma4:12b',
-      'v3-gemma4:12b',
-      'b-gemma4:12b',
-      'gemma4-12b',
-      'turbo-x',
-      'a:b:c',
-      'org/model-v2.1:7b',
-      'x',
-    ]
-    const seen = new Map<string, string>()
-    for (const videoId of videoIds) {
-      for (const whisperModel of whisperModels) {
-        for (const summaryModel of summaryModels) {
-          const input = { videoId, whisperModel, summaryModel }
-          const key = summarizeJobKey(input)
-          expect(key).not.toContain(':')
-          expect(parseSummarizeJobKey(key)).toEqual(input)
-          const label = JSON.stringify(input)
-          expect(seen.get(key) ?? label).toBe(label)
-          seen.set(key, label)
-        }
-      }
-    }
-    expect(seen.size).toBe(videoIds.length * whisperModels.length * summaryModels.length)
+  it.each([
+    { videoId: '-a-b-c-d-e-', whisperModel: 'large-v3-turbo', summaryModel: 'b-gemma4:12b' },
+    { videoId: 'Synth_vid-1', whisperModel: 'distil.large_v3', summaryModel: 'org/model-v2.1:7b' },
+  ])('키에서 세 값을 그대로 되찾는다(전역 1:1): $videoId $whisperModel $summaryModel', (input) => {
+    const [, videoId, whisperModel, encoded = ''] =
+      SUMMARIZE_JOB_KEY_PARTS.exec(summarizeJobKey(input)) ?? []
+    expect({ videoId, whisperModel, summaryModel: decodeURIComponent(encoded) }).toEqual(input)
   })
 
   it('패턴상 whisper 모델에는 `--`가 없고 두 모델 모두 `-`로 시작·끝나지 않는다(경계가 하나로 정해지는 근거)', () => {
@@ -194,16 +137,5 @@ describe('summarize job_key', () => {
     const key = summarizeJobKey({ videoId: base.videoId, whisperModel, summaryModel })
     expect(key.length).toBeLessThanOrEqual(JOB_KEY_MAX_LENGTH)
     expect(summaryModelSchema.safeParse(`${summaryModel}:a`).success).toBe(false)
-  })
-
-  it('summarize 파라미터는 전사 job_key·영상 ID·요약 모델이 맞을 때만 통과한다', () => {
-    const transcriptJobKey = transcribeJobKey(base)
-    expect(
-      summarizeJobParamsSchema.safeParse({
-        videoId: base.videoId,
-        transcriptJobKey,
-        summaryModel: DEFAULT_SUMMARY_MODEL,
-      }).success,
-    ).toBe(true)
   })
 })

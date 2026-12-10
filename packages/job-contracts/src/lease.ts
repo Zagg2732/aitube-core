@@ -15,6 +15,13 @@ import { z } from 'zod'
 import { summarizeJobParamsSchema, transcribeJobParamsSchema, VIDEO_ID_PATTERN } from './job.js'
 import { dispatchPayloadSchema } from './queue.js'
 
+export type LeaseRejection = (typeof LEASE_REJECTIONS)[keyof typeof LEASE_REJECTIONS]
+export type ClaimRequest = z.infer<typeof claimRequestSchema>
+export type ClaimGranted = z.infer<typeof claimGrantedSchema>
+export type HeartbeatRequest = z.infer<typeof heartbeatRequestSchema>
+export type HeartbeatResponse = z.infer<typeof heartbeatResponseSchema>
+export type LeaseRejectionBody = z.infer<typeof leaseRejectionSchema>
+
 /** lease 토큰: 32바이트 난수의 base64url(패딩 없음, 43자) */
 export const LEASE_TOKEN_PATTERN = /^[A-Za-z0-9_-]{43}$/
 
@@ -34,7 +41,6 @@ export const LEASE_REJECTIONS = {
   leaseLost: 'lease-lost',
   notFound: 'not-found',
 } as const
-export type LeaseRejection = (typeof LEASE_REJECTIONS)[keyof typeof LEASE_REJECTIONS]
 
 /** 사유별 HTTP 상태 코드 */
 export const LEASE_REJECTION_STATUS: Readonly<Record<LeaseRejection, number>> = {
@@ -51,7 +57,6 @@ const instantSchema = z.iso.datetime()
 
 /** claim 요청 본문: BullMQ 잡이 가리키는 세대 */
 export const claimRequestSchema = z.strictObject({ generation: generationSchema })
-export type ClaimRequest = z.infer<typeof claimRequestSchema>
 
 const grantedBase = {
   jobKey: dispatchPayloadSchema.shape.jobKey,
@@ -78,7 +83,6 @@ export const claimGrantedSchema = z.discriminatedUnion('kind', [
     params: summarizeJobParamsSchema,
   }),
 ])
-export type ClaimGranted = z.infer<typeof claimGrantedSchema>
 
 /** heartbeat 요청 본문: claim에서 받은 세대·epoch·토큰 */
 export const heartbeatRequestSchema = z.strictObject({
@@ -86,14 +90,12 @@ export const heartbeatRequestSchema = z.strictObject({
   leaseEpoch: leaseEpochSchema,
   leaseToken: leaseTokenSchema,
 })
-export type HeartbeatRequest = z.infer<typeof heartbeatRequestSchema>
 
 /** heartbeat 200 응답 */
 export const heartbeatResponseSchema = z.strictObject({
   leaseExpiresAt: instantSchema,
   deadlineAt: instantSchema,
 })
-export type HeartbeatResponse = z.infer<typeof heartbeatResponseSchema>
 
 /** 거절 응답 본문. retryAt은 423 lease-active에만 있다 */
 export const leaseRejectionSchema = z.discriminatedUnion('reason', [
@@ -102,4 +104,3 @@ export const leaseRejectionSchema = z.discriminatedUnion('reason', [
   z.strictObject({ reason: z.literal(LEASE_REJECTIONS.leaseLost) }),
   z.strictObject({ reason: z.literal(LEASE_REJECTIONS.notFound) }),
 ])
-export type LeaseRejectionBody = z.infer<typeof leaseRejectionSchema>

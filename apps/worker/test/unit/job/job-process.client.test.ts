@@ -30,6 +30,7 @@ import { JOB_RUNNER, type JobRunner } from '../../../src/modules/job/job.service
 import {
   makeTempDir,
   removeTempDir,
+  SYNTH_AUDIO_CACHE_DIR,
   SYNTH_SUMMARY_CONTEXT_LENGTH,
   SYNTH_WHISPER_MODELS_DIR,
   validWorkerEnv,
@@ -156,7 +157,7 @@ describe('잡 실행기: 자식 프로세스 감독', () => {
     '%s 잡의 자식은 IPC로 잡 필드(요약은 실행 입력까지)·작업 폴더·실행기 설정만 받고, 환경은 허용 목록만, Node 시작 옵션은 물려받지 않는다(감독 프로세스의 워커 토큰·Redis URL 미전달)',
     async (kind) => {
       const workerEnv = {
-        ...validWorkerEnv(dir),
+        ...validWorkerEnv(scratchRoot),
         PATH: process.env.PATH ?? '',
         HOME: dir,
         TMPDIR: dir,
@@ -176,6 +177,7 @@ describe('잡 실행기: 자식 프로세스 감독', () => {
         jobKey: lease.jobKey,
         outputDir: expect.any(String),
         whisperModelsDir: SYNTH_WHISPER_MODELS_DIR,
+        audioCacheDir: SYNTH_AUDIO_CACHE_DIR,
         summaryContextLength: SYNTH_SUMMARY_CONTEXT_LENGTH,
       })
       const childEnvNames = received.envNames.filter(
@@ -334,6 +336,7 @@ function createFixtureRunner(
   const fixtureEnv = { JOB_FIXTURE_MODE: mode, JOB_FIXTURE_PID_FILE: path.join(dir, 'pids') }
   return createRunner({
     whisperModelsDir: SYNTH_WHISPER_MODELS_DIR,
+    audioCacheDir: SYNTH_AUDIO_CACHE_DIR,
     summaryContextLength: SYNTH_SUMMARY_CONTEXT_LENGTH,
     env: { ...env, ...fixtureEnv },
   })

@@ -71,6 +71,7 @@ function createRequest(kind: JobChildRequest['kind'], whisperModel: string): Job
     videoId: VIDEO_ID,
     outputDir: dir,
     whisperModelsDir: modelsDir,
+    audioCacheDir: path.join(dir, 'audio-cache'),
     summaryContextLength: 4096,
   }
   if (kind === 'transcribe') {

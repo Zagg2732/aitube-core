@@ -17,6 +17,7 @@ import { WORKER_CONFIG } from '../../../src/common/config/worker-config.module.j
 import { JobApiClient, JobApiError } from '../../../src/modules/job/client/job-api.client.js'
 import { JobModule } from '../../../src/modules/job/job.module.js'
 import {
+  SYNTH_AUDIO_CACHE_DIR,
   SYNTH_SUMMARY_CONTEXT_LENGTH,
   SYNTH_TOKEN,
   SYNTH_WHISPER_MODELS_DIR,
@@ -436,6 +437,7 @@ function createConfig(overrides: Partial<WorkerConfig['api']> = {}): WorkerConfi
     queue: { retryDelayMs: 15_000 },
     child: {
       whisperModelsDir: SYNTH_WHISPER_MODELS_DIR,
+      audioCacheDir: SYNTH_AUDIO_CACHE_DIR,
       summaryContextLength: SYNTH_SUMMARY_CONTEXT_LENGTH,
       env: {},
     },

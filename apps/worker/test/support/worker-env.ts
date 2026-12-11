@@ -9,6 +9,8 @@ export const SYNTH_TOKEN = 'synthWorkerToken_0123456789-abcdefghijABCDE'
 export const SYNTH_REDIS_PASSWORD = 'synthRedisPw-9f3c'
 /** 합성 whisper 모델 폴더(절대 경로, 실제로 없다) */
 export const SYNTH_WHISPER_MODELS_DIR = '/synth/aitube-worker/whisper-models'
+/** 합성 오디오 캐시 폴더(절대 경로, 실제로 없다) */
+export const SYNTH_AUDIO_CACHE_DIR = '/synth/aitube-worker/audio-cache'
 /** 합성 요약 context 길이 */
 export const SYNTH_SUMMARY_CONTEXT_LENGTH = 98_304
 
@@ -22,6 +24,7 @@ const WORKER_ENV_NAMES = [
   'WORKER_API_TIMEOUT_MS',
   'WORKER_RETRY_DELAY_MS',
   'WORKER_WHISPER_MODELS_DIR',
+  'WORKER_AUDIO_CACHE_DIR',
   'WORKER_SUMMARY_CONTEXT_LENGTH',
 ] as const
 

@@ -158,7 +158,12 @@ async function createRunner(): Promise<ChildProcessJobRunner> {
     TMPDIR: dir,
     LANG: process.env.LANG ?? 'C.UTF-8',
   }
-  const child = { whisperModelsDir: dir, summaryContextLength: CONTEXT_LENGTH, env }
+  const child = {
+    whisperModelsDir: dir,
+    audioCacheDir: path.join(dir, 'audio-cache'),
+    summaryContextLength: CONTEXT_LENGTH,
+    env,
+  }
   const moduleRef = await Test.createTestingModule({ imports: [JobModule] })
     .overrideProvider(WORKER_CONFIG)
     .useValue({ child, scratchRoot })

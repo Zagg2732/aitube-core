@@ -27,6 +27,7 @@ import { JOB_RUNNER, type JobRunner } from '../../src/modules/job/job.service.js
 import {
   makeTempDir,
   removeTempDir,
+  SYNTH_AUDIO_CACHE_DIR,
   SYNTH_SUMMARY_CONTEXT_LENGTH,
   SYNTH_TOKEN,
   SYNTH_WHISPER_MODELS_DIR,
@@ -300,6 +301,7 @@ function createConfig(): WorkerConfig {
     // 합성 모델 폴더(없음)라 yt2script가 첫 단계(check-model)에서 끝난다. PATH를 넘기지 않아 도구·네트워크도 쓰지 않는다
     child: {
       whisperModelsDir: SYNTH_WHISPER_MODELS_DIR,
+      audioCacheDir: SYNTH_AUDIO_CACHE_DIR,
       summaryContextLength: SYNTH_SUMMARY_CONTEXT_LENGTH,
       env: {},
     },

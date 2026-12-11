@@ -27,7 +27,7 @@ type ChildExit = [code: number | null, signal: NodeJS.Signals | null]
 
 /**
  * 부모 → 자식 IPC 메시지: 잡 실행에 필요한 값(요약 잡은 claim 응답의 실행 입력까지), 산출물을 쓸 작업 폴더(자식 cwd와 같다),
- * 실행기 설정(whisper 모델 폴더·요약 context 길이). lease 토큰·워커 토큰은 보내지 않는다
+ * 실행기 설정(whisper 모델 폴더·오디오 캐시 폴더·요약 context 길이). lease 토큰·워커 토큰은 보내지 않는다
  */
 export type JobChildRequest = (
   | { kind: 'transcribe'; params: TranscribeJobParams }
@@ -37,6 +37,7 @@ export type JobChildRequest = (
   jobKey: string
   outputDir: string
   whisperModelsDir: string
+  audioCacheDir: string
   summaryContextLength: number
 }
 
@@ -132,7 +133,7 @@ export class ChildProcessJobRunner implements JobRunner, OnModuleInit {
     outputDir: string,
     signal: AbortSignal,
   ): Promise<ChildOutcome> {
-    const { whisperModelsDir, summaryContextLength, env } = this.config.child
+    const { whisperModelsDir, audioCacheDir, summaryContextLength, env } = this.config.child
     // detached: 자식이 새 프로세스 그룹의 리더가 되어 손자까지 kill(-pid) 한 번으로 끝낼 수 있다
     // execArgv: []: 부모의 Node 시작 옵션(--env-file 등)이 자식에서 비밀을 다시 읽지 않게 물려주지 않는다
     const child = fork(this.entry, [], {
@@ -162,6 +163,7 @@ export class ChildProcessJobRunner implements JobRunner, OnModuleInit {
       jobKey: lease.jobKey,
       outputDir,
       whisperModelsDir,
+      audioCacheDir,
       summaryContextLength,
     } as JobChildRequest
     // 자식이 메시지를 읽기 전에 끝나면 전송이 실패한다. 그 결과는 종료 코드로 판정하므로 전송 오류는 버린다

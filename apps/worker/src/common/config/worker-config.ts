@@ -29,6 +29,8 @@ export interface WorkerQueueConfig {
 export interface WorkerChildConfig {
   /** whisper 모델 폴더(절대 경로, ggml-<모델>.bin). 자식의 yt2script 실행기가 쓴다 */
   readonly whisperModelsDir: string
+  /** 오디오 파일 캐시 폴더(절대 경로, <videoId>/). 자식의 yt2script 실행기가 쓴다 */
+  readonly audioCacheDir: string
   /** 요약 요청의 Ollama context 길이(토큰). 자식의 yt2script 요약이 쓴다 */
   readonly summaryContextLength: number
   /** 자식 프로세스 환경: 워커 토큰·Redis URL이 자식(과 손자)에게 가지 않게 이 이름들만 넘긴다 */
@@ -46,6 +48,8 @@ export interface WorkerConfig {
 
 /** 기본 env 파일: ~/.config/aitube-worker/env (저장소 밖) */
 const DEFAULT_WORKER_ENV_FILE = ['.config', 'aitube-worker', 'env'] as const
+/** 기본 오디오 캐시 폴더: ~/Library/Caches/aitube-worker/audio (로그 ~/Library/Logs/aitube-worker와 같은 macOS 사용자 경로 관례) */
+const DEFAULT_AUDIO_CACHE_DIR = ['Library', 'Caches', 'aitube-worker', 'audio'] as const
 
 /** api 요청 하나(claim·heartbeat)의 시간 상한 기본값(ms) */
 const DEFAULT_WORKER_API_TIMEOUT_MS = 10_000
@@ -112,33 +116,41 @@ export function validateWorkerEnvFile(file: string): void {
 }
 
 /** 워커 설정 전체(fail-closed: 하나라도 없거나 틀리면 기동 실패) */
-export function readWorkerConfig(env: Env = process.env): WorkerConfig {
+export function readWorkerConfig(env: Env = process.env, home: string = homedir()): WorkerConfig {
+  const api = {
+    url: readApiUrl(env),
+    token: readWorkerToken(env),
+    timeoutMs: readIntInRange(
+      env,
+      'WORKER_API_TIMEOUT_MS',
+      DEFAULT_WORKER_API_TIMEOUT_MS,
+      WORKER_API_TIMEOUT_RANGE,
+    ),
+  }
+  const redis = { url: readRedisUrl(env) }
+  const queue = {
+    retryDelayMs: readIntInRange(
+      env,
+      'WORKER_RETRY_DELAY_MS',
+      DEFAULT_WORKER_RETRY_DELAY_MS,
+      WORKER_RETRY_DELAY_RANGE,
+    ),
+  }
+  const whisperModelsDir = readWhisperModelsDir(env)
+  const summaryContextLength = readSummaryContextLength(env)
+  const scratchRoot = readScratchRoot(env)
+  const audioCacheDir = readAudioCacheDir(env, home, scratchRoot)
   return {
-    api: {
-      url: readApiUrl(env),
-      token: readWorkerToken(env),
-      timeoutMs: readIntInRange(
-        env,
-        'WORKER_API_TIMEOUT_MS',
-        DEFAULT_WORKER_API_TIMEOUT_MS,
-        WORKER_API_TIMEOUT_RANGE,
-      ),
-    },
-    redis: { url: readRedisUrl(env) },
-    queue: {
-      retryDelayMs: readIntInRange(
-        env,
-        'WORKER_RETRY_DELAY_MS',
-        DEFAULT_WORKER_RETRY_DELAY_MS,
-        WORKER_RETRY_DELAY_RANGE,
-      ),
-    },
+    api,
+    redis,
+    queue,
     child: {
-      whisperModelsDir: readWhisperModelsDir(env),
-      summaryContextLength: readSummaryContextLength(env),
+      whisperModelsDir,
+      audioCacheDir,
+      summaryContextLength,
       env: pickChildEnv(env),
     },
-    scratchRoot: readScratchRoot(env),
+    scratchRoot,
   }
 }
 
@@ -235,6 +247,30 @@ function readWhisperModelsDir(env: Env): string {
     throw new WorkerConfigError('WORKER_WHISPER_MODELS_DIR는 절대 경로여야 합니다.')
   }
   return dir
+}
+
+/**
+ * WORKER_AUDIO_CACHE_DIR(선택, 비면 ~/Library/Caches/aitube-worker/audio): 절대 경로.
+ * WORKER_SCRATCH_ROOT와 같거나 그 안이면 기동 정리에 지워지므로 허용하지 않는다.
+ */
+function readAudioCacheDir(env: Env, home: string, scratchRoot: string): string {
+  const configured = env.WORKER_AUDIO_CACHE_DIR
+  if (configured && !path.isAbsolute(configured)) {
+    throw new WorkerConfigError('WORKER_AUDIO_CACHE_DIR는 절대 경로여야 합니다.')
+  }
+  const dir = configured || path.join(home, ...DEFAULT_AUDIO_CACHE_DIR)
+  if (isSameOrSubPath(scratchRoot, dir)) {
+    throw new WorkerConfigError(
+      'WORKER_AUDIO_CACHE_DIR는 WORKER_SCRATCH_ROOT와 같거나 그 안에 둘 수 없습니다.',
+    )
+  }
+  return dir
+}
+
+/** target이 base와 같거나 base 아래 경로인지 */
+function isSameOrSubPath(base: string, target: string): boolean {
+  const relative = path.relative(path.resolve(base), path.resolve(target))
+  return relative === '' || (relative !== '..' && !relative.startsWith(`..${path.sep}`))
 }
 
 /** WORKER_SUMMARY_CONTEXT_LENGTH(필수, 기본값 없음): 양의 10진 정수 */

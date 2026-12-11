@@ -28,26 +28,32 @@ import {
 } from '../../support/worker-env.js'
 
 const SCRATCH_ROOT = '/synth/aitube-worker/scratch'
+const SYNTH_HOME = '/synth/home'
+const DEFAULT_AUDIO_CACHE_DIR = '/synth/home/Library/Caches/aitube-worker/audio'
 const VALID = validWorkerEnv(SCRATCH_ROOT)
 
 describe('워커 설정 값(readWorkerConfig)', () => {
-  it('올바른 값이면 API URL·토큰·Redis URL·작업 루트·모델 폴더를 그대로(URL은 정규화해) 돌려준다', () => {
+  it('올바른 값이면 API URL·토큰·Redis URL·작업 루트·모델 폴더·오디오 캐시 기본 경로를 돌려준다', () => {
     expect(
-      readWorkerConfig({ ...VALID, AITUBE_API_URL: ' https://api.synth.example/base ' }),
+      readWorkerConfig(
+        { ...VALID, AITUBE_API_URL: ' https://api.synth.example/base ' },
+        SYNTH_HOME,
+      ),
     ).toEqual({
       api: { url: 'https://api.synth.example/base', token: SYNTH_TOKEN, timeoutMs: 10_000 },
       redis: { url: `redis://:${SYNTH_REDIS_PASSWORD}@127.0.0.1:1` },
       queue: { retryDelayMs: 15_000 },
       child: {
         whisperModelsDir: SYNTH_WHISPER_MODELS_DIR,
+        audioCacheDir: DEFAULT_AUDIO_CACHE_DIR,
         summaryContextLength: SYNTH_SUMMARY_CONTEXT_LENGTH,
         env: {},
       },
       scratchRoot: SCRATCH_ROOT,
     })
-    expect(readWorkerConfig({ ...VALID, REDIS_URL: 'rediss://127.0.0.1:6380' }).redis.url).toBe(
-      'rediss://127.0.0.1:6380',
-    )
+    expect(
+      readWorkerConfig({ ...VALID, REDIS_URL: 'rediss://127.0.0.1:6380' }, SYNTH_HOME).redis.url,
+    ).toBe('rediss://127.0.0.1:6380')
   })
 
   it.each([
@@ -154,8 +160,39 @@ describe('워커 설정 값(readWorkerConfig)', () => {
   it.each(['relative/scratch', '~/scratch'])(
     'WORKER_SCRATCH_ROOT가 절대 경로가 아니면(%j) 거절한다',
     (root) => {
-      expect(() => readWorkerConfig({ ...VALID, WORKER_SCRATCH_ROOT: root })).toThrow(
+      expect(() => readWorkerConfig({ ...VALID, WORKER_SCRATCH_ROOT: root }, SYNTH_HOME)).toThrow(
         new WorkerConfigError('WORKER_SCRATCH_ROOT는 절대 경로여야 합니다.'),
+      )
+    },
+  )
+
+  it('WORKER_AUDIO_CACHE_DIR는 비면 기본 경로(<홈>/Library/Caches/aitube-worker/audio), 절대 경로면 그 값을 쓴다', () => {
+    expect(
+      readWorkerConfig({ ...VALID, WORKER_AUDIO_CACHE_DIR: '' }, SYNTH_HOME).child.audioCacheDir,
+    ).toBe(DEFAULT_AUDIO_CACHE_DIR)
+    // 접두사가 같은 형제 폴더는 scratch 루트 밖이라 허용한다
+    const sibling = `${SCRATCH_ROOT}-audio`
+    expect(
+      readWorkerConfig({ ...VALID, WORKER_AUDIO_CACHE_DIR: sibling }, SYNTH_HOME).child
+        .audioCacheDir,
+    ).toBe(sibling)
+  })
+
+  it('WORKER_AUDIO_CACHE_DIR가 상대 경로면 거절한다', () => {
+    expect(() =>
+      readWorkerConfig({ ...VALID, WORKER_AUDIO_CACHE_DIR: 'synth/audio-cache' }, SYNTH_HOME),
+    ).toThrow(new WorkerConfigError('WORKER_AUDIO_CACHE_DIR는 절대 경로여야 합니다.'))
+  })
+
+  it.each([SCRATCH_ROOT, `${SCRATCH_ROOT}/audio`])(
+    'WORKER_AUDIO_CACHE_DIR가 WORKER_SCRATCH_ROOT와 같거나 그 안이면(%j) 거절한다',
+    (audioCacheDir) => {
+      expect(() =>
+        readWorkerConfig({ ...VALID, WORKER_AUDIO_CACHE_DIR: audioCacheDir }, SYNTH_HOME),
+      ).toThrow(
+        new WorkerConfigError(
+          'WORKER_AUDIO_CACHE_DIR는 WORKER_SCRATCH_ROOT와 같거나 그 안에 둘 수 없습니다.',
+        ),
       )
     },
   )

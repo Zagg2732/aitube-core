@@ -137,7 +137,14 @@ async function createRunner(): Promise<ChildProcessJobRunner> {
   }
   const moduleRef = await Test.createTestingModule({ imports: [JobModule] })
     .overrideProvider(WORKER_CONFIG)
-    .useValue({ child: { whisperModelsDir: modelsDir, env }, scratchRoot })
+    .useValue({
+      child: {
+        whisperModelsDir: modelsDir,
+        audioCacheDir: path.join(dir, 'audio-cache'),
+        env,
+      },
+      scratchRoot,
+    })
     .overrideProvider(JobApiClient)
     .useValue({ heartbeat: vi.fn(), complete })
     .compile()

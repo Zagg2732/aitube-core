@@ -158,7 +158,7 @@ function createService(snapshot: CompletionSnapshot) {
           completedAt: new Date(t0 + 1_000),
         },
         created: 'write' in decision,
-        followUpCreated: false,
+        followUpQueued: false,
       }
     }),
   }

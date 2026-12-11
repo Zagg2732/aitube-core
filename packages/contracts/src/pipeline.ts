@@ -28,6 +28,8 @@ export type AdminJobState = 'QUEUED' | 'RUNNING' | 'COMPLETED' | 'FAILED'
 export interface AdminJob {
   jobKey: string
   state: AdminJobState
+  /** 실행 세대(1부터). 재시도·재전사·요약 재생성마다 1씩 오른다 */
+  generation: number
   /** 현재 세대의 claim 횟수(재시도하면 0부터 다시 센다) */
   attempt: number
   /** FAILED일 때만 값이 있다(@aitube/job-contracts JOB_FAILURE_KINDS) */
@@ -55,6 +57,15 @@ export interface AdminJobListResponse {
 
 /** 재시도 응답(200): 새 세대로 다시 대기한 잡 */
 export interface AdminJobRetryResponse {
+  jobKey: string
+  generation: number
+}
+
+/**
+ * 재전사 응답(200, POST /admin/pipeline/jobs/:jobKey/rerun): 끝난(COMPLETED·FAILED) 전사 잡을 새 세대로 다시 대기시켰다.
+ * 이전 세대 리비전은 남고, 새 전사가 완료되면 요약도 새 세대로 다시 만든다. 409 = 재전사할 수 없음(없음·진행 중·요약 잡 키·요약 진행 중)
+ */
+export interface AdminJobRerunResponse {
   jobKey: string
   generation: number
 }

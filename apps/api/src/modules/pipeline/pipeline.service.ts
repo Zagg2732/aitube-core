@@ -2,6 +2,7 @@ import { createHash, randomBytes } from 'node:crypto'
 import type {
   AdminJobFilter,
   AdminJobListResponse,
+  AdminJobRerunResponse,
   AdminJobRetryResponse,
   SubmitJobResponse,
 } from '@aitube/contracts'
@@ -597,7 +598,7 @@ export class PipelineCompletionService {
     const { receipt } = result
     this.#logger.log(
       result.created
-        ? `complete 승인: ${context} revision=${receipt.revisionId}${describeFollowUp(kind, result.followUpCreated)}`
+        ? `complete 승인: ${context} revision=${receipt.revisionId}${describeFollowUp(kind, result.followUpQueued)}`
         : `complete 재응답(같은 lease·digest): ${context} revision=${receipt.revisionId}`,
     )
     return { ...receipt, completedAt: receipt.completedAt.toISOString() }
@@ -605,13 +606,13 @@ export class PipelineCompletionService {
 }
 
 /**
- * 재시도 거절(출력해도 안전한 메시지만). CLI는 메시지를, 관리자 HTTP는 409를 낸다: 목록이 오래됐거나(다른 재시도·CLI가 먼저 처리)
+ * 재시도·재전사 거절(출력해도 안전한 메시지만). CLI는 메시지를, 관리자 HTTP는 409를 낸다: 목록이 오래됐거나(다른 재시도·CLI가 먼저 처리)
  * 버튼을 두 번 누른 경우다
  */
 export class JobRetryError extends ConflictException {}
 
 /**
- * 잡 실패 종료: 워커 fail(ROLE=api 내부 API, complete와 같은 lease fencing)과 운영자 CLI(jobs:failed·jobs:retry).
+ * 잡 실패 종료: 워커 fail(ROLE=api 내부 API, complete와 같은 lease fencing)과 운영자 재실행(CLI jobs:failed·jobs:retry·jobs:rerun, 관리자 재시도·재전사).
  * 실패는 kind·단계만 기록한다(오류 원문 없음). 로그에는 jobKey·workerId·epoch·kind·단계·사유만 남긴다.
  */
 @Injectable()
@@ -682,6 +683,22 @@ export class PipelineFailureService {
   /** 관리자 재시도: retryFailedJob(CLI jobs:retry와 같은 로직)의 결과를 응답 형태로 준다. FAILED가 아니면 409 */
   async retryJob(jobKey: string): Promise<AdminJobRetryResponse> {
     return { jobKey, generation: await this.retryFailedJob(jobKey) }
+  }
+
+  /** 끝난(COMPLETED·FAILED) 전사 잡을 새 세대(attempt 0)로 다시 실행하고 그 세대를 돌려준다. 조건이 맞지 않으면 거절 */
+  async rerunTranscribeJob(jobKey: string): Promise<number> {
+    const rerun = await this.repository.rerunTranscribeJob(jobKey, this.clock.now())
+    if (rerun === null) {
+      throw new JobRetryError(
+        `완료·실패한 전사만 재전사할 수 있습니다(없거나 진행 중이거나 요약이 진행 중): ${jobKey}`,
+      )
+    }
+    return rerun.generation
+  }
+
+  /** 관리자 재전사: rerunTranscribeJob(CLI jobs:rerun과 같은 로직)의 결과를 응답 형태로 준다. 거절은 409 */
+  async rerunJob(jobKey: string): Promise<AdminJobRerunResponse> {
+    return { jobKey, generation: await this.rerunTranscribeJob(jobKey) }
   }
 }
 
@@ -878,7 +895,7 @@ function createFailRejectionError(reason: FailRejection): HttpException {
 }
 
 /** 승인 로그의 후속 잡 표시(transcribe만 후속 summarize 잡을 만든다) */
-function describeFollowUp(kind: JobKind, isFollowUpCreated: boolean): string {
+function describeFollowUp(kind: JobKind, isFollowUpQueued: boolean): string {
   if (kind === 'summarize') return ''
-  return isFollowUpCreated ? ' 후속 summarize 생성' : ' 후속 summarize 이미 있음'
+  return isFollowUpQueued ? ' 후속 summarize 대기' : ' 후속 summarize 진행 중이라 그대로'
 }

@@ -32,4 +32,5 @@ npm run -w @aitube/api test -- test/unit/architecture.test.ts   # 구조 규칙�
 ```sh
 node apps/api/dist/cli.js jobs:failed             # FAILED 잡 목록(jobKey·종류·세대·attempt·kind@단계·실패 시각)
 node apps/api/dist/cli.js jobs:retry <jobKey>     # FAILED 잡을 새 세대·attempt 0으로 다시 대기(outbox → relay 발행)
+node apps/api/dist/cli.js jobs:rerun <jobKey>     # 끝난(COMPLETED·FAILED) 전사 잡을 새 세대로 재전사(이전 리비전 유지, 완료되면 요약도 새 세대)
 ```

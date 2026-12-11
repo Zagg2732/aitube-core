@@ -1,6 +1,6 @@
 import type { NormalizedSummary, NormalizedTranscript } from '@aitube/job-contracts'
 import { Inject, Injectable } from '@nestjs/common'
-import { and, eq, getTableName } from 'drizzle-orm'
+import { and, eq, getTableName, inArray } from 'drizzle-orm'
 import { type Database, DB } from '../../../common/database/database.module.js'
 import { DbWriteError, pgErrorCode } from '../../../common/database/db-write.js'
 import type { StoredReceipt } from '../domain/completion.js'
@@ -12,7 +12,13 @@ import {
   summaryRevisions,
   transcriptRevisions,
 } from '../schema/pipeline.schema.js'
-import { type LockedJob, lockedJobColumns, type NewJob } from './pipeline.repository.js'
+import {
+  FINISHED_JOB_STATES,
+  type LockedJob,
+  lockedJobColumns,
+  type NewJob,
+  requeuedJobValues,
+} from './pipeline.repository.js'
 
 /** 판정에 넘기는 잠금 뒤 상태: 잡 행, 같은 세대 영수증, 현재 요약 모델 설정 */
 export interface CompletionSnapshot {
@@ -62,7 +68,7 @@ export type CompletionWrite =
       revision: TranscribeRevisionWrite
       leaseTokenHash: string
       at: Date
-      /** 같은 트랜잭션에서 만들 후속 잡(이미 있으면 만들지 않는다) */
+      /** 같은 트랜잭션에서 대기시킬 후속 잡(없으면 만들고, 끝난 잡이면 새 세대로, 진행 중이면 그대로 둔다) */
       followUp: NewJob
     }
   | {
@@ -76,7 +82,7 @@ export type CompletionWrite =
 export type CompletionDecision<R> = { write: CompletionWrite } | { replay: true } | { reject: R }
 
 export type CompletionResult<R> =
-  | { receipt: ReceiptRow; created: boolean; followUpCreated: boolean }
+  | { receipt: ReceiptRow; created: boolean; followUpQueued: boolean }
   | { reject: R }
 
 type CompletionDecider<R> = (
@@ -121,8 +127,9 @@ export class JobCompletionRepository {
    * 1. 잡 행 `SELECT … FOR UPDATE`(claim·heartbeat·다른 complete와 같은 잠금이라 차례로 판정된다)
    * 2. 같은 세대 영수증(+ 리비전의 워커)과 현재 요약 모델 설정을 읽는다(잠금 뒤라 앞선 complete의 커밋을 본다)
    * 3. decide 판정 → reject면 아무것도 쓰지 않음, replay면 기존 영수증
-   * 4. write면 리비전 INSERT(전사/요약) → 영수증 INSERT → 잡 COMPLETED·lease 정리 → (후속 잡이 있으면) 후속 잡 INSERT(ON CONFLICT DO NOTHING)
-   *    → 새로 만들었을 때만 outbox INSERT → 커밋. 후속 잡 키는 파라미터와 1:1이라 이미 있는 잡의 파라미터는 다시 대조하지 않는다.
+   * 4. write면 리비전 INSERT(전사/요약) → 영수증 INSERT → 잡 COMPLETED·lease 정리 → (후속 잡이 있으면) 후속 잡 INSERT,
+   *    같은 키가 끝난(COMPLETED·FAILED) 잡이면 새 세대·attempt 0으로 다시 대기(재전사 뒤 요약 재생성), 진행 중이면 그대로
+   *    → 새로 만들었거나 다시 대기시켰을 때만 outbox INSERT → 커밋. 후속 잡 키는 파라미터와 1:1이라 이미 있는 잡의 파라미터는 다시 대조하지 않는다.
    * 어느 단계든 실패하면 전부 롤백된다. DB 오류는 DbWriteError(테이블·코드만)로 바꾼다.
    */
   async completeJob<R>(
@@ -189,7 +196,7 @@ export class JobCompletionRepository {
           return {
             receipt: (stored as NonNullable<typeof stored>).receipt,
             created: false,
-            followUpCreated: false,
+            followUpQueued: false,
           }
         }
 
@@ -235,22 +242,26 @@ export class JobCompletionRepository {
             updatedAt: write.at,
           })
           .where(eq(jobs.jobKey, jobKey))
-        let isFollowUpCreated = false
+        let isFollowUpQueued = false
         if (write.followUp !== null) {
           const [followUp] = await tx
             .insert(jobs)
             .values(write.followUp)
-            .onConflictDoNothing({ target: jobs.jobKey })
+            .onConflictDoUpdate({
+              target: jobs.jobKey,
+              set: requeuedJobValues(write.at),
+              setWhere: inArray(jobs.state, FINISHED_JOB_STATES),
+            })
             .returning({ jobKey: jobs.jobKey, generation: jobs.generation })
           if (followUp) {
             await tx.insert(dispatchOutbox).values(followUp)
-            isFollowUpCreated = true
+            isFollowUpQueued = true
           }
         }
         return {
           receipt: toReceiptRow(receipt as NonNullable<typeof receipt>),
           created: true,
-          followUpCreated: isFollowUpCreated,
+          followUpQueued: isFollowUpQueued,
         }
       })
     } catch (error) {

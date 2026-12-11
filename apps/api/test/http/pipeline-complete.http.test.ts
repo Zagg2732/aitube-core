@@ -42,7 +42,7 @@ const completionRepository = {
         completedAt: decision.write.at,
       },
       created: true,
-      followUpCreated: true,
+      followUpQueued: true,
     }
   }),
 }

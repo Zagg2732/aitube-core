@@ -1,4 +1,4 @@
-// api 운영 명령 CLI 진입점(main.ts의 HTTP 서버와 나란히): db:migrate·discovery:*·worker:register·worker:revoke·settings:summary-model·jobs:failed·jobs:retry. 명령마다 필요한 모듈만 Nest 애플리케이션 컨텍스트로 띄운다.
+// api 운영 명령 CLI 진입점(main.ts의 HTTP 서버와 나란히): db:migrate·discovery:*·worker:register·worker:revoke·settings:summary-model·jobs:failed·jobs:retry·jobs:rerun. 명령마다 필요한 모듈만 Nest 애플리케이션 컨텍스트로 띄운다.
 // 실행: 루트에서 `npm run db:migrate` 등(api 빌드 후 node apps/api/dist/cli.js <명령>)
 import 'reflect-metadata'
 import { type INestApplicationContext, Module, type ModuleMetadata } from '@nestjs/common'
@@ -46,7 +46,7 @@ const DISCOVERY_IMPORTS = [DatabaseModule, MongoModule, DiscoveryModule]
 const WORKER_IMPORTS = [DatabaseModule, PipelineWorkerModule]
 // pipeline 설정 변경: DB만
 const SETTINGS_IMPORTS = [DatabaseModule, PipelineSettingsModule]
-// FAILED 잡 조회·재시도: DB만(재발행은 outbox 행을 relay가 처리한다)
+// FAILED 잡 조회·재시도·재전사: DB만(재발행은 outbox 행을 relay가 처리한다)
 const JOBS_IMPORTS = [DatabaseModule, PipelineFailureModule]
 
 /** 명령 이름 → 필요한 모듈 + 실행 함수. 반환값은 종료 코드. */
@@ -159,6 +159,17 @@ export const COMMANDS: Record<string, Command> = {
       const generation = await app.get(PipelineFailureService).retryFailedJob(jobKey)
       out.log(
         `잡 ${jobKey}: 세대 ${generation}(attempt 0)으로 다시 대기시켰습니다. relay(ROLE=jobs)가 큐에 발행합니다.`,
+      )
+      return 0
+    },
+  },
+  'jobs:rerun': {
+    imports: JOBS_IMPORTS,
+    params: ['<jobKey>'],
+    async run(app, out, [jobKey]) {
+      const generation = await app.get(PipelineFailureService).rerunTranscribeJob(jobKey)
+      out.log(
+        `전사 ${jobKey}: 세대 ${generation}(attempt 0)으로 재전사를 대기시켰습니다. 이전 세대 결과는 남고, 완료되면 요약도 새 세대로 다시 만듭니다.`,
       )
       return 0
     },

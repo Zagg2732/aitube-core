@@ -77,6 +77,7 @@ function createJob(fields: Partial<AdminJob>): AdminJob {
   return {
     jobKey: 'transcribe-synthetic',
     state: 'FAILED',
+    generation: 1,
     attempt: 1,
     failureKind: null,
     failureStage: null,

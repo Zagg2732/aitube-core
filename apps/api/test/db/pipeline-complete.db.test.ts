@@ -1,6 +1,6 @@
 // 워커 complete DB 통합 테스트. npm run verify:db가 임시 Postgres에 마이그레이션을 적용한 뒤 실행한다.
 // 실제 AppModule을 실제 PG에 붙여 HTTP로 호출하고, 판정 시계(LEASE_CLOCK)만 바꾼다. 원자성은 PG 트리거로 중간 실패를 주입해 확인한다.
-// 거절 분기는 test/unit/pipeline이 망라하고, 여기서는 잠금·원자성·재전송·제약·후속 잡·outbox만 본다.
+// 거절 분기는 test/unit/pipeline이 망라하고, 여기서는 잠금·원자성·재전송·제약·후속 잡·outbox와 재전사(세대+1·요약 재생성)를 본다.
 // 합성 영상 ID·워커 ID·전사만 쓴다. 매 테스트 전에 pipeline 테이블을 비우고 요약 모델 설정을 기본값으로 되돌린다.
 import { createHash } from 'node:crypto'
 import {
@@ -21,6 +21,8 @@ import { AppModule } from '../../src/app.module.js'
 import { configureBodyParsers } from '../../src/main.js'
 import { LEASE_CLOCK } from '../../src/modules/pipeline/domain/lease.js'
 import {
+  JobRetryError,
+  PipelineFailureService,
   PipelineService,
   PipelineSettingsService,
   PipelineWorkerService,
@@ -378,7 +380,7 @@ describe('요약 모델 설정과 후속 잡', () => {
     ])
   })
 
-  it('같은 키의 요약 잡이 같은 파라미터로 이미 있으면 새로 만들지 않고(outbox 없음) 완료한다', async () => {
+  it('같은 키의 요약 잡이 진행 중(QUEUED)이면 새로 만들거나 세대를 올리지 않고(outbox 없음) 완료한다', async () => {
     await pool.query(
       `INSERT INTO pipeline.jobs (job_key, kind, video_id, params) VALUES ($1, 'summarize', $2, $3)`,
       [
@@ -555,6 +557,95 @@ describe('요약(summarize) complete', () => {
   })
 })
 
+describe('재전사(rerun)', () => {
+  it('COMPLETED 전사는 요약이 끝난 뒤 세대 2로 다시 대기하고, 2세대 전사 완료가 요약을 세대 2로 다시 만들어 리비전이 세대별로 쌓인다', async () => {
+    const failure = app.get(PipelineFailureService)
+    const first = await claim(tokenA)
+    expect((await complete(tokenA, first)).status).toBe(200)
+    // 요약이 진행 중(QUEUED)이면 거절하고 아무것도 쓰지 않는다
+    await expect(failure.rerunTranscribeJob(jobKey)).rejects.toBeInstanceOf(JobRetryError)
+    const summaryLease = await claim(tokenA, summarizeKey)
+    expect((await complete(tokenA, summaryLease, summaryResult(), {}, summarizeKey)).status).toBe(
+      200,
+    )
+    // 요약 잡 키는 끝났어도 재전사 대상이 아니다
+    await expect(failure.rerunTranscribeJob(summarizeKey)).rejects.toBeInstanceOf(JobRetryError)
+    expect(await generations()).toEqual([
+      { job_key: summarizeKey, state: 'COMPLETED', generation: 1 },
+      { job_key: jobKey, state: 'COMPLETED', generation: 1 },
+    ])
+
+    nowMs = t0 + 60_000
+    expect(await failure.rerunTranscribeJob(jobKey)).toBe(2)
+    expect(await jobRow(jobKey)).toEqual({ state: 'QUEUED', generation: 2, attempt: 0 })
+    expect(await outboxGenerations(jobKey)).toEqual([1, 2])
+    expect(await revisionGenerations('pipeline.transcript_revisions')).toEqual([1])
+
+    const second = await claim(tokenA, jobKey, 2)
+    const secondTranscript = transcript(2, '두번째')
+    expect((await complete(tokenA, second, secondTranscript, { generation: 2 })).status).toBe(200)
+    expect(await revisionGenerations('pipeline.transcript_revisions')).toEqual([1, 2])
+    expect(await jobRow(summarizeKey)).toEqual({ state: 'QUEUED', generation: 2, attempt: 0 })
+    expect(await outboxGenerations(summarizeKey)).toEqual([1, 2])
+
+    // 2세대 요약은 최신 세대 전사를 입력으로 받는다
+    const secondSummary = await claim(tokenA, summarizeKey, 2)
+    expect(secondSummary).toMatchObject({
+      kind: 'summarize',
+      input: {
+        segments: secondTranscript.segments.map((segment) =>
+          expect.objectContaining({ text: segment.text }),
+        ),
+      },
+    })
+    expect(
+      (await complete(tokenA, secondSummary, summaryResult(), { generation: 2 }, summarizeKey))
+        .status,
+    ).toBe(200)
+    expect(await revisionGenerations('pipeline.summary_revisions')).toEqual([1, 2])
+    expect(await jobRow(summarizeKey)).toEqual({ state: 'COMPLETED', generation: 2, attempt: 1 })
+  })
+
+  it('FAILED 전사는 재전사하고, QUEUED·RUNNING 전사는 거절하며 아무것도 쓰지 않는다', async () => {
+    const failure = app.get(PipelineFailureService)
+    await expect(failure.rerunTranscribeJob(jobKey)).rejects.toBeInstanceOf(JobRetryError)
+    const lease = await claim(tokenA)
+    await expect(failure.rerunTranscribeJob(jobKey)).rejects.toBeInstanceOf(JobRetryError)
+    expect(await jobRow(jobKey)).toEqual({ state: 'RUNNING', generation: 1, attempt: 1 })
+    expect(await outboxGenerations(jobKey)).toEqual([1])
+
+    const failed = await post(
+      `/internal/jobs/${jobKey}/fail`,
+      {
+        generation: 1,
+        leaseEpoch: lease.leaseEpoch,
+        leaseToken: lease.leaseToken,
+        kind: 'video-unavailable',
+        stage: 'fetch-video-info',
+      },
+      tokenA,
+    )
+    expect(failed.status).toBe(200)
+    expect(await failure.rerunTranscribeJob(jobKey)).toBe(2)
+    expect(
+      (
+        await pool.query(
+          'SELECT state, generation, attempt, failure_kind, failure_stage, failed_at FROM pipeline.jobs WHERE job_key = $1',
+          [jobKey],
+        )
+      ).rows[0],
+    ).toEqual({
+      state: 'QUEUED',
+      generation: 2,
+      attempt: 0,
+      failure_kind: null,
+      failure_stage: null,
+      failed_at: null,
+    })
+    expect(await outboxGenerations(jobKey)).toEqual([1, 2])
+  })
+})
+
 function sha256(value: string) {
   return createHash('sha256').update(value).digest('hex')
 }
@@ -605,10 +696,10 @@ function post(path: string, body: unknown, token: string) {
   })
 }
 
-async function claim(token: string, key = jobKey): Promise<ClaimGranted> {
+async function claim(token: string, key = jobKey, generation = 1): Promise<ClaimGranted> {
   const response = await post(
     `/internal/jobs/${encodeURIComponent(key)}/claim`,
-    { generation: 1 },
+    { generation },
     token,
   )
   expect(response.status).toBe(200)
@@ -637,6 +728,35 @@ async function jobState(key = jobKey) {
       [key],
     )
   ).rows[0]
+}
+
+async function jobRow(key: string) {
+  return (
+    await pool.query<{ state: string; generation: number; attempt: number }>(
+      'SELECT state, generation, attempt FROM pipeline.jobs WHERE job_key = $1',
+      [key],
+    )
+  ).rows[0]
+}
+
+async function generations() {
+  return (await pool.query('SELECT job_key, state, generation FROM pipeline.jobs ORDER BY job_key'))
+    .rows
+}
+
+async function outboxGenerations(key: string) {
+  return (
+    await pool.query<{ generation: number }>(
+      'SELECT generation FROM pipeline.dispatch_outbox WHERE job_key = $1 ORDER BY id',
+      [key],
+    )
+  ).rows.map((row) => row.generation)
+}
+
+async function revisionGenerations(table: string) {
+  return (
+    await pool.query<{ generation: number }>(`SELECT generation FROM ${table} ORDER BY generation`)
+  ).rows.map((row) => row.generation)
 }
 
 /** complete가 쓰는 행이 하나도 없음(원자성 단정) */

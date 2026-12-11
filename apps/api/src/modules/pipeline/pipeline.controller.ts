@@ -1,5 +1,6 @@
 import type {
   AdminJobListResponse,
+  AdminJobRerunResponse,
   AdminJobRetryResponse,
   SubmitJobResponse,
 } from '@aitube/contracts'
@@ -76,6 +77,13 @@ export class PipelineController {
   @HttpCode(HttpStatus.OK)
   retryJob(@Param('jobKey') jobKey: string): Promise<AdminJobRetryResponse> {
     return this.failureService.retryJob(jobKey)
+  }
+
+  /** 끝난 전사 잡 재전사(CLI jobs:rerun과 같은 로직). 응답·409는 @aitube/contracts AdminJobRerunResponse 참고 */
+  @Post('jobs/:jobKey/rerun')
+  @HttpCode(HttpStatus.OK)
+  rerunJob(@Param('jobKey') jobKey: string): Promise<AdminJobRerunResponse> {
+    return this.failureService.rerunJob(jobKey)
   }
 }
 

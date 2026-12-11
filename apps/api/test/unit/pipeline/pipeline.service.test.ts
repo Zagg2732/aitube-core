@@ -70,6 +70,7 @@ function row(videoId: string): VideoJobListRow {
     transcribe: {
       jobKey: `transcribe-${videoId}-large-v3`,
       state: 'RUNNING',
+      generation: 1,
       attempt: 1,
       failureKind: null,
       failureStage: null,

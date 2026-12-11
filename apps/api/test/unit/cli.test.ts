@@ -66,7 +66,7 @@ describe('CLI 명령 분기', () => {
     },
   )
 
-  it('아홉 명령을 인식하고 명령별 모듈 구성만으로 실제 배선이 완성된다(db:migrate는 DB만·HTTP·Mongo·YouTube 설정 불필요, discovery는 DB·Mongo·DiscoveryService)', async () => {
+  it('열 명령을 인식하고 명령별 모듈 구성만으로 실제 배선이 완성된다(db:migrate는 DB만·HTTP·Mongo·YouTube 설정 불필요, discovery는 DB·Mongo·DiscoveryService)', async () => {
     expect(new Set(Object.keys(COMMANDS))).toEqual(
       new Set([
         'db:migrate',
@@ -78,6 +78,7 @@ describe('CLI 명령 분기', () => {
         'settings:summary-model',
         'jobs:failed',
         'jobs:retry',
+        'jobs:rerun',
       ]),
     )
     expect(USAGE).toContain('worker:register <워커ID>')
@@ -257,14 +258,15 @@ describe('CLI 설정 명령(settings:summary-model)', () => {
   })
 })
 
-describe('CLI 잡 실패 명령(jobs:failed·jobs:retry)', () => {
+describe('CLI 잡 실패·재실행 명령(jobs:failed·jobs:retry·jobs:rerun)', () => {
   it('DB와 실패 모듈만 쓰고, HTTP·Mongo·YouTube·Redis·lease 설정이 잘못되거나 없어도 실제 배선이 완성된다', async () => {
-    for (const name of ['jobs:failed', 'jobs:retry']) {
+    for (const name of ['jobs:failed', 'jobs:retry', 'jobs:rerun']) {
       expect(new Set(COMMANDS[name].imports)).toEqual(
         new Set([DatabaseModule, PipelineFailureModule]),
       )
     }
     expect(COMMANDS['jobs:retry'].params).toEqual(['<jobKey>'])
+    expect(COMMANDS['jobs:rerun'].params).toEqual(['<jobKey>'])
     vi.stubEnv('PORT', 'not-a-port')
     vi.stubEnv('LEASE_TTL_MS', 'not-a-number')
     vi.stubEnv('REDIS_URL', '')
@@ -339,6 +341,29 @@ describe('CLI 잡 실패 명령(jobs:failed·jobs:retry)', () => {
     })
     expect(await runCli(['jobs:retry', 'job-b'], failed.out, create)).toBe(1)
     expect(failed.lines.error).toEqual([message])
+  })
+
+  it('jobs:rerun은 새 세대를 출력하고 exit 0, 재전사할 수 없으면 서비스 거절 메시지 한 줄 + exit 1', async () => {
+    const ok = output()
+    const rerunTranscribeJob = vi.fn(async () => 2)
+    expect(
+      await runCli(['jobs:rerun', 'job-a'], ok.out, fakeContext({ rerunTranscribeJob }).create),
+    ).toBe(0)
+    expect(rerunTranscribeJob).toHaveBeenCalledWith('job-a')
+    expect(ok.lines.log).toEqual([
+      '전사 job-a: 세대 2(attempt 0)으로 재전사를 대기시켰습니다. 이전 세대 결과는 남고, 완료되면 요약도 새 세대로 다시 만듭니다.',
+    ])
+
+    const rejected = output()
+    const message =
+      '완료·실패한 전사만 재전사할 수 있습니다(없거나 진행 중이거나 요약이 진행 중): job-b'
+    const { create } = fakeContext({
+      rerunTranscribeJob: async () => {
+        throw new JobRetryError(message)
+      },
+    })
+    expect(await runCli(['jobs:rerun', 'job-b'], rejected.out, create)).toBe(1)
+    expect(rejected.lines.error).toEqual([message])
   })
 })
 

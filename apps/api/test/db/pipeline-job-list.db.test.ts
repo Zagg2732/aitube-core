@@ -17,6 +17,7 @@ interface JobSeed {
   state: 'QUEUED' | 'COMPLETED' | 'FAILED'
   updatedAt: Date
   summaryModel?: string
+  generation?: number
 }
 
 const testDatabaseUrl = process.env.AITUBE_TEST_DATABASE_URL
@@ -59,12 +60,13 @@ afterAll(async () => {
 
 describe('관리자 잡 목록(getJobList)', () => {
   beforeEach(async () => {
-    // A: 전사 완료 + 요약 FAILED(가장 늦은 변경 t0+3h), 수집한 영상(제목 있음)
+    // A: 재전사한 전사 완료(세대 2) + 요약 FAILED(가장 늦은 변경 t0+3h), 수집한 영상(제목 있음)
     await insertJob({
       kind: 'transcribe',
       videoId: 'List_vid-0A',
       state: 'COMPLETED',
       updatedAt: at(1),
+      generation: 2,
     })
     await insertJob({
       kind: 'summarize',
@@ -123,7 +125,7 @@ describe('관리자 잡 목록(getJobList)', () => {
       {
         videoId: 'List_vid-0A',
         title: '합성 영상 제목',
-        transcribe: job('transcribe', 'List_vid-0A', 'COMPLETED'),
+        transcribe: { ...job('transcribe', 'List_vid-0A', 'COMPLETED'), generation: 2 },
         summarize: {
           ...job('summarize', 'List_vid-0A', 'FAILED'),
           failureKind: 'attempts-exhausted',
@@ -195,6 +197,7 @@ function job(kind: JobSeed['kind'], videoId: string, state: JobSeed['state']) {
   return {
     jobKey: jobKeyOf(kind, videoId),
     state,
+    generation: 1,
     attempt: state === 'FAILED' ? MAX_JOB_ATTEMPTS : 0,
     failureKind: null,
     failureStage: null,
@@ -213,14 +216,15 @@ async function insertJob(seed: JobSeed): Promise<void> {
         }
   const isFailed = seed.state === 'FAILED'
   await pool.query(
-    `INSERT INTO pipeline.jobs (job_key, kind, video_id, params, state, attempt, failure_kind, failed_at, updated_at)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+    `INSERT INTO pipeline.jobs (job_key, kind, video_id, params, state, generation, attempt, failure_kind, failed_at, updated_at)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
     [
       jobKeyOf(seed.kind, seed.videoId, summaryModel),
       seed.kind,
       seed.videoId,
       params,
       seed.state,
+      seed.generation ?? 1,
       isFailed ? MAX_JOB_ATTEMPTS : 0,
       isFailed ? 'attempts-exhausted' : null,
       isFailed ? seed.updatedAt : null,

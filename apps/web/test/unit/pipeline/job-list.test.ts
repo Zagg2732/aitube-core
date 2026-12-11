@@ -156,6 +156,7 @@ function createJob(kind: 'transcribe' | 'summarize', fields: Partial<AdminJob>):
   return {
     jobKey: `${kind}-synthetic`,
     state: 'QUEUED',
+    generation: 1,
     attempt: 1,
     failureKind: null,
     failureStage: null,

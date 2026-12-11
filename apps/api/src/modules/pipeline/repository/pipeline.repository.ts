@@ -106,8 +106,10 @@ type LeaseDecider<R> = (job: LockedJob | null) => LockedDecision<LeaseExtension,
 
 type Publish = (payload: DispatchPayload) => Promise<void>
 
-/** 끝나지 않은(비종료) 상태: reconciler 후보와 복구 조건 */
-const ACTIVE_JOB_STATES = ['QUEUED', 'RUNNING'] as const
+/** 끝나지 않은(비종료) 상태: reconciler 후보와 복구 조건, 재전사를 막는 요약 상태 */
+const ACTIVE_JOB_STATES = ['QUEUED', 'RUNNING'] as const satisfies readonly JobState[]
+/** 끝난 상태: 재전사할 수 있는 전사 상태, 전사 완료가 새 세대로 다시 만드는 요약 상태 */
+export const FINISHED_JOB_STATES = ['COMPLETED', 'FAILED'] as const satisfies readonly JobState[]
 
 /** LockedJob 열(claim·heartbeat·complete 공용) */
 export const lockedJobColumns = {
@@ -322,20 +324,51 @@ export class PipelineRepository {
       this.#db.transaction(async (tx) => {
         const [retried] = await tx
           .update(jobs)
-          .set({
-            state: 'QUEUED',
-            attempt: 0,
-            generation: sql`${jobs.generation} + 1`,
-            failureKind: null,
-            failureStage: null,
-            failedAt: null,
-            updatedAt: at,
-          })
+          .set(requeuedJobValues(at))
           .where(and(eq(jobs.jobKey, jobKey), eq(jobs.state, 'FAILED')))
           .returning({ jobKey: jobs.jobKey, generation: jobs.generation })
         if (!retried) return null
         await tx.insert(dispatchOutbox).values(retried)
         return retried
+      }),
+    )
+  }
+
+  /**
+   * 끝난 전사 잡을 새 세대로 재전사한다.
+   * 전사 행을 먼저 잠그는 것은 complete(전사 행 잠금 → 요약 잡 생성)와 같은 순서로 그 커밋 뒤의 요약 잡을 보기 위해서이고,
+   * 요약 행까지 잠그는 것은 판정 뒤 커밋 전에 요약 재시도가 끼어 요약이 진행 중으로 바뀌는 것을 막기 위해서다
+   */
+  rerunTranscribeJob(jobKey: string, at: Date): Promise<DispatchPayload | null> {
+    return dbWrite(getTableName(jobs), '재전사', () =>
+      this.#db.transaction(async (tx) => {
+        const [transcribe] = await tx
+          .select({ videoId: jobs.videoId })
+          .from(jobs)
+          .where(
+            and(
+              eq(jobs.jobKey, jobKey),
+              eq(jobs.kind, 'transcribe'),
+              inArray(jobs.state, FINISHED_JOB_STATES),
+            ),
+          )
+          .for('update')
+        if (!transcribe) return null
+        const summaries = await tx
+          .select({ state: jobs.state })
+          .from(jobs)
+          .where(and(eq(jobs.videoId, transcribe.videoId), eq(jobs.kind, 'summarize')))
+          .for('update')
+        if (hasActiveJob(summaries)) return null
+
+        const [rerun] = await tx
+          .update(jobs)
+          .set(requeuedJobValues(at))
+          .where(eq(jobs.jobKey, jobKey))
+          .returning({ jobKey: jobs.jobKey, generation: jobs.generation })
+        const payload = rerun as NonNullable<typeof rerun>
+        await tx.insert(dispatchOutbox).values(payload)
+        return payload
       }),
     )
   }
@@ -358,6 +391,7 @@ export class PipelineRepository {
           transcribe: {
             jobKey: transcribe.jobKey,
             state: transcribe.state,
+            generation: transcribe.generation,
             attempt: transcribe.attempt,
             failureKind: transcribe.failureKind,
             failureStage: transcribe.failureStage,
@@ -366,6 +400,7 @@ export class PipelineRepository {
           summarize: {
             jobKey: summarize.jobKey,
             state: summarize.state,
+            generation: summarize.generation,
             attempt: summarize.attempt,
             failureKind: summarize.failureKind,
             failureStage: summarize.failureStage,
@@ -554,6 +589,22 @@ export class PipelineRepository {
   }
 }
 
+/**
+ * 끝난 잡을 새 세대·attempt 0으로 다시 대기시키는 열 값(운영자 재시도·재전사, 후속 요약 재생성 공용).
+ * 실패 기록은 지운다(jobs_failure_cleared_check). lease는 COMPLETED·FAILED 행에서 이미 비어 있다(jobs_completed_lease_check·jobs_failed_check)
+ */
+export function requeuedJobValues(at: Date) {
+  return {
+    state: 'QUEUED' as const,
+    attempt: 0,
+    generation: sql`${jobs.generation} + 1`,
+    failureKind: null,
+    failureStage: null,
+    failedAt: null,
+    updatedAt: at,
+  }
+}
+
 /** 잡을 FAILED로 끝내는 열 값: lease 정리와 실패 기록(jobs_failed_check) */
 function failedJobValues(write: JobFailureWrite) {
   return {
@@ -567,6 +618,12 @@ function failedJobValues(write: JobFailureWrite) {
     failedAt: write.at,
     updatedAt: write.at,
   }
+}
+
+/** 끝나지 않은(QUEUED·RUNNING) 잡이 하나라도 있는지 */
+function hasActiveJob(rows: readonly Pick<JobRow, 'state'>[]): boolean {
+  const activeStates: readonly JobState[] = ACTIVE_JOB_STATES
+  return rows.some((row) => activeStates.includes(row.state))
 }
 
 /** lease가 at 기준 무효: 없음(QUEUED)·만료·절대 기한 경과. 유효 조건(만료 시각 > at)의 반대다 */
@@ -600,6 +657,7 @@ function selectLatestJobPerVideo(db: Database, kind: JobKind) {
       videoId: jobs.videoId,
       jobKey: jobs.jobKey,
       state: jobs.state,
+      generation: jobs.generation,
       attempt: jobs.attempt,
       failureKind: jobs.failureKind,
       failureStage: jobs.failureStage,

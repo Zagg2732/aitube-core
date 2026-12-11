@@ -12,6 +12,7 @@ function entry(jobKey: string, updatedAt: Date): JobListEntry {
   return {
     jobKey,
     state: 'COMPLETED',
+    generation: 2,
     attempt: 1,
     failureKind: null,
     failureStage: null,
@@ -55,6 +56,7 @@ describe('목록 한 행(toAdminVideoJobs)', () => {
       transcribe: {
         jobKey: 'transcribe-Synth_vid-1-large-v3',
         state: 'COMPLETED',
+        generation: 2,
         attempt: 1,
         failureKind: null,
         failureStage: null,

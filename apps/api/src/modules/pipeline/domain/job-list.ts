@@ -46,6 +46,7 @@ function toAdminJob(entry: JobListEntry): AdminJob {
   return {
     jobKey: entry.jobKey,
     state: entry.state,
+    generation: entry.generation,
     attempt: entry.attempt,
     failureKind: entry.failureKind,
     failureStage: entry.failureStage,

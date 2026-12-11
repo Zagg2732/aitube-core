@@ -211,7 +211,8 @@ apps/api/
 ## 10. 마이그레이션
 
 - 스키마는 `src/modules/<기능>/schema/*.schema.ts`에 둔다. 바꾸면 `npm run db:generate`로 SQL을 만들고 리뷰한 뒤 커밋한다. `drizzle-kit push`와 앱 시작 시 자동 마이그레이션은 쓰지 않는다.
-- **시드(유일한 수동 추가)**: 마이그레이션이 꼭 넣어야 하는 초기 행(예: 0006의 `pipeline.pipeline_settings` 기본 요약 모델)은 같은 변경에서 생성된 SQL 파일 **끝에** `--> statement-breakpoint` 뒤 주석 한 줄과 `INSERT … ON CONFLICT DO NOTHING`만 덧붙인다. 스냅샷·저널은 손대지 않는다(데이터는 스냅샷에 없어 `db:generate`는 계속 "No schema changes"). 이미 적용된 마이그레이션 파일은 고치지 않는다.
+- **시드(수동 추가)**: 마이그레이션이 꼭 넣어야 하는 초기 행(예: 0006의 `pipeline.pipeline_settings` 기본 요약 모델)은 같은 변경에서 생성된 SQL 파일 **끝에** `--> statement-breakpoint` 뒤 주석 한 줄과 `INSERT … ON CONFLICT DO NOTHING`만 덧붙인다. 스냅샷·저널은 손대지 않는다(데이터는 스냅샷에 없어 `db:generate`는 계속 "No schema changes"). 이미 적용된 마이그레이션 파일은 고치지 않는다.
+- 새 테이블은 같은 마이그레이션에 짧은 `COMMENT ON TABLE`을 넣는다(Drizzle이 생성하지 않음). 같은 변경의 생성 SQL 끝에 덧붙이거나 `--custom` 마이그레이션으로 넣는다.
 - 적용은 `npm run db:migrate`(빌드 후 `dist/cli.js db:migrate`)로 한다.
 - 스키마를 바꾸지 않은 변경(경로 이동 포함)은 `npm run db:generate`의 "No schema changes" 출력과 `git diff --stat <기준> -- apps/api/drizzle` 무변경을 증거로 남기고, 마이그레이션 파일을 만들지 않는다.
 

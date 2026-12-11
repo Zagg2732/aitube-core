@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { buildQuotaConsoleUrl } from '../../../src/features/quota/api/quota-console-url'
+import { buildQuotaConsoleUrl } from '../../../src/features/quota/model/build-quota-console-url'
 
 const QUOTA_CONSOLE_URL = 'https://console.cloud.google.com/apis/api/youtube.googleapis.com/quotas'
 const PROJECT_ID = 'my-project-123'

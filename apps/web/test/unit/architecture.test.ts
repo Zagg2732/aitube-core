@@ -43,6 +43,10 @@ const PUBLIC_ROUTE_PATTERN = /^app\/(?:page\.tsx$|\(public\)\/)/
 const ADMIN_ONLY_PATH_PATTERN =
   /^(?:features\/admin-auth\/|lib\/admin-api-client(?:\.ts)?$|lib\/admin-session(?:\.ts)?$)/
 const RESOLVE_EXTENSIONS = ['', '.ts', '.tsx', '/index.ts']
+const MODEL_PATH_PATTERN = /^features\/[^/]+\/model\//
+/** model/이 import하면 안 되는 React·Next 런타임 */
+const MODEL_FORBIDDEN_IMPORT_PATTERN = /^(?:react(?:-dom)?|next)(?:\/|$)/
+const FETCH_CALL_PATTERN = /\bfetch\(/
 const IMPORT_PATTERNS = [
   /\b(?:import|export)\s+(?:type\s+)?(?:[\w*{}\s,$]+?\s+from\s+)?['"]([^'"]+)['"]/g,
   /\bimport\s*\(\s*['"]([^'"]+)['"]\s*\)/g,
@@ -78,6 +82,10 @@ describe('apps/web 구조 규칙 — 실제 src 검사', () => {
 
   it('W6 공개 라우트와 공개 feature는 admin-auth·관리자 전송 클라이언트·next/headers를 import하지 않는다', () => {
     expect(checkPublicImports(tree.files)).toEqual([])
+  })
+
+  it('W2 model/은 React·Next·fetch·env가 없는 순수 .ts다', () => {
+    expect(checkModelPurity(tree.allFiles, tree.files)).toEqual([])
   })
 
   it('빈 폴더가 없다', () => {
@@ -234,6 +242,32 @@ describe('apps/web 구조 규칙 — 합성 위반 사례 자체 검증', () => 
       'app/page.tsx → next/headers: 공개 화면에서 관리자 모듈 import 금지',
       'features/health/components/Card.tsx → lib/admin-api-client: 공개 화면에서 관리자 모듈 import 금지',
       'features/health/api/health.ts → lib/admin-session: 공개 화면에서 관리자 모듈 import 금지',
+    ])
+  })
+
+  it('W2 model/의 .ts 아닌 파일과 React·Next·fetch·env 사용을 잡아낸다', () => {
+    const files = [
+      createSourceFile(
+        'features/a/model/tabs.ts',
+        "import type { A } from '@aitube/contracts'\nimport { b } from './b'",
+      ),
+      createSourceFile('features/a/model/link.ts', "import Link from 'next/link'"),
+      createSourceFile('features/a/model/hook.ts', "import { useState } from 'react'"),
+      createSourceFile('features/a/model/load.ts', "export const load = () => fetch('/x')"),
+      createSourceFile('features/a/model/env.ts', 'export const id = process.env.A'),
+      createSourceFile('features/a/model/View.tsx', 'export const View = null'),
+    ]
+    expect(
+      checkModelPurity(
+        files.map((file) => file.path),
+        files,
+      ),
+    ).toEqual([
+      'features/a/model/View.tsx: model/에는 .ts만 둔다',
+      'features/a/model/link.ts → next/link: model/은 React·Next를 import하지 않는다',
+      'features/a/model/hook.ts → react: model/은 React·Next를 import하지 않는다',
+      'features/a/model/load.ts: model/은 fetch를 부르지 않는다',
+      'features/a/model/env.ts: model/은 process.env를 읽지 않는다',
     ])
   })
 
@@ -427,6 +461,31 @@ function resolveImport(
     (filePath) => byPath.has(filePath),
   )
   return candidate ?? target
+}
+
+/** W2: features/<f>/model/은 React·Next·fetch·env가 없는 순수 .ts만 둔다. */
+function checkModelPurity(allFiles: readonly string[], files: readonly SourceFile[]): string[] {
+  const nonTs = allFiles
+    .filter((filePath) => MODEL_PATH_PATTERN.test(filePath) && !filePath.endsWith('.ts'))
+    .map((filePath) => `${filePath}: model/에는 .ts만 둔다`)
+  const impure = files
+    .filter((file) => MODEL_PATH_PATTERN.test(file.path))
+    .flatMap((file) => findModelImpurities(file))
+  return [...nonTs, ...impure]
+}
+
+function findModelImpurities(file: SourceFile): string[] {
+  const code = stripComments(file.source)
+  const imports = extractSpecifiers(file.source)
+    .filter((specifier) => MODEL_FORBIDDEN_IMPORT_PATTERN.test(specifier))
+    .map((specifier) => `${file.path} → ${specifier}: model/은 React·Next를 import하지 않는다`)
+  const fetchCall = FETCH_CALL_PATTERN.test(code)
+    ? [`${file.path}: model/은 fetch를 부르지 않는다`]
+    : []
+  const env = PROCESS_ENV_PATTERN.test(code)
+    ? [`${file.path}: model/은 process.env를 읽지 않는다`]
+    : []
+  return [...imports, ...fetchCall, ...env]
 }
 
 /** 하위 어디에도 파일이 없는 폴더를 찾는다. */

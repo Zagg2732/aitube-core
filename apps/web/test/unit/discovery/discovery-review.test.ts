@@ -26,8 +26,8 @@ type FetchOutcome = number | Error
 
 /** 기본으로 닫힌 <details> */
 const CLOSED_DETAILS_PATTERN = /<details(?![^>]*open)/
-/** reasonCode 입력 태그 */
-const REASON_CODE_INPUT_PATTERN = /<input[^>]*name="reasonCode"[^>]*>/
+/** 마크업의 input 태그(속성 순서 무관하게 이름으로 고른다) */
+const INPUT_TAG_PATTERN = /<input[^>]*>/g
 /** 화면에 나오면 안 되는 검토자 필드 */
 const REVIEWER_FIELD_PATTERN = /reviewedBy|adminId/
 /** 비활성 버튼 */
@@ -288,14 +288,16 @@ describe('채널 카드의 관리자 판정 표시', () => {
 
   it('판정 폼은 세 상태와 상태에 맞는 사전 사유·직접 작성 칸을 주고, 관리자 식별자 입력은 없다', () => {
     const html = renderCard(createChannel(null))
+    const statusInputs = findInputs(html, 'status')
     for (const value of ['approved', 'on_hold', 'rejected']) {
-      expect(html).toMatch(new RegExp(`<input[^>]*name="status"[^>]*value="${value}"`))
+      expect(statusInputs.some((input) => input.includes(`value="${value}"`))).toBe(true)
     }
-    const reasonCode = html.match(REASON_CODE_INPUT_PATTERN)?.[0] ?? ''
+    const [reasonCode] = findInputs(html, 'reasonCode')
     expect(reasonCode).toContain('value="TOPIC_FIT"')
     expect(reasonCode).toContain('checked')
     expect(html).toContain('name="reasonText"')
-    expect(html).toContain(`name="channelId" value="${CHANNEL_ID}"`)
+    expect(html).toContain('직접 작성 사유(선택)')
+    expect(findInputs(html, 'channelId')[0]).toContain(`value="${CHANNEL_ID}"`)
     expect(html).not.toMatch(REVIEWER_FIELD_PATTERN)
     // 키는 브라우저에서 만들 때까지 저장 버튼을 막는다(서버 렌더 값 불일치 방지)
     expect(html).toMatch(DISABLED_BUTTON_PATTERN)
@@ -410,4 +412,10 @@ function renderCard(channel: DiscoveryPreviewChannel, { withForm = true } = {}):
       historyAction: async () => ({ ok: true as const, items: [] }),
     }),
   )
+}
+
+function findInputs(html: string, name: string): string[] {
+  return [...html.matchAll(INPUT_TAG_PATTERN)]
+    .map((match) => match[0])
+    .filter((input) => input.includes(`name="${name}"`))
 }

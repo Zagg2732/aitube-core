@@ -1,7 +1,7 @@
 import type { RawLogDetail, RawLogListResponse } from '@aitube/contracts'
 import Link from 'next/link'
 import type { ApiResult } from '@/lib/public-api-client'
-import { formatRawLogDetail, toRawLogDetailHref } from './raw-log-view'
+import { formatRawLogDetail, toRawLogDetailHref } from '../model/raw-log-display'
 
 /** 상세 영역 상태: 조회 결과, 또는 조회 전에 거른 입력 형식 오류 안내 */
 type RawLogDetailState = { ok: true; body: RawLogDetail } | { ok: false; message: string }

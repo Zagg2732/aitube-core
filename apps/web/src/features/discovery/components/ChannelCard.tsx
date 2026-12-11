@@ -1,11 +1,11 @@
 import type { DiscoveryPreviewChannel, HumanReview } from '@aitube/contracts'
 import Link from 'next/link'
+import { formatDateTime } from '../model/format-date-time'
 import { REVIEW_REASON_LABELS, REVIEW_STATUS_LABELS } from '../model/human-review'
+import { toRawLogChannelHref } from '../model/raw-log-display'
 import { ChannelReviewForm, type ReviewAction } from './ChannelReviewForm'
-import { formatDateTime } from './format-date-time'
 import { type HistoryAction, HumanReviewHistory } from './HumanReviewHistory'
 import { RecentVideos } from './RecentVideos'
-import { toRawLogChannelHref } from './raw-log-view'
 
 interface ChannelCardProps {
   channel: DiscoveryPreviewChannel

@@ -2,12 +2,12 @@
 
 import type { HumanReview } from '@aitube/contracts'
 import { useState, useTransition } from 'react'
+import { formatDateTime } from '../model/format-date-time'
 import {
   REVIEW_REASON_LABELS,
   REVIEW_STATUS_LABELS,
   type ReviewHistoryState,
 } from '../model/human-review'
-import { formatDateTime } from './format-date-time'
 
 /** 이력 조회 서버 액션(app에서 주입). 세션 토큰은 서버에서만 쓴다 */
 export type HistoryAction = (channelId: string) => Promise<ReviewHistoryState>
@@ -32,7 +32,11 @@ export function HumanReviewHistory({ channelId, count, action }: HumanReviewHist
   return (
     <details className="text-sm" onToggle={(event) => loadHistory(event.currentTarget.open)}>
       <summary className="cursor-pointer">판정 이력 ({count}건)</summary>
-      {isPending && <p className="text-zinc-500">불러오는 중…</p>}
+      {isPending && (
+        <p role="status" className="text-zinc-500">
+          불러오는 중…
+        </p>
+      )}
       {state && !state.ok && (
         <p role="alert" className="text-red-600">
           {state.message}

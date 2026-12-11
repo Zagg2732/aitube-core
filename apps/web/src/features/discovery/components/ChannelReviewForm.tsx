@@ -62,13 +62,15 @@ export function ChannelReviewForm({ channelId, action }: ChannelReviewFormProps)
         <input type="checkbox" name="reasonCode" value={reason} defaultChecked />
         사유: {REVIEW_REASON_LABELS[reason]}
       </label>
-      <textarea
-        name="reasonText"
-        rows={2}
-        maxLength={REASON_TEXT_MAX_LENGTH}
-        placeholder="직접 작성 사유(선택)"
-        className="rounded-md border border-zinc-300 px-2 py-1 dark:border-zinc-700 dark:bg-zinc-900"
-      />
+      <label className="flex flex-col gap-1">
+        직접 작성 사유(선택)
+        <textarea
+          name="reasonText"
+          rows={2}
+          maxLength={REASON_TEXT_MAX_LENGTH}
+          className="rounded-md border border-zinc-300 px-2 py-1 dark:border-zinc-700 dark:bg-zinc-900"
+        />
+      </label>
       <div className="flex items-center gap-2">
         <button
           type="submit"

@@ -1,5 +1,5 @@
 import Link from 'next/link'
-import { type JudgmentStage, STAGE_TABS } from './stage-tabs'
+import { type JudgmentStage, STAGE_TABS } from '../model/judgment-stage'
 
 interface StageTabsProps {
   current: JudgmentStage

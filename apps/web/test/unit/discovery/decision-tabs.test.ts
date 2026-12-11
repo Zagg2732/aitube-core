@@ -6,7 +6,7 @@ import {
   formatDecisionTabLabel,
   parseDecision,
   toDecisionHref,
-} from '../../../src/features/discovery/components/decision-tabs'
+} from '../../../src/features/discovery/model/decision-tabs'
 
 describe('판정 탭(decision-tabs)', () => {
   it.each([

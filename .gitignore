@@ -5,7 +5,6 @@ dist/
 out/
 next-env.d.ts
 *.tsbuildinfo
-apps/web/AGENTS.md
 # 로컬 에이전트 스킬
 .claude/skills/
 .agents/skills/

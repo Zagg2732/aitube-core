@@ -21,6 +21,17 @@ export const CHANNEL_JUDGMENT_NAV = {
   href: '/admin/discovery',
 } as const
 
+/**
+ * 현재 경로에 맞는 사이드바 "채널 판정" 항목의 aria-current.
+ * 항목 경로 자체면 page, 그 아래나 2차 판정 경로면 이 항목에 속한 위치라 true, 그 밖이면 없음
+ */
+export function findChannelJudgmentNavCurrent(pathname: string): 'page' | 'true' | undefined {
+  if (pathname === CHANNEL_JUDGMENT_NAV.href) return 'page'
+  return STAGE_TABS.some((tab) => pathname === tab.href || pathname.startsWith(`${tab.href}/`))
+    ? 'true'
+    : undefined
+}
+
 /** 단계 탭 건수: 1차 = 전체 후보 수, 2차 = 1차 pass·review 중 관리자 판정이 없는(미검토) 수 */
 export function countJudgmentStages(
   preview: DiscoveryPreviewResponse,

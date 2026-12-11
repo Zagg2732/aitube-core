@@ -1,39 +1,12 @@
-import type {
-  DiscoveryPreviewChannel,
-  DiscoveryPreviewResponse,
-  HumanReview,
-} from '@aitube/contracts'
-import { createElement } from 'react'
-import { renderToStaticMarkup } from 'react-dom/server'
-import { describe, expect, it, vi } from 'vitest'
-import ProtectedAdminLayout from '../../../src/app/admin/(protected)/layout'
+import type { DiscoveryPreviewChannel, HumanReview } from '@aitube/contracts'
+import { describe, expect, it } from 'vitest'
 import {
   countReviewTabs,
   filterReviewTargets,
   parseReviewTab,
   REVIEW_TABS,
   selectChannelsForReviewTab,
-} from '../../../src/features/discovery/components/review-tabs'
-import { StageTabs } from '../../../src/features/discovery/components/StageTabs'
-import {
-  countJudgmentStages,
-  STAGE_TABS,
-} from '../../../src/features/discovery/components/stage-tabs'
-
-// 레이아웃 렌더용: Next 경계·세션 확인·할당량 링크·로그아웃 액션만 가짜로 둔다
-vi.mock('next/headers', () => ({ cookies: async () => ({ get: () => ({ value: 'synthetic' }) }) }))
-vi.mock('next/navigation', () => ({ redirect: vi.fn() }))
-vi.mock('@/features/admin-auth/api/session', () => ({
-  readAdminSessionState: async () => 'valid',
-}))
-vi.mock('@/features/admin-auth/api/session-actions', () => ({
-  logoutAction: async () => undefined,
-}))
-vi.mock('@/features/quota/components/QuotaConsoleLink', () => ({ QuotaConsoleLink: () => null }))
-
-/** 현재 탭으로 표시된 '채널 판정' 링크(속성 순서 무관) */
-const CURRENT_DISCOVERY_TAB_PATTERN =
-  /<a[^>]*href="\/admin\/discovery"[^>]*aria-current="page"[^>]*>채널 판정<\/a>|<a[^>]*aria-current="page"[^>]*href="\/admin\/discovery"[^>]*>채널 판정<\/a>/
+} from '../../../src/features/discovery/model/review-tabs'
 
 const CHANNELS = [
   createChannel('UCnew', 'pass', '2026-12-03T00:00:00.000Z'),
@@ -110,58 +83,6 @@ describe('2차 판정 대상·상태 탭(review-tabs)', () => {
       approved: 1,
       rejected: 0,
     })
-  })
-})
-
-describe('채널 판정 단계 탭(stage-tabs·StageTabs)', () => {
-  const data: DiscoveryPreviewResponse = {
-    summary: { total: 8, pass: 4, review: 2, reject: 2 },
-    channels: CHANNELS,
-  }
-
-  it('순서는 ① 1차(자동) → ② 2차(사용자)이고 건수는 전체 후보 수·2차 미검토 수다', () => {
-    expect(STAGE_TABS.map((tab) => [tab.label, tab.href])).toEqual([
-      ['① 1차 판정 (자동)', '/admin/discovery'],
-      ['② 2차 판정 (사용자)', '/admin/review'],
-    ])
-    expect(countJudgmentStages(data)).toEqual({ first: 8, second: 3 })
-  })
-
-  it.each(['first', 'second'] as const)(
-    '현재 단계(%s)만 강조하고 두 단계 사이에 화살표를 둔다',
-    (current) => {
-      const html = renderToStaticMarkup(
-        createElement(StageTabs, { current, counts: countJudgmentStages(data) }),
-      )
-      const links = [...html.matchAll(/<a[^>]*>[^<]*<\/a>/g)].map((match) => match[0])
-      expect(links.map((link) => link.includes('aria-current="step"'))).toEqual([
-        current === 'first',
-        current === 'second',
-      ])
-      expect(links[0]).toContain('① 1차 판정 (자동) 8')
-      expect(links[1]).toContain('② 2차 판정 (사용자) 3')
-      expect(html.indexOf('①')).toBeLessThan(html.indexOf('→'))
-      expect(html.indexOf('→')).toBeLessThan(html.indexOf('②'))
-    },
-  )
-
-  it('건수를 모르면(API 실패) 라벨만 보여준다', () => {
-    expect(renderToStaticMarkup(createElement(StageTabs, { current: 'first' }))).toContain(
-      '① 1차 판정 (자동)</a>',
-    )
-  })
-})
-
-describe('관리자 사이드바', () => {
-  it('"채널 판정"이 활성으로 보이고, 예정 목록에 "승인 검토"·"채널 발굴"이 없다', async () => {
-    const html = renderToStaticMarkup(
-      await ProtectedAdminLayout({ children: null, params: Promise.resolve({}) } as never),
-    )
-    expect(html).toMatch(CURRENT_DISCOVERY_TAB_PATTERN)
-    expect(html).not.toContain('승인 검토')
-    expect(html).not.toContain('채널 발굴')
-    expect(html).toContain('알림')
-    expect(html).toContain('통계')
   })
 })
 

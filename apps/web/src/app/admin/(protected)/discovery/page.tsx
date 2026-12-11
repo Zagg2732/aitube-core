@@ -5,9 +5,9 @@ import {
   reviewChannelAction,
 } from '@/features/discovery/api/review-actions'
 import { DiscoveryPreview } from '@/features/discovery/components/DiscoveryPreview'
-import { parseDecision } from '@/features/discovery/components/decision-tabs'
 import { StageTabs } from '@/features/discovery/components/StageTabs'
-import { countJudgmentStages } from '@/features/discovery/components/stage-tabs'
+import { parseDecision } from '@/features/discovery/model/decision-tabs'
+import { countJudgmentStages } from '@/features/discovery/model/judgment-stage'
 import { ADMIN_LOGIN_PATH, requireAdminToken } from '@/lib/admin-session'
 
 export default async function DiscoveryPage({ searchParams }: PageProps<'/admin/discovery'>) {

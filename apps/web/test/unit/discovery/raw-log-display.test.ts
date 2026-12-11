@@ -4,7 +4,7 @@ import {
   formatRawLogDetail,
   toRawLogChannelHref,
   toRawLogDetailHref,
-} from '../../../src/features/discovery/components/raw-log-view'
+} from '../../../src/features/discovery/model/raw-log-display'
 
 describe('원본 응답 화면 링크·표시', () => {
   it('채널 카드 링크는 채널 식별자를 경로 한 세그먼트로 인코딩한다', () => {

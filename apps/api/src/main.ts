@@ -9,6 +9,7 @@ import type { NestExpressApplication } from '@nestjs/platform-express'
 import { AppModule, JobsAppModule } from './app.module.js'
 import { type HttpConfig, readRole } from './common/config/api-config.js'
 import { HTTP_CONFIG } from './common/config/api-config.module.js'
+import { createRequestLogMiddleware } from './common/http/request-log.middleware.js'
 
 export interface BootstrapOptions {
   /** Nest 로거(테스트에서 끈다) */
@@ -19,6 +20,15 @@ export interface BootstrapOptions {
 const COMPLETE_PATH_PATTERN = /^\/internal\/jobs\/[^/?#]+\/complete(?:\?|$)/
 const BEARER_HEADER_PATTERN = /^Bearer \S+$/
 const JSON_MEDIA_TYPE = 'application/json'
+
+/**
+ * ROLE=api HTTP 앱의 공통 미들웨어와 본문 파서를 등록한다.
+ * 요청 로그는 본문 파서(413·400)·가드(401)·라우트 없음(404) 응답까지 남기도록 본문 파서보다 먼저 등록한다.
+ */
+export function configureHttpApp(app: NestExpressApplication): void {
+  app.use(createRequestLogMiddleware())
+  configureBodyParsers(app)
+}
 
 /**
  * JSON 본문 파서를 경로별 한도로 등록한다
@@ -40,7 +50,7 @@ export async function bootstrap(options: BootstrapOptions = {}): Promise<INestAp
     return app
   }
   const app = await NestFactory.create<NestExpressApplication>(AppModule, nestOptions)
-  configureBodyParsers(app)
+  configureHttpApp(app)
   app.enableShutdownHooks()
   const { host, port } = app.get<HttpConfig>(HTTP_CONFIG)
   await app.listen(port, host)

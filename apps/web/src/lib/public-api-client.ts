@@ -1,0 +1,137 @@
+// 우리 API 전송 클라이언트(경로를 모른다). 기준 URL, JSON 본문, 연결 실패·오류 상태·비-JSON 응답을 한 곳에서 처리한다.
+// 응답 본문은 계약 타입으로 단언하고 다시 검사하지 않는다(web과 api는 같은 커밋으로 함께 배포한다).
+import 'server-only'
+
+export type ApiFailure =
+  | { failure: 'unauthorized' | 'unreachable' }
+  | { failure: 'http'; status: number }
+
+export type ApiResult<T> = { ok: true; body: T } | ({ ok: false; message: string } & ApiFailure)
+
+export interface ApiRequest {
+  /** 기준 URL 뒤의 경로(쿼리 포함) */
+  path: string
+  method?: 'GET' | 'POST'
+  /** JSON으로 보낼 본문 */
+  body?: unknown
+  headers?: Record<string, string>
+  cache?: RequestCache
+  signal?: AbortSignal
+}
+
+/** 엔드포인트 고유 안내. 실패 종류(failure)는 같고 화면 문구만 호출별로 정한다. 없는 항목은 공용 문구를 쓴다 */
+export interface ApiMessages {
+  /** 상태 코드별 고정 안내 */
+  byStatus?: Partial<Record<number, string>>
+  /** byStatus에 없는 오류 상태의 안내 */
+  otherStatus?: (status: number) => string
+  /** 연결 실패. 응답을 해석하지 못한 경우(결과를 모름)도 따로 정하지 않으면 이 안내를 쓴다 */
+  unreachable?: string
+  /** 제한 시간(signal) 초과 */
+  timeout?: string
+  /** API_BASE_URL이 URL 형식이 아님 */
+  invalidBaseUrl?: string
+  /** 성공 상태인데 본문이 JSON이 아님 */
+  invalidJson?: string
+}
+
+type ApiFailureResult = Extract<ApiResult<never>, { ok: false }>
+type SendResult = { ok: true; response: Response } | ApiFailureResult
+
+const DEFAULT_API_BASE_URL = 'http://127.0.0.1:3001'
+const UNREACHABLE_MESSAGE = 'API에 연결할 수 없습니다.'
+
+/** JSON 응답을 받는 호출. 예상된 실패(연결·오류 상태·빈 본문·비-JSON)는 예외 대신 결과로 돌려준다 */
+export async function requestPublicApi<T>(
+  request: ApiRequest,
+  messages: ApiMessages = {},
+): Promise<ApiResult<T>> {
+  const sent = await sendRequest(request, messages)
+  if (!sent.ok) return sent
+  try {
+    return { ok: true, body: (await sent.response.json()) as T }
+  } catch (error) {
+    // 본문 읽기 중 끊김·시간 초과는 연결 실패, 해석 실패(빈 본문 포함)만 비-JSON 응답이다
+    if (!(error instanceof SyntaxError)) return toUnreachableFailure(error, messages)
+    return {
+      ok: false,
+      failure: 'http',
+      status: sent.response.status,
+      message: messages.invalidJson ?? messages.unreachable ?? UNREACHABLE_MESSAGE,
+    }
+  }
+}
+
+/** 응답 본문이 없는 호출(예: 로그아웃 204). 2xx면 본문을 읽지 않고 성공이다 */
+export async function sendPublicApi(
+  request: ApiRequest,
+  messages: ApiMessages = {},
+): Promise<ApiResult<undefined>> {
+  const sent = await sendRequest(request, messages)
+  if (!sent.ok) return sent
+  await sent.response.body?.cancel().catch(() => {})
+  return { ok: true, body: undefined }
+}
+
+async function sendRequest(request: ApiRequest, messages: ApiMessages): Promise<SendResult> {
+  let url: URL
+  try {
+    url = new URL(request.path, resolveApiBaseUrl())
+  } catch {
+    return {
+      ok: false,
+      failure: 'unreachable',
+      message: messages.invalidBaseUrl ?? messages.unreachable ?? UNREACHABLE_MESSAGE,
+    }
+  }
+  let response: Response
+  try {
+    response = await fetch(url, toRequestInit(request))
+  } catch (error) {
+    return toUnreachableFailure(error, messages)
+  }
+  if (response.ok) return { ok: true, response }
+  return {
+    ok: false,
+    failure: 'http',
+    status: response.status,
+    message:
+      messages.byStatus?.[response.status] ??
+      messages.otherStatus?.(response.status) ??
+      `API가 오류 상태코드(${response.status})를 반환했습니다.`,
+  }
+}
+
+function toUnreachableFailure(error: unknown, messages: ApiMessages): ApiFailureResult {
+  // AbortSignal.timeout이 끊은 요청·본문 읽기는 TimeoutError로 끝난다
+  const isTimeout = error instanceof Error && error.name === 'TimeoutError'
+  return {
+    ok: false,
+    failure: 'unreachable',
+    message:
+      (isTimeout ? messages.timeout : undefined) ?? messages.unreachable ?? UNREACHABLE_MESSAGE,
+  }
+}
+
+/** 서버 측 API 주소. API_BASE_URL이 없거나 공백뿐이면 로컬 기본 주소를 쓴다 */
+function resolveApiBaseUrl(): string {
+  return process.env.API_BASE_URL?.trim() || DEFAULT_API_BASE_URL
+}
+
+function toRequestInit(request: ApiRequest): RequestInit {
+  if (request.body === undefined) {
+    return {
+      method: request.method,
+      headers: request.headers,
+      cache: request.cache,
+      signal: request.signal,
+    }
+  }
+  return {
+    method: request.method,
+    headers: { ...request.headers, 'content-type': 'application/json' },
+    body: JSON.stringify(request.body),
+    cache: request.cache,
+    signal: request.signal,
+  }
+}

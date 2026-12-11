@@ -8,17 +8,19 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
+  fetchReviewHistory,
+  saveChannelReview,
+} from '../../../src/features/discovery/api/discovery-review'
+import {
   loadReviewHistoryAction,
   reviewChannelAction,
-} from '../../../src/app/admin/(protected)/discovery/actions'
+} from '../../../src/features/discovery/api/review-actions'
+import { ChannelCard } from '../../../src/features/discovery/components/ChannelCard'
 import {
-  fetchReviewHistory,
   type ReviewFormState,
   readReviewForm,
   resolveNextRequestKey,
-  saveChannelReview,
-} from '../../../src/features/discovery/api/discovery-review'
-import { ChannelCard } from '../../../src/features/discovery/components/ChannelCard'
+} from '../../../src/features/discovery/model/human-review'
 
 type FetchOutcome = number | Error
 
@@ -71,6 +73,7 @@ vi.mock('next/cache', () => ({ revalidatePath: next.revalidatePath }))
 
 afterEach(() => {
   vi.unstubAllGlobals()
+  vi.unstubAllEnvs()
   next.token = TOKEN
   next.redirect.mockClear()
   next.revalidatePath.mockReset()
@@ -114,48 +117,38 @@ describe('판정 폼 읽기(readReviewForm)', () => {
 })
 
 describe('판정 저장 API 호출(saveChannelReview)', () => {
-  it('관리자 세션 헤더로 POST하고 성공 본문을 돌려준다', async () => {
-    const fetchImpl = vi.fn<typeof fetch>().mockResolvedValue(Response.json(SAVED, { status: 201 }))
+  it('판정 경로로 요청 본문을 POST하고 성공 본문을 돌려준다', async () => {
+    vi.stubEnv('API_BASE_URL', BASE_URL)
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(Response.json(SAVED, { status: 201 }))
+    vi.stubGlobal('fetch', fetchMock)
 
-    expect(
-      await saveChannelReview(CHANNEL_ID, APPROVED_REVIEW, {
-        token: TOKEN,
-        baseUrl: BASE_URL,
-        fetchImpl,
-      }),
-    ).toEqual({ ok: true, data: SAVED })
-    const [url, init] = fetchImpl.mock.calls[0]
-    expect(String(url)).toBe(`${BASE_URL}/admin/discovery/channels/${CHANNEL_ID}/review`)
-    expect(init).toMatchObject({
-      method: 'POST',
-      headers: { authorization: `Bearer ${TOKEN}` },
-      cache: 'no-store',
+    expect(await saveChannelReview(TOKEN, CHANNEL_ID, APPROVED_REVIEW)).toEqual({
+      ok: true,
+      body: SAVED,
     })
+    const [url, init] = fetchMock.mock.calls[0]
+    expect(String(url)).toBe(`${BASE_URL}/admin/discovery/channels/${CHANNEL_ID}/review`)
+    expect(init?.method).toBe('POST')
     expect(JSON.parse(String(init?.body))).toEqual(APPROVED_REVIEW)
   })
 
-  it('세션 토큰이 없으면 요청하지 않는다', async () => {
-    const fetchImpl = vi.fn<typeof fetch>()
-    expect(
-      await saveChannelReview(CHANNEL_ID, APPROVED_REVIEW, { baseUrl: BASE_URL, fetchImpl }),
-    ).toMatchObject({ unauthorized: true })
-    expect(fetchImpl).not.toHaveBeenCalled()
-  })
-
   it.each([
-    [401, { ok: false, unauthorized: true }],
-    [400, { ok: false, message: '판정 또는 사유가 올바르지 않습니다.' }],
-    [404, { ok: false, message: '발굴 후보 채널을 찾을 수 없습니다.' }],
-    [409, { ok: false, renewKey: true }],
-    [new Error('synthetic'), { ok: false }],
-  ])('응답 %s를 구분해 돌려준다', async (outcome, expected) => {
-    expect(
-      await saveChannelReview(CHANNEL_ID, APPROVED_REVIEW, {
-        token: TOKEN,
-        baseUrl: BASE_URL,
-        fetchImpl: createFetch(outcome),
-      }),
-    ).toMatchObject(expected)
+    [400, { status: 400, message: '판정 또는 사유가 올바르지 않습니다.' }],
+    [404, { status: 404, message: '발굴 후보 채널을 찾을 수 없습니다.' }],
+    [409, { status: 409, message: '이미 다른 판정에 쓰인 요청입니다. 다시 저장하세요.' }],
+    [
+      new Error('synthetic'),
+      {
+        failure: 'unreachable',
+        message: 'API에 연결할 수 없습니다. 같은 내용으로 다시 저장할 수 있습니다.',
+      },
+    ],
+  ])('응답 %s를 이 엔드포인트의 안내로 돌려준다', async (outcome, expected) => {
+    vi.stubGlobal('fetch', createFetch(outcome))
+    expect(await saveChannelReview(TOKEN, CHANNEL_ID, APPROVED_REVIEW)).toMatchObject({
+      ok: false,
+      ...expected,
+    })
   })
 })
 
@@ -311,38 +304,24 @@ describe('채널 카드의 관리자 판정 표시', () => {
 })
 
 describe('판정 이력 조회(fetchReviewHistory·loadReviewHistoryAction)', () => {
-  it('관리자 세션 헤더·no-store로 이력 경로를 조회하고 본문을 돌려준다', async () => {
-    const fetchImpl = vi.fn<typeof fetch>().mockResolvedValue(Response.json(HISTORY))
-    expect(
-      await fetchReviewHistory(CHANNEL_ID, { token: TOKEN, baseUrl: BASE_URL, fetchImpl }),
-    ).toEqual({ ok: true, data: HISTORY })
-    const [url, init] = fetchImpl.mock.calls[0]
-    expect(String(url)).toBe(`${BASE_URL}/admin/discovery/channels/${CHANNEL_ID}/reviews`)
-    expect(init).toEqual({ headers: { authorization: `Bearer ${TOKEN}` }, cache: 'no-store' })
+  it('이력 경로를 조회하고 본문을 돌려준다', async () => {
+    vi.stubEnv('API_BASE_URL', BASE_URL)
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(Response.json(HISTORY))
+    vi.stubGlobal('fetch', fetchMock)
+    expect(await fetchReviewHistory(TOKEN, CHANNEL_ID)).toEqual({ ok: true, body: HISTORY })
+    expect(String(fetchMock.mock.calls[0][0])).toBe(
+      `${BASE_URL}/admin/discovery/channels/${CHANNEL_ID}/reviews`,
+    )
   })
 
-  it('세션 토큰이 없으면 요청하지 않는다', async () => {
-    const fetchImpl = vi.fn<typeof fetch>()
-    expect(await fetchReviewHistory(CHANNEL_ID, { baseUrl: BASE_URL, fetchImpl })).toMatchObject({
-      unauthorized: true,
+  it.each([400, 404])('상태코드 %i는 채널 없음 안내를 돌려준다', async (status) => {
+    vi.stubGlobal('fetch', createFetch(status))
+    expect(await fetchReviewHistory(TOKEN, CHANNEL_ID)).toEqual({
+      ok: false,
+      failure: 'http',
+      status,
+      message: '발굴 후보 채널을 찾을 수 없습니다.',
     })
-    expect(fetchImpl).not.toHaveBeenCalled()
-  })
-
-  it.each([
-    [401, { ok: false, message: '관리자 로그인이 필요합니다.', unauthorized: true }],
-    [404, { ok: false, message: '발굴 후보 채널을 찾을 수 없습니다.' }],
-    [400, { ok: false, message: '발굴 후보 채널을 찾을 수 없습니다.' }],
-    [500, { ok: false, message: 'API가 오류 상태코드(500)를 반환했습니다.' }],
-    [new Error('synthetic'), { ok: false, message: 'API에 연결할 수 없습니다.' }],
-  ])('응답 %s를 구분해 돌려준다', async (outcome, expected) => {
-    expect(
-      await fetchReviewHistory(CHANNEL_ID, {
-        token: TOKEN,
-        baseUrl: BASE_URL,
-        fetchImpl: createFetch(outcome),
-      }),
-    ).toEqual(expected)
   })
 
   it('서버 액션은 쿠키 세션으로 조회해 이력 행만 돌려주고(토큰 미포함), 세션이 없거나 401이면 로그인으로 보낸다', async () => {

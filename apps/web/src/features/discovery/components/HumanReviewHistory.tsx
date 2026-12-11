@@ -6,7 +6,7 @@ import {
   REVIEW_REASON_LABELS,
   REVIEW_STATUS_LABELS,
   type ReviewHistoryState,
-} from '../api/discovery-review'
+} from '../model/human-review'
 import { formatDateTime } from './format-date-time'
 
 /** 이력 조회 서버 액션(app에서 주입). 세션 토큰은 서버에서만 쓴다 */

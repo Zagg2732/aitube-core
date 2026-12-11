@@ -34,8 +34,8 @@ export function ReviewQueue({
     )
   }
 
-  const counts = countReviewTabs(result.data.channels)
-  const visible = selectChannelsForReviewTab(result.data.channels, current)
+  const counts = countReviewTabs(result.body.channels)
+  const visible = selectChannelsForReviewTab(result.body.channels, current)
   return (
     <div className="flex flex-col gap-6">
       <nav className="flex gap-2">

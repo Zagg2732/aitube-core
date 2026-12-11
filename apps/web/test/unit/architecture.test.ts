@@ -1,4 +1,4 @@
-// 프로젝트 구조 규칙(docs/agents/project-structure.md v1.0)의 apps/web 자동 강제 테스트.
+// 웹 구조 표준(docs/standards/web-structure.md)의 apps/web 자동 강제 테스트(B-6, W2 폴더, W6 서버·클라이언트 경계).
 // 의존성 추가 없이 node:fs로 src를 읽고 import 지정자를 정적으로 분석한다.
 import { readdirSync, readFileSync, statSync } from 'node:fs'
 import path from 'node:path'
@@ -21,8 +21,28 @@ const SOURCE_FILE_PATTERN = /\.(?:ts|tsx|mts)$/
 /** features/<domain>/… 경로의 도메인 이름 */
 const FEATURE_PATH_PATTERN = /^features\/([^/]+)(?:\/|$)/
 const SHARED_DIRS = ['components', 'lib']
-const FEATURE_DIRS = ['api', 'components', 'hooks']
+const FEATURE_DIRS = ['api', 'components', 'hooks', 'model']
 const FEATURE_FILES = ['types.ts']
+/** 정적 import·export: 1 = type 키워드, 2 = 가져오는 이름 절, 3 = 지정자 */
+const STATIC_IMPORT_PATTERN =
+  /\b(?:import|export)\s+(type\s+)?(?:([\w*{}\s,$]+?)\s+from\s+)?['"]([^'"]+)['"]/g
+const DYNAMIC_IMPORT_PATTERNS = [
+  /\bimport\s*\(\s*['"]([^'"]+)['"]\s*\)/g,
+  /\brequire\s*\(\s*['"]([^'"]+)['"]\s*\)/g,
+]
+const NAMED_CLAUSE_PATTERN = /^\{([\s\S]*)\}$/
+const CLIENT_DIRECTIVE_PATTERN = /^\s*(['"])use client\1/
+const SERVER_DIRECTIVE_PATTERN = /^\s*(['"])use server\1/
+/** 클라이언트 그래프에서 닿으면 안 되는 서버 전용 모듈(W6) */
+const SERVER_ONLY_PATH_PATTERN = /^(?:features\/[^/]+\/api\/|lib\/[^/]+-api-client(?:\.ts)?$)/
+const NEXT_HEADERS = 'next/headers'
+const ENV_ALLOWED_PATH_PATTERN = /^(?:lib\/|features\/[^/]+\/api\/)/
+const PROCESS_ENV_PATTERN = /\bprocess\.env\b/
+const PUBLIC_ROUTE_PATTERN = /^app\/(?:page\.tsx$|\(public\)\/)/
+/** 공개 라우트·공개 feature가 import하면 안 되는 관리자 모듈(W6, 관리자 세션 쿠키 헬퍼 포함) */
+const ADMIN_ONLY_PATH_PATTERN =
+  /^(?:features\/admin-auth\/|lib\/admin-api-client(?:\.ts)?$|lib\/admin-session(?:\.ts)?$)/
+const RESOLVE_EXTENSIONS = ['', '.ts', '.tsx', '/index.ts']
 const IMPORT_PATTERNS = [
   /\b(?:import|export)\s+(?:type\s+)?(?:[\w*{}\s,$]+?\s+from\s+)?['"]([^'"]+)['"]/g,
   /\bimport\s*\(\s*['"]([^'"]+)['"]\s*\)/g,
@@ -44,8 +64,20 @@ describe('apps/web 구조 규칙 — 실제 src 검사', () => {
     expect(checkNoAppPrivateComponents(tree.dirs)).toEqual([])
   })
 
-  it('features/<domain>/ 아래는 api·components·hooks 폴더와 types.ts만 있다', () => {
+  it('features/<domain>/ 아래는 api·components·hooks·model 폴더와 types.ts만 있다', () => {
     expect(checkFeatureLayout(tree.allFiles)).toEqual([])
+  })
+
+  it('W6 클라이언트 진입점의 런타임 import 그래프가 서버 전용 API 모듈·전송 클라이언트·next/headers에 닿지 않는다', () => {
+    expect(checkClientGraph(tree.files)).toEqual([])
+  })
+
+  it('W6 process.env는 lib/와 features/*/api/에서만 읽는다', () => {
+    expect(checkEnvAccess(tree.files)).toEqual([])
+  })
+
+  it('W6 공개 라우트와 공개 feature는 admin-auth·관리자 전송 클라이언트·next/headers를 import하지 않는다', () => {
+    expect(checkPublicImports(tree.files)).toEqual([])
   })
 
   it('빈 폴더가 없다', () => {
@@ -123,9 +155,85 @@ describe('apps/web 구조 규칙 — 합성 위반 사례 자체 검증', () => 
         'app/page.tsx',
       ]),
     ).toEqual([
-      'features/discovery/utils: 허용 하위 폴더(api·components·hooks) 밖',
+      'features/discovery/utils: 허용 하위 폴더(api·components·hooks·model) 밖',
       'features/discovery/index.ts: feature 루트에는 types.ts만 허용',
       'features/shared.ts: features 바로 아래에 파일을 둘 수 없음',
+    ])
+  })
+
+  it('W6 클라이언트 그래프는 타입 전용 import를 건너뛰고 use server 모듈에서 멈추며, 그 밖의 경로로 닿은 서버 전용 모듈을 잡아낸다', () => {
+    const files = [
+      createSourceFile(
+        'features/a/components/Form.tsx',
+        [
+          "'use client'",
+          "import type { T } from '../api/a'",
+          "import { type U } from '../api/a'",
+          "import { saveAction } from '../api/a-actions'",
+          "import { label } from '../model/m'",
+        ].join('\n'),
+      ),
+      createSourceFile('features/a/model/m.ts', "import { fetchA } from '../api/a'"),
+      createSourceFile('features/a/api/a.ts', "import 'server-only'"),
+      createSourceFile(
+        'features/a/api/a-actions.ts',
+        [
+          "'use server'",
+          "import { cookies } from 'next/headers'",
+          "import { fetchA } from './a'",
+        ].join('\n'),
+      ),
+      createSourceFile(
+        'features/a/components/Other.tsx',
+        ["'use client'", "import { cookies } from 'next/headers'"].join('\n'),
+      ),
+      createSourceFile('features/a/components/Server.tsx', "import { fetchA } from '../api/a'"),
+    ]
+    expect(checkClientGraph(files)).toEqual([
+      'features/a/components/Form.tsx → features/a/api/a.ts: 클라이언트 그래프에서 서버 전용 모듈 도달',
+      'features/a/components/Other.tsx → next/headers: 클라이언트 그래프에서 서버 전용 모듈 도달',
+    ])
+  })
+
+  it('W6 lib/·features/*/api/ 밖의 process.env 읽기를 잡아낸다', () => {
+    const files = [
+      createSourceFile('lib/public-api-client.ts', 'process.env.API_BASE_URL'),
+      createSourceFile('features/a/api/a.ts', 'process.env.A'),
+      createSourceFile('features/a/components/Link.tsx', 'process.env.A'),
+      createSourceFile('app/page.tsx', '// process.env는 주석이면 무시한다'),
+    ]
+    expect(checkEnvAccess(files)).toEqual([
+      'features/a/components/Link.tsx: process.env는 lib/·features/*/api/에서만 읽는다',
+    ])
+  })
+
+  it('W6 공개 라우트와 그 라우트가 쓰는 feature의 관리자 모듈·next/headers import만 잡아낸다', () => {
+    const files = [
+      createSourceFile(
+        'app/page.tsx',
+        [
+          "import { Card } from '@/features/health/components/Card'",
+          "import { cookies } from 'next/headers'",
+        ].join('\n'),
+      ),
+      createSourceFile(
+        'features/health/components/Card.tsx',
+        "import type { ApiResult } from '@/lib/admin-api-client'",
+      ),
+      createSourceFile(
+        'features/health/api/health.ts',
+        "import { readAdminToken } from '../../../lib/admin-session'",
+      ),
+      createSourceFile('app/admin/page.tsx', "import { cookies } from 'next/headers'"),
+      createSourceFile(
+        'features/discovery/api/x.ts',
+        "import { requestAdminApi } from '../../../lib/admin-api-client'",
+      ),
+    ]
+    expect(checkPublicImports(files)).toEqual([
+      'app/page.tsx → next/headers: 공개 화면에서 관리자 모듈 import 금지',
+      'features/health/components/Card.tsx → lib/admin-api-client: 공개 화면에서 관리자 모듈 import 금지',
+      'features/health/api/health.ts → lib/admin-session: 공개 화면에서 관리자 모듈 import 금지',
     ])
   })
 
@@ -211,6 +319,114 @@ function findLayoutViolation(filePath: string): string | null {
   }
   if (FEATURE_DIRS.includes(parts[2])) return null
   return `features/${parts[1]}/${parts[2]}: 허용 하위 폴더(${FEATURE_DIRS.join('·')}) 밖`
+}
+
+/** W6: 'use client' 파일에서 런타임 import를 따라가 서버 전용 모듈·next/headers 도달을 찾는다. */
+function checkClientGraph(files: readonly SourceFile[]): string[] {
+  const byPath = new Map(files.map((file) => [file.path, file]))
+  return files
+    .filter((file) => CLIENT_DIRECTIVE_PATTERN.test(stripComments(file.source)))
+    .flatMap((entry) => findServerOnlyReach(entry, byPath))
+}
+
+/** 너비 우선 탐색. 모듈 수준 'use server' 파일은 Server Function 참조라 도달해도 허용하고 더 따라가지 않는다. */
+function findServerOnlyReach(entry: SourceFile, byPath: ReadonlyMap<string, SourceFile>): string[] {
+  const violations: string[] = []
+  const visited = new Set<string>([entry.path])
+  const queue: SourceFile[] = [entry]
+  for (let file = queue.shift(); file !== undefined; file = queue.shift()) {
+    const targets = extractRuntimeSpecifiers(file.source)
+      .map((specifier) => resolveImport(file.path, specifier, byPath))
+      .filter((target): target is string => target !== null && !visited.has(target))
+    for (const target of targets) visited.add(target)
+    const reached = targets.filter((target) => isServerOnlyTarget(target, byPath))
+    violations.push(
+      ...reached.map(
+        (target) => `${entry.path} → ${target}: 클라이언트 그래프에서 서버 전용 모듈 도달`,
+      ),
+    )
+    queue.push(...targets.map((target) => byPath.get(target)).filter(isTraversable))
+  }
+  return violations
+}
+
+function isServerOnlyTarget(target: string, byPath: ReadonlyMap<string, SourceFile>): boolean {
+  if (target === NEXT_HEADERS) return true
+  if (!SERVER_ONLY_PATH_PATTERN.test(target)) return false
+  const file = byPath.get(target)
+  return file === undefined || !isServerActionModule(file)
+}
+
+function isTraversable(file: SourceFile | undefined): file is SourceFile {
+  return file !== undefined && !isServerActionModule(file)
+}
+
+function isServerActionModule(file: SourceFile): boolean {
+  return SERVER_DIRECTIVE_PATTERN.test(stripComments(file.source))
+}
+
+/** W6: process.env는 lib/와 features/<f>/api/에서만 읽는다. */
+function checkEnvAccess(files: readonly SourceFile[]): string[] {
+  return files
+    .filter((file) => !ENV_ALLOWED_PATH_PATTERN.test(file.path))
+    .filter((file) => PROCESS_ENV_PATTERN.test(stripComments(file.source)))
+    .map((file) => `${file.path}: process.env는 lib/·features/*/api/에서만 읽는다`)
+}
+
+/** W6: 공개 라우트와 공개 라우트가 import하는 feature(공개 feature)의 관리자 모듈·next/headers import 금지. */
+function checkPublicImports(files: readonly SourceFile[]): string[] {
+  const byPath = new Map(files.map((file) => [file.path, file]))
+  const routes = files.filter((file) => PUBLIC_ROUTE_PATTERN.test(file.path))
+  const publicFeatures = new Set(
+    routes.flatMap((route) =>
+      extractSpecifiers(route.source).map((specifier) =>
+        findFeatureName(findSrcPath(route.path, specifier)),
+      ),
+    ),
+  )
+  publicFeatures.delete(null)
+  return files
+    .filter((file) => routes.includes(file) || publicFeatures.has(findFeatureName(file.path)))
+    .flatMap((file) =>
+      extractSpecifiers(file.source)
+        .map((specifier) => resolveImport(file.path, specifier, byPath))
+        .filter((target) => target === NEXT_HEADERS || ADMIN_ONLY_PATH_PATTERN.test(target ?? ''))
+        .map((target) => `${file.path} → ${target}: 공개 화면에서 관리자 모듈 import 금지`),
+    )
+}
+
+/** 타입 전용 import(`import type`, 이름이 모두 `type X`)를 뺀 런타임 import 지정자. */
+function extractRuntimeSpecifiers(source: string): string[] {
+  const code = stripComments(source)
+  const statics = [...code.matchAll(STATIC_IMPORT_PATTERN)]
+    .filter((match) => !isTypeOnlyImport(match[1], match[2]))
+    .map((match) => match[3])
+  const dynamics = DYNAMIC_IMPORT_PATTERNS.flatMap((pattern) =>
+    [...code.matchAll(pattern)].map((match) => match[1]),
+  )
+  return [...statics, ...dynamics]
+}
+
+function isTypeOnlyImport(typeKeyword: string | undefined, clause: string | undefined): boolean {
+  if (typeKeyword) return true
+  const names = clause?.trim().match(NAMED_CLAUSE_PATTERN)?.[1].split(',')
+  const specifiers = (names ?? []).map((name) => name.trim()).filter((name) => name !== '')
+  return specifiers.length > 0 && specifiers.every((name) => name.startsWith('type '))
+}
+
+/** src 파일이면 확장자까지 붙인 경로(없으면 정규화한 경로), next/headers면 그대로, 그 밖의 패키지는 null. */
+function resolveImport(
+  from: string,
+  specifier: string,
+  byPath: ReadonlyMap<string, SourceFile>,
+): string | null {
+  if (specifier === NEXT_HEADERS) return NEXT_HEADERS
+  const target = findSrcPath(from, specifier)
+  if (target === null) return null
+  const candidate = RESOLVE_EXTENSIONS.map((extension) => `${target}${extension}`).find(
+    (filePath) => byPath.has(filePath),
+  )
+  return candidate ?? target
 }
 
 /** 하위 어디에도 파일이 없는 폴더를 찾는다. */

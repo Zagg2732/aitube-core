@@ -36,7 +36,7 @@ export function DiscoveryPreview({
     )
   }
 
-  const { summary, channels } = result.data
+  const { summary, channels } = result.body
   const visible = filterChannelsByDecision(channels, current)
 
   return (

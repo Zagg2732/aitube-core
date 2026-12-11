@@ -16,14 +16,14 @@ export function ApiHealthCard({ result }: ApiHealthCardProps) {
         <h2 className="mb-3 text-lg font-medium">API 정상</h2>
         <dl className="grid grid-cols-[max-content_1fr] gap-x-4 gap-y-1 text-sm">
           <dt className="font-medium">status</dt>
-          <dd data-testid="api-status">{result.health.status}</dd>
+          <dd data-testid="api-status">{result.body.status}</dd>
           <dt className="font-medium">bootId</dt>
           <dd data-testid="api-boot-id" className="font-mono break-all">
-            {result.health.bootId}
+            {result.body.bootId}
           </dd>
           <dt className="font-medium">startedAt</dt>
           <dd data-testid="api-started-at" className="font-mono">
-            {result.health.startedAt}
+            {result.body.startedAt}
           </dd>
         </dl>
       </section>
@@ -35,7 +35,7 @@ export function ApiHealthCard({ result }: ApiHealthCardProps) {
       role="alert"
       data-testid="api-health"
       data-state="error"
-      data-reason={result.reason}
+      data-failure={result.failure}
       className="rounded-lg border border-red-300 bg-red-50 p-5 text-red-950 dark:border-red-800 dark:bg-red-950 dark:text-red-50"
     >
       <h2 className="mb-3 text-lg font-medium">API 중단 또는 비정상</h2>

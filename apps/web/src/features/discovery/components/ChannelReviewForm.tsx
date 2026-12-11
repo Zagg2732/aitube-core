@@ -8,7 +8,7 @@ import {
   REVIEW_STATUS_REASON,
   type ReviewFormState,
   resolveNextRequestKey,
-} from '../api/discovery-review'
+} from '../model/human-review'
 
 export type ReviewAction = (state: ReviewFormState, formData: FormData) => Promise<ReviewFormState>
 

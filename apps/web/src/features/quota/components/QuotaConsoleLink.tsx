@@ -1,5 +1,5 @@
 import { connection } from 'next/server'
-import { buildQuotaConsoleUrl } from '../api/quota-console-url'
+import { findQuotaConsoleUrl } from '../api/quota-console-url'
 
 /**
  * 사이드바의 GCP 할당량 콘솔 바로가기.
@@ -7,10 +7,7 @@ import { buildQuotaConsoleUrl } from '../api/quota-console-url'
  */
 export async function QuotaConsoleLink() {
   await connection()
-  const href = buildQuotaConsoleUrl({
-    projectId: process.env.AITUBE_GCP_PROJECT_ID,
-    authuser: process.env.AITUBE_GCP_AUTHUSER,
-  })
+  const href = findQuotaConsoleUrl()
 
   if (!href) {
     return (

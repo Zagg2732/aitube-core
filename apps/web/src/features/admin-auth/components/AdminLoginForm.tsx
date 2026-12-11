@@ -1,7 +1,7 @@
 'use client'
 
 import { useActionState } from 'react'
-import { CREDENTIAL_MAX_LENGTH, type LoginFormState } from '../api/admin-auth'
+import { CREDENTIAL_MAX_LENGTH, type LoginFormState } from '../model/login-form'
 
 interface AdminLoginFormProps {
   /** 로그인 서버 액션(app에서 주입) */

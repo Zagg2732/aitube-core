@@ -23,13 +23,13 @@ import {
 // 레이아웃 렌더용: Next 경계·세션 확인·할당량 링크·로그아웃 액션만 가짜로 둔다
 vi.mock('next/headers', () => ({ cookies: async () => ({ get: () => ({ value: 'synthetic' }) }) }))
 vi.mock('next/navigation', () => ({ redirect: vi.fn() }))
-vi.mock('@/features/admin-auth/api/admin-auth', () => ({
-  ADMIN_LOGIN_PATH: '/admin/login',
-  ADMIN_SESSION_COOKIE: 'aitube_admin_session',
-  fetchAdminSessionState: async () => 'valid',
+vi.mock('@/features/admin-auth/api/session', () => ({
+  readAdminSessionState: async () => 'valid',
+}))
+vi.mock('@/features/admin-auth/api/session-actions', () => ({
+  logoutAction: async () => undefined,
 }))
 vi.mock('@/features/quota/components/QuotaConsoleLink', () => ({ QuotaConsoleLink: () => null }))
-vi.mock('../../../src/app/admin/login/actions', () => ({ logoutAction: async () => undefined }))
 
 /** 현재 탭으로 표시된 '채널 판정' 링크(속성 순서 무관) */
 const CURRENT_DISCOVERY_TAB_PATTERN =

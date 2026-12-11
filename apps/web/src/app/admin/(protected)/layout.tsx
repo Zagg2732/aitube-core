@@ -1,15 +1,11 @@
-import { cookies } from 'next/headers'
 import Link from 'next/link'
 import { redirect } from 'next/navigation'
 import { Suspense } from 'react'
-import {
-  ADMIN_LOGIN_PATH,
-  ADMIN_SESSION_COOKIE,
-  fetchAdminSessionState,
-} from '@/features/admin-auth/api/admin-auth'
+import { readAdminSessionState } from '@/features/admin-auth/api/session'
+import { logoutAction } from '@/features/admin-auth/api/session-actions'
 import { CHANNEL_JUDGMENT_NAV } from '@/features/discovery/components/stage-tabs'
 import { QuotaConsoleLink } from '@/features/quota/components/QuotaConsoleLink'
-import { logoutAction } from '../login/actions'
+import { ADMIN_LOGIN_PATH, readAdminToken } from '@/lib/admin-session'
 
 // '승인 검토'는 채널 판정의 2차 판정(/admin/review)으로 대체됐다
 const UPCOMING_NAV_LABELS = ['알림', '통계']
@@ -19,7 +15,7 @@ const UPCOMING_NAV_LABELS = ['알림', '통계']
  * 레이아웃은 클라이언트 이동 때 다시 실행되지 않으므로, 각 페이지도 데이터 요청의 401로 다시 확인한다(실제 보호는 Nest API).
  */
 export default async function ProtectedAdminLayout({ children }: LayoutProps<'/admin'>) {
-  const session = await fetchAdminSessionState((await cookies()).get(ADMIN_SESSION_COOKIE)?.value)
+  const session = await readAdminSessionState(await readAdminToken())
   if (session === 'invalid') redirect(ADMIN_LOGIN_PATH)
 
   return (

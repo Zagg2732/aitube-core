@@ -1,0 +1,27 @@
+import { redirect } from 'next/navigation'
+import { fetchJobList } from '@/features/pipeline/api/pipeline-jobs'
+import { JobList } from '@/features/pipeline/components/JobList'
+import { JobListRefreshButton } from '@/features/pipeline/components/JobListRefreshButton'
+import { JobSubmitForm } from '@/features/pipeline/components/JobSubmitForm'
+import { parseJobFilter } from '@/features/pipeline/model/job-filter'
+import { ADMIN_LOGIN_PATH, requireAdminToken } from '@/lib/admin-session'
+import { retryJobAction, submitJobAction } from './actions'
+
+/** 관리자 잡 화면: 영상 링크 제출 + 영상별 전사·요약 잡 목록(필터·재시도). 폴링 없이 새로고침·변이 후 갱신 */
+export default async function JobsPage({ searchParams }: PageProps<'/admin/jobs'>) {
+  const filter = parseJobFilter((await searchParams).status)
+  const result = await fetchJobList(await requireAdminToken(), filter)
+  // 세션이 만료·폐기되면 API가 401: 데이터 없이 로그인으로 보낸다
+  if (!result.ok && result.failure === 'unauthorized') redirect(ADMIN_LOGIN_PATH)
+
+  return (
+    <div className="flex max-w-5xl flex-col gap-6">
+      <div className="flex items-center justify-between">
+        <h1 className="text-2xl font-semibold tracking-tight">영상 처리</h1>
+        <JobListRefreshButton />
+      </div>
+      <JobSubmitForm action={submitJobAction} />
+      <JobList result={result} filter={filter} retryAction={retryJobAction} />
+    </div>
+  )
+}

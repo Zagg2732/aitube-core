@@ -1,5 +1,10 @@
 import { createHash, randomBytes } from 'node:crypto'
-import type { AdminJobFilter, AdminJobListResponse, AdminJobRetryResponse } from '@aitube/contracts'
+import type {
+  AdminJobFilter,
+  AdminJobListResponse,
+  AdminJobRetryResponse,
+  SubmitJobResponse,
+} from '@aitube/contracts'
 import {
   ATTEMPTS_EXHAUSTED_FAILURE_KIND,
   type ClaimGranted,
@@ -71,7 +76,7 @@ import { decideOrphan } from './domain/reconcile.js'
 import type { CompleteJobBody } from './dto/complete.dto.js'
 import type { FailJobBody } from './dto/fail.dto.js'
 import type { ClaimJobBody, HeartbeatBody } from './dto/lease.dto.js'
-import type { SubmitJobBody, SubmitJobResponse } from './dto/submit-job.dto.js'
+import type { SubmitJobBody } from './dto/submit-job.dto.js'
 import {
   type CompletionDecision,
   JobCompletionRepository,

@@ -1,5 +1,19 @@
-// 관리자 잡 화면 계약: GET /admin/pipeline/jobs(목록)·POST /admin/pipeline/jobs/:jobKey/retry(재시도).
+// 관리자 잡 화면 계약: POST /admin/pipeline/jobs(제출)·GET /admin/pipeline/jobs(목록)·POST /admin/pipeline/jobs/:jobKey/retry(재시도).
 // apps/api가 만들고 apps/web 관리자 잡 화면이 소비한다.
+
+/** 전사 잡 제출 본문(transcribe만). 형식 검증은 apps/api SubmitJobBody가 맡는다 */
+export interface SubmitJobRequest {
+  /** YouTube 영상 ID(11자) */
+  videoId: string
+  /** Whisper 모델 이름(예: large-v3) */
+  whisperModel: string
+}
+
+/** 제출 결과. created = 이번 요청이 잡을 새로 만듦(201), false = 같은 job_key 잡이 이미 있음(200) */
+export interface SubmitJobResponse {
+  jobKey: string
+  created: boolean
+}
 
 /**
  * 목록 필터. all = 전체, active = 대표 잡이 QUEUED·RUNNING인 영상, failed = 대표 잡이 FAILED인 영상.

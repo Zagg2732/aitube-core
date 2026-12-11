@@ -1,4 +1,8 @@
-import type { AdminJobListResponse, AdminJobRetryResponse } from '@aitube/contracts'
+import type {
+  AdminJobListResponse,
+  AdminJobRetryResponse,
+  SubmitJobResponse,
+} from '@aitube/contracts'
 import type {
   ClaimGranted,
   CompleteReceipt,
@@ -23,7 +27,7 @@ import { CompleteJobBody } from './dto/complete.dto.js'
 import { FailJobBody } from './dto/fail.dto.js'
 import { JobListQuery } from './dto/job-list.dto.js'
 import { ClaimJobBody, HeartbeatBody } from './dto/lease.dto.js'
-import { SubmitJobBody, type SubmitJobResponse } from './dto/submit-job.dto.js'
+import { SubmitJobBody } from './dto/submit-job.dto.js'
 import { WorkerAuthGuard } from './guard/worker-auth.guard.js'
 import {
   PipelineCompletionService,

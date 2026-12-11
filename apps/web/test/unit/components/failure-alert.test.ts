@@ -1,9 +1,9 @@
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
-import { FailureAlert } from '../../../src/features/discovery/components/FailureAlert'
+import { FailureAlert } from '../../../src/components/FailureAlert'
 
-describe('발굴 조회 실패 안내(FailureAlert)', () => {
+describe('조회 실패 안내(FailureAlert)', () => {
   it.each([
     ['unreachable', 'API에 연결할 수 없습니다'],
     ['http', 'API가 오류 상태를 반환했습니다'],

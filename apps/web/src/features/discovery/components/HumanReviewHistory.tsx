@@ -2,7 +2,7 @@
 
 import type { HumanReview } from '@aitube/contracts'
 import { useState, useTransition } from 'react'
-import { formatDateTime } from '../model/format-date-time'
+import { formatDateTime } from '@/lib/format-date-time'
 import {
   REVIEW_REASON_LABELS,
   REVIEW_STATUS_LABELS,

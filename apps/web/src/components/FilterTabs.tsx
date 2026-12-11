@@ -13,7 +13,7 @@ interface FilterTabsProps {
   tabs: readonly FilterTab[]
 }
 
-/** 같은 화면의 목록을 쿼리(?decision=·?status=)로 거르는 링크 탭. 현재 탭은 aria-current=page */
+/** 같은 화면의 목록을 쿼리로 거르는 링크 탭. 현재 탭은 aria-current=page */
 export function FilterTabs({ label, tabs }: FilterTabsProps) {
   return (
     <nav aria-label={label} className="flex gap-2">

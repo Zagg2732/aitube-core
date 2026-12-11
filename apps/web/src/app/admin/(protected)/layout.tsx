@@ -3,6 +3,7 @@ import { Suspense } from 'react'
 import { readAdminSessionState } from '@/features/admin-auth/api/session'
 import { logoutAction } from '@/features/admin-auth/api/session-actions'
 import { ChannelJudgmentNavLink } from '@/features/discovery/components/ChannelJudgmentNavLink'
+import { JobsNavLink } from '@/features/pipeline/components/JobsNavLink'
 import { QuotaConsoleLink } from '@/features/quota/components/QuotaConsoleLink'
 import { ADMIN_LOGIN_PATH, readAdminToken } from '@/lib/admin-session'
 
@@ -23,6 +24,7 @@ export default async function ProtectedAdminLayout({ children }: LayoutProps<'/a
         <p className="mb-4 font-semibold">aitube 어드민</p>
         <nav aria-label="관리자 메뉴" className="flex flex-col gap-1 text-sm">
           <ChannelJudgmentNavLink />
+          <JobsNavLink />
           {UPCOMING_NAV_LABELS.map((label) => (
             <span key={label} className="flex justify-between px-3 py-2 text-zinc-400">
               {label}

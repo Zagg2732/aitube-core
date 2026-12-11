@@ -1,3 +1,5 @@
+import { FailureAlert } from '@/components/FailureAlert'
+import { FilterTabs } from '@/components/FilterTabs'
 import type { DiscoveryPreviewResult } from '../api/discovery-preview'
 import {
   countReviewTabs,
@@ -8,8 +10,6 @@ import {
 } from '../model/review-tabs'
 import { ChannelCardList } from './ChannelCardList'
 import type { ReviewAction } from './ChannelReviewForm'
-import { FailureAlert } from './FailureAlert'
-import { FilterTabs } from './FilterTabs'
 import type { HistoryAction } from './HumanReviewHistory'
 
 interface ReviewQueueProps {

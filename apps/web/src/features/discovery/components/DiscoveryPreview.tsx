@@ -1,4 +1,6 @@
 import type { Decision } from '@aitube/contracts'
+import { FailureAlert } from '@/components/FailureAlert'
+import { FilterTabs } from '@/components/FilterTabs'
 import type { DiscoveryPreviewResult } from '../api/discovery-preview'
 import {
   DECISION_TABS,
@@ -8,8 +10,6 @@ import {
 } from '../model/decision-tabs'
 import { ChannelCardList } from './ChannelCardList'
 import type { ReviewAction } from './ChannelReviewForm'
-import { FailureAlert } from './FailureAlert'
-import { FilterTabs } from './FilterTabs'
 import type { HistoryAction } from './HumanReviewHistory'
 
 interface DiscoveryPreviewProps {

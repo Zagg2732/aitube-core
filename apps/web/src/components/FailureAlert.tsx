@@ -12,7 +12,7 @@ const FAILURE_TITLES: Record<ApiFailure['failure'], string> = {
   unauthorized: '관리자 로그인이 필요합니다',
 }
 
-/** 발굴 데이터 조회 실패 안내(1차·2차 판정 화면 공용) */
+/** 관리자 화면 조회 실패 안내(채널 판정·잡 화면 공용) */
 export function FailureAlert({ failure, message }: FailureAlertProps) {
   return (
     <section

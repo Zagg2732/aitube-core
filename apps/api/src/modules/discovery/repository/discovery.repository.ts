@@ -2,7 +2,7 @@
 // 관리자 판정 이력(discovery.human_labels, INSERT만) Postgres 리포지토리.
 import type { Decision, RecentVideo } from '@aitube/contracts'
 import { Inject, Injectable } from '@nestjs/common'
-import { and, count, desc, eq, getTableName, isNotNull, lte, ne, sql } from 'drizzle-orm'
+import { and, count, desc, eq, getTableName, inArray, isNotNull, lte, ne, sql } from 'drizzle-orm'
 import { type Database, DB } from '../../../common/database/database.module.js'
 import { dbWrite, pgErrorCode } from '../../../common/database/db-write.js'
 import type { ChannelInput } from '../domain/channel-filter.js'
@@ -331,6 +331,17 @@ export class DiscoveryRepository {
       .from(channelVideos)
       .where(eq(channelVideos.videoId, videoId))
     return video?.title ?? null
+  }
+
+  /** 수집한 영상들의 제목(영상 ID → 제목). 수집하지 않은 영상은 빠진다. 실패는 SQL·영상 ID 없는 DbWriteError(관리자 API 로그로 간다) */
+  async findVideoTitles(videoIds: readonly string[]): Promise<Map<string, string>> {
+    const videos = await dbWrite(getTableName(channelVideos), '제목 조회', () =>
+      this.#db
+        .select({ videoId: channelVideos.videoId, title: channelVideos.title })
+        .from(channelVideos)
+        .where(inArray(channelVideos.videoId, videoIds)),
+    )
+    return new Map(videos.map((video) => [video.videoId, video.title]))
   }
 
   /**

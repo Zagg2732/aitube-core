@@ -1,3 +1,4 @@
+import type { AdminJobListResponse, AdminJobRetryResponse } from '@aitube/contracts'
 import type {
   ClaimGranted,
   CompleteReceipt,
@@ -7,10 +8,12 @@ import type {
 import {
   Body,
   Controller,
+  Get,
   HttpCode,
   HttpStatus,
   Param,
   Post,
+  Query,
   Req,
   Res,
   UseGuards,
@@ -18,6 +21,7 @@ import {
 import { AdminAuthGuard } from '../admin-auth/guard/admin-auth.guard.js'
 import { CompleteJobBody } from './dto/complete.dto.js'
 import { FailJobBody } from './dto/fail.dto.js'
+import { JobListQuery } from './dto/job-list.dto.js'
 import { ClaimJobBody, HeartbeatBody } from './dto/lease.dto.js'
 import { SubmitJobBody, type SubmitJobResponse } from './dto/submit-job.dto.js'
 import { WorkerAuthGuard } from './guard/worker-auth.guard.js'
@@ -41,7 +45,16 @@ interface AuthenticatedWorker {
 @Controller('admin/pipeline')
 @UseGuards(AdminAuthGuard)
 export class PipelineController {
-  constructor(private readonly pipelineService: PipelineService) {}
+  constructor(
+    private readonly pipelineService: PipelineService,
+    private readonly failureService: PipelineFailureService,
+  ) {}
+
+  /** 관리자 잡 목록(영상 1개 = 1행, 최신 50건). status = all(기본)·active·failed */
+  @Get('jobs')
+  getJobList(@Query() query: JobListQuery): Promise<AdminJobListResponse> {
+    return this.pipelineService.getJobList(query.status)
+  }
 
   /** 전사 잡 제출. 새로 만들면 201, 같은 job_key 잡이 이미 있으면 200과 기존 jobKey */
   @Post('jobs')
@@ -52,6 +65,13 @@ export class PipelineController {
     const result = await this.pipelineService.submitJob(body)
     response.status(result.created ? HttpStatus.CREATED : HttpStatus.OK)
     return result
+  }
+
+  /** FAILED 잡 재시도(CLI jobs:retry와 같은 로직). 200 새 세대 · 409 FAILED가 아님(없음 포함) */
+  @Post('jobs/:jobKey/retry')
+  @HttpCode(HttpStatus.OK)
+  retryJob(@Param('jobKey') jobKey: string): Promise<AdminJobRetryResponse> {
+    return this.failureService.retryJob(jobKey)
   }
 }
 

@@ -1,15 +1,21 @@
-// 실제 AppModule 배선에서 PipelineRepository만 가짜로 바꿔(overrideProvider) POST /admin/pipeline/jobs의 인증·검증·상태 코드를 확인한다.
+// 실제 AppModule 배선에서 PipelineRepository·DiscoveryVideoService만 가짜로 바꿔(overrideProvider) /admin/pipeline/jobs(제출·목록·재시도)의
+// 인증·검증·상태 코드를 확인한다. 목록 필터·묶음 규칙은 test/db/pipeline-job-list.db.test.ts, 재시도 트랜잭션은 pipeline-failure.db.test.ts.
 // 합성 관리자 자격증명으로 실제 로그인해 받은 세션 토큰을 보낸다. 실제 PG 동시성·트랜잭션은 test/db.
 import type { INestApplication } from '@nestjs/common'
 import { Test } from '@nestjs/testing'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { AppModule } from '../../src/app.module.js'
+import { DiscoveryVideoService } from '../../src/modules/discovery/discovery.service.js'
+import type { VideoJobListRow } from '../../src/modules/pipeline/domain/job-list.js'
 import {
   type NewJob,
   PipelineRepository,
 } from '../../src/modules/pipeline/repository/pipeline.repository.js'
 
 const insertQueuedJob = vi.fn<(job: NewJob) => Promise<boolean>>()
+const listVideoJobs = vi.fn<PipelineRepository['listVideoJobs']>()
+const retryFailedJob = vi.fn<PipelineRepository['retryFailedJob']>()
+const findVideoTitles = vi.fn<DiscoveryVideoService['findVideoTitles']>()
 
 let app: INestApplication
 let jobsUrl: URL
@@ -22,7 +28,9 @@ beforeAll(async () => {
   vi.stubEnv('ADMIN_PASSWORD', 'synthetic-password-0001')
   const moduleRef = await Test.createTestingModule({ imports: [AppModule] })
     .overrideProvider(PipelineRepository)
-    .useValue({ insertQueuedJob })
+    .useValue({ insertQueuedJob, listVideoJobs, retryFailedJob })
+    .overrideProvider(DiscoveryVideoService)
+    .useValue({ findVideoTitles })
     .compile()
   app = moduleRef.createNestApplication({ logger: false })
   await app.listen(0, '127.0.0.1')
@@ -38,6 +46,9 @@ beforeAll(async () => {
 
 beforeEach(() => {
   insertQueuedJob.mockReset()
+  listVideoJobs.mockReset()
+  retryFailedJob.mockReset()
+  findVideoTitles.mockReset()
 })
 
 afterAll(async () => {
@@ -86,6 +97,114 @@ describe('POST /admin/pipeline/jobs', () => {
     expect(insertQueuedJob).not.toHaveBeenCalled()
   })
 })
+
+describe('GET /admin/pipeline/jobs', () => {
+  it('관리자 세션이 없으면 401이고 저장소를 부르지 않는다', async () => {
+    const response = await fetch(jobsUrl)
+    expect(response.status).toBe(401)
+    expect(listVideoJobs).not.toHaveBeenCalled()
+  })
+
+  it('status 필터를 저장소 상태 조건으로 넘기고 영상 1행 계약(제목 없으면 null)으로 응답한다(no-store)', async () => {
+    const row: VideoJobListRow = {
+      videoId: 'Synth_vid-1',
+      transcribe: {
+        jobKey: 'transcribe-Synth_vid-1-large-v3',
+        state: 'COMPLETED',
+        attempt: 1,
+        failureKind: null,
+        failureStage: null,
+        updatedAt: new Date('2026-12-10T00:00:00.000Z'),
+      },
+      summarize: {
+        jobKey: 'summarize-Synth_vid-1-large-v3--gemma4%3A12b',
+        state: 'FAILED',
+        attempt: 3,
+        failureKind: 'attempts-exhausted',
+        failureStage: null,
+        updatedAt: new Date('2026-12-10T01:00:00.000Z'),
+      },
+    }
+    listVideoJobs.mockResolvedValue([row])
+    findVideoTitles.mockResolvedValue(new Map())
+
+    const response = await list('?status=failed')
+    expect(response.status).toBe(200)
+    expect(response.headers.get('cache-control')).toBe('no-store')
+    expect(listVideoJobs).toHaveBeenCalledExactlyOnceWith(['FAILED'], 50)
+    expect(findVideoTitles).toHaveBeenCalledExactlyOnceWith(['Synth_vid-1'])
+    expect(await response.json()).toEqual({
+      items: [
+        {
+          videoId: 'Synth_vid-1',
+          title: null,
+          transcribe: {
+            jobKey: 'transcribe-Synth_vid-1-large-v3',
+            state: 'COMPLETED',
+            attempt: 1,
+            failureKind: null,
+            failureStage: null,
+          },
+          summarize: {
+            jobKey: 'summarize-Synth_vid-1-large-v3--gemma4%3A12b',
+            state: 'FAILED',
+            attempt: 3,
+            failureKind: 'attempts-exhausted',
+            failureStage: null,
+          },
+          updatedAt: '2026-12-10T01:00:00.000Z',
+        },
+      ],
+    })
+  })
+
+  it('status가 없으면 전체(상태 조건 없음)이고, 알 수 없는 status·쿼리는 400이다', async () => {
+    listVideoJobs.mockResolvedValue([])
+    findVideoTitles.mockResolvedValue(new Map())
+    expect((await list('')).status).toBe(200)
+    expect(listVideoJobs).toHaveBeenCalledExactlyOnceWith(null, 50)
+
+    for (const query of ['?status=running', '?limit=10']) {
+      expect((await list(query)).status, query).toBe(400)
+    }
+    expect(listVideoJobs).toHaveBeenCalledOnce()
+  })
+})
+
+describe('POST /admin/pipeline/jobs/:jobKey/retry', () => {
+  const jobKey = 'transcribe-Synth_vid-1-large-v3'
+
+  it('관리자 세션이 없으면 401이고 저장소를 부르지 않는다', async () => {
+    const response = await retry(jobKey, null)
+    expect(response.status).toBe(401)
+    expect(retryFailedJob).not.toHaveBeenCalled()
+  })
+
+  it('FAILED 잡이면 200과 새 세대, FAILED가 아니면(없음 포함) 409다', async () => {
+    retryFailedJob.mockResolvedValueOnce({ jobKey, generation: 2 }).mockResolvedValueOnce(null)
+    const ok = await retry(jobKey)
+    expect(ok.status).toBe(200)
+    expect(await ok.json()).toEqual({ jobKey, generation: 2 })
+
+    const rejected = await retry(jobKey)
+    expect(rejected.status).toBe(409)
+    expect(await rejected.json()).toMatchObject({
+      statusCode: 409,
+      message: `FAILED 상태의 잡이 아닙니다(없거나 다른 상태): ${jobKey}`,
+    })
+  })
+})
+
+function list(query: string) {
+  return fetch(`${jobsUrl}${query}`, { headers: { authorization: `Bearer ${sessionToken}` } })
+}
+
+function retry(jobKey: string, token: string | null = sessionToken) {
+  return fetch(new URL(`/admin/pipeline/jobs/${jobKey}/retry`, jobsUrl), {
+    method: 'POST',
+    headers: token === null ? {} : { authorization: `Bearer ${token}` },
+  })
+}
 
 function submit(body: unknown, token: string | null = sessionToken) {
   return fetch(jobsUrl, {

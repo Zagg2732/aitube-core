@@ -1,0 +1,53 @@
+// 관리자 잡 목록(영상 1개 = 1행) 규칙. 응답 계약은 @aitube/contracts pipeline.ts다.
+import type { AdminJob, AdminJobFilter, AdminJobState, AdminVideoJobs } from '@aitube/contracts'
+
+/** 저장소가 읽은 잡 하나(응답 필드와 마지막 변경 시각) */
+export interface JobListEntry extends AdminJob {
+  updatedAt: Date
+}
+
+/** 저장소가 읽은 영상 한 행: 종류별 마지막 변경 잡 */
+export interface VideoJobListRow {
+  videoId: string
+  transcribe: JobListEntry
+  summarize: JobListEntry | null
+}
+
+export const ADMIN_JOB_FILTERS = [
+  'all',
+  'active',
+  'failed',
+] as const satisfies readonly AdminJobFilter[]
+
+/** 필터마다 영상의 잡 중 하나가 가져야 하는 상태. null이면 제한 없음 */
+export const ADMIN_JOB_FILTER_STATES: Record<AdminJobFilter, readonly AdminJobState[] | null> = {
+  all: null,
+  active: ['QUEUED', 'RUNNING'],
+  failed: ['FAILED'],
+}
+
+/** 목록 한 행 응답. 마지막 변경 시각은 두 잡 중 늦은 쪽이다 */
+export function toAdminVideoJobs(row: VideoJobListRow, title: string | null): AdminVideoJobs {
+  const { transcribe, summarize } = row
+  const updatedAt =
+    summarize !== null && summarize.updatedAt > transcribe.updatedAt
+      ? summarize.updatedAt
+      : transcribe.updatedAt
+  return {
+    videoId: row.videoId,
+    title,
+    transcribe: toAdminJob(transcribe),
+    summarize: summarize === null ? null : toAdminJob(summarize),
+    updatedAt: updatedAt.toISOString(),
+  }
+}
+
+function toAdminJob(entry: JobListEntry): AdminJob {
+  return {
+    jobKey: entry.jobKey,
+    state: entry.state,
+    attempt: entry.attempt,
+    failureKind: entry.failureKind,
+    failureStage: entry.failureStage,
+  }
+}

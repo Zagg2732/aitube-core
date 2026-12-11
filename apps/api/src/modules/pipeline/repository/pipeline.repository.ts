@@ -2,6 +2,7 @@ import type {
   DispatchPayload,
   JobFailureKind,
   JobFailureStage,
+  JobKind,
   NormalizedTranscript,
 } from '@aitube/job-contracts'
 import { Inject, Injectable } from '@nestjs/common'
@@ -22,8 +23,15 @@ import {
 import { type Database, DB } from '../../../common/database/database.module.js'
 import { DbWriteError, dbWrite, pgErrorCode } from '../../../common/database/db-write.js'
 import type { FailureState } from '../domain/failure.js'
+import type { VideoJobListRow } from '../domain/job-list.js'
 import type { ClaimState } from '../domain/lease.js'
-import { dispatchOutbox, jobs, transcriptRevisions, workers } from '../schema/pipeline.schema.js'
+import {
+  dispatchOutbox,
+  type JobState,
+  jobs,
+  transcriptRevisions,
+  workers,
+} from '../schema/pipeline.schema.js'
 
 export type NewJob = Pick<typeof jobs.$inferInsert, 'jobKey' | 'kind' | 'videoId' | 'params'>
 
@@ -333,6 +341,56 @@ export class PipelineRepository {
   }
 
   /**
+   * 관리자 잡 목록(영상 1개 = 1행). 전사 잡이 있는 영상마다 종류별 마지막 변경 잡(전사·요약)을 묶어, 두 잡 중 늦은 변경 시각
+   * 최신순으로 limit건을 준다. states가 있으면 두 잡 중 하나라도 그 상태인 영상만 준다.
+   * 요약 잡은 전사 complete에서만 만들어지므로 요약 잡만 있는 영상은 없다.
+   */
+  async listVideoJobs(
+    states: readonly JobState[] | null,
+    limit: number,
+  ): Promise<VideoJobListRow[]> {
+    const transcribe = selectLatestJobPerVideo(this.#db, 'transcribe')
+    const summarize = selectLatestJobPerVideo(this.#db, 'summarize')
+    const rows = await dbWrite(getTableName(jobs), '잡 목록 조회', () =>
+      this.#db
+        .select({
+          videoId: transcribe.videoId,
+          transcribe: {
+            jobKey: transcribe.jobKey,
+            state: transcribe.state,
+            attempt: transcribe.attempt,
+            failureKind: transcribe.failureKind,
+            failureStage: transcribe.failureStage,
+            updatedAt: transcribe.updatedAt,
+          },
+          summarize: {
+            jobKey: summarize.jobKey,
+            state: summarize.state,
+            attempt: summarize.attempt,
+            failureKind: summarize.failureKind,
+            failureStage: summarize.failureStage,
+            updatedAt: summarize.updatedAt,
+          },
+        })
+        .from(transcribe)
+        .leftJoin(summarize, eq(summarize.videoId, transcribe.videoId))
+        .where(
+          states === null
+            ? undefined
+            : or(inArray(transcribe.state, states), inArray(summarize.state, states)),
+        )
+        .orderBy(
+          desc(sql`GREATEST(${transcribe.updatedAt}, ${summarize.updatedAt})`),
+          asc(transcribe.videoId),
+        )
+        .limit(limit),
+    )
+    // 전사 쪽은 NOT NULL 열이다(drizzle은 서브쿼리 from의 열을 nullable로 추론한다). 요약 쪽은 left join이라 짝이 없으면
+    // drizzle이 객체 전체를 null로 준다
+    return rows as VideoJobListRow[]
+  }
+
+  /**
    * reconciler 고아 후보(관찰한 job_key·세대). 비종료(QUEUED·RUNNING)이고 now 기준 lease가 무효(없음·만료·절대 기한 경과)이며,
    * 마지막 변경이 staleBefore 이전이고, 미발행 outbox 행이 없는 잡(relay가 곧 발행할 잡은 제외)을 오래된 순으로 준다.
    */
@@ -533,4 +591,22 @@ function isUnchangedOrphan(observed: DispatchPayload, at: Date): SQL {
 /** 트랜잭션 콜백 안의 publish 실패 표시(DB 오류와 구분해 원래 오류를 그대로 다시 던진다) */
 class PublishFailure {
   constructor(readonly error: unknown) {}
+}
+
+/** 영상마다 그 종류의 마지막 변경 잡 하나(같은 시각이면 job_key 순). 별칭은 잡 종류다 */
+function selectLatestJobPerVideo(db: Database, kind: JobKind) {
+  return db
+    .selectDistinctOn([jobs.videoId], {
+      videoId: jobs.videoId,
+      jobKey: jobs.jobKey,
+      state: jobs.state,
+      attempt: jobs.attempt,
+      failureKind: jobs.failureKind,
+      failureStage: jobs.failureStage,
+      updatedAt: jobs.updatedAt,
+    })
+    .from(jobs)
+    .where(eq(jobs.kind, kind))
+    .orderBy(jobs.videoId, desc(jobs.updatedAt), asc(jobs.jobKey))
+    .as(`${kind}_job`)
 }

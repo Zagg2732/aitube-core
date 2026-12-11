@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto'
+import type { AdminJobFilter, AdminJobListResponse, AdminJobRetryResponse } from '@aitube/contracts'
 import {
   ATTEMPTS_EXHAUSTED_FAILURE_KIND,
   type ClaimGranted,
@@ -33,6 +34,7 @@ import {
 import {
   BadRequestException,
   type BeforeApplicationShutdown,
+  ConflictException,
   HttpException,
   Inject,
   Injectable,
@@ -55,6 +57,7 @@ import {
 } from './client/job-queue.client.js'
 import { type CompleteDecision, decideComplete } from './domain/completion.js'
 import { decideFail, type FailDecision } from './domain/failure.js'
+import { ADMIN_JOB_FILTER_STATES, toAdminVideoJobs } from './domain/job-list.js'
 import {
   type ClaimDecision,
   type Clock,
@@ -120,9 +123,15 @@ const MAX_LOGGED_ISSUES = 5
 /** summarize 잡의 job_key 접두사(summarizeJobKey). jobs_params_check가 접두사와 잡 종류를 맞춰 둔다 */
 const SUMMARIZE_JOB_KEY_PREFIX = 'summarize-'
 
+/** 관리자 잡 목록의 최대 영상 수 */
+const ADMIN_JOB_LIST_LIMIT = 50
+
 @Injectable()
 export class PipelineService {
-  constructor(private readonly repository: PipelineRepository) {}
+  constructor(
+    private readonly repository: PipelineRepository,
+    private readonly videos: DiscoveryVideoService,
+  ) {}
 
   /**
    * 전사 잡을 제출한다. 같은 영상·모델은 같은 job_key라 한 번만 만든다.
@@ -138,6 +147,16 @@ export class PipelineService {
       params,
     })
     return { jobKey, created }
+  }
+
+  /** 관리자 잡 목록: 영상 1개 = 1행, 마지막 변경 최신순 최대 50건. 제목은 discovery가 수집한 영상만 있다 */
+  async getJobList(filter: AdminJobFilter): Promise<AdminJobListResponse> {
+    const rows = await this.repository.listVideoJobs(
+      ADMIN_JOB_FILTER_STATES[filter],
+      ADMIN_JOB_LIST_LIMIT,
+    )
+    const titles = await this.videos.findVideoTitles(rows.map((row) => row.videoId))
+    return { items: rows.map((row) => toAdminVideoJobs(row, titles.get(row.videoId) ?? null)) }
   }
 }
 
@@ -580,8 +599,11 @@ export class PipelineCompletionService {
   }
 }
 
-/** 재시도 입력 오류(출력해도 안전한 메시지만) */
-export class JobRetryError extends Error {}
+/**
+ * 재시도 거절(출력해도 안전한 메시지만). CLI는 메시지를, 관리자 HTTP는 409를 낸다: 목록이 오래됐거나(다른 재시도·CLI가 먼저 처리)
+ * 버튼을 두 번 누른 경우다
+ */
+export class JobRetryError extends ConflictException {}
 
 /**
  * 잡 실패 종료: 워커 fail(ROLE=api 내부 API, complete와 같은 lease fencing)과 운영자 CLI(jobs:failed·jobs:retry).
@@ -650,6 +672,11 @@ export class PipelineFailureService {
       throw new JobRetryError(`FAILED 상태의 잡이 아닙니다(없거나 다른 상태): ${jobKey}`)
     }
     return retried.generation
+  }
+
+  /** 관리자 재시도: retryFailedJob(CLI jobs:retry와 같은 로직)의 결과를 응답 형태로 준다. FAILED가 아니면 409 */
+  async retryJob(jobKey: string): Promise<AdminJobRetryResponse> {
+    return { jobKey, generation: await this.retryFailedJob(jobKey) }
   }
 }
 

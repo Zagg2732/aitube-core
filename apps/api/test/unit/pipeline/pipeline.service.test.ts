@@ -1,8 +1,10 @@
-// PipelineService 제출 단위 테스트. 실제 모듈 배선(DatabaseModule·PipelineModule)에서 리포지토리만 가짜로 바꾼다(DB 접속 없음).
+// PipelineService 제출·관리자 목록 단위 테스트. 실제 모듈 배선(DatabaseModule·PipelineModule)에서 리포지토리만 가짜로 바꾼다(DB 접속 없음).
 // 실제 PG 트랜잭션·동시성은 test/db/pipeline.repository.db.test.ts.
 import { Test, type TestingModule } from '@nestjs/testing'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DatabaseModule } from '../../../src/common/database/database.module.js'
+import { DiscoveryVideoService } from '../../../src/modules/discovery/discovery.service.js'
+import type { VideoJobListRow } from '../../../src/modules/pipeline/domain/job-list.js'
 import { PipelineModule } from '../../../src/modules/pipeline/pipeline.module.js'
 import { PipelineService } from '../../../src/modules/pipeline/pipeline.service.js'
 import {
@@ -11,14 +13,20 @@ import {
 } from '../../../src/modules/pipeline/repository/pipeline.repository.js'
 
 const insertQueuedJob = vi.fn<(job: NewJob) => Promise<boolean>>()
+const listVideoJobs = vi.fn<PipelineRepository['listVideoJobs']>()
+const findVideoTitles = vi.fn<DiscoveryVideoService['findVideoTitles']>()
 let moduleRef: TestingModule
 let service: PipelineService
 
 beforeEach(async () => {
   insertQueuedJob.mockReset()
+  listVideoJobs.mockReset()
+  findVideoTitles.mockReset()
   moduleRef = await Test.createTestingModule({ imports: [DatabaseModule, PipelineModule] })
     .overrideProvider(PipelineRepository)
-    .useValue({ insertQueuedJob })
+    .useValue({ insertQueuedJob, listVideoJobs })
+    .overrideProvider(DiscoveryVideoService)
+    .useValue({ findVideoTitles })
     .compile()
   service = moduleRef.get(PipelineService)
 })
@@ -40,3 +48,33 @@ describe('전사 잡 제출(PipelineService.submitJob)', () => {
     })
   })
 })
+
+describe('관리자 잡 목록(PipelineService.getJobList)', () => {
+  it('진행 중 필터는 QUEUED·RUNNING 조건으로 50건을 읽고, 수집한 영상만 제목을 붙인다', async () => {
+    listVideoJobs.mockResolvedValue([row('Synth_vid-1'), row('Synth_vid-2')])
+    findVideoTitles.mockResolvedValue(new Map([['Synth_vid-2', '합성 제목']]))
+
+    const result = await service.getJobList('active')
+
+    expect(listVideoJobs).toHaveBeenCalledExactlyOnceWith(['QUEUED', 'RUNNING'], 50)
+    expect(result.items.map((item) => [item.videoId, item.title])).toEqual([
+      ['Synth_vid-1', null],
+      ['Synth_vid-2', '합성 제목'],
+    ])
+  })
+})
+
+function row(videoId: string): VideoJobListRow {
+  return {
+    videoId,
+    transcribe: {
+      jobKey: `transcribe-${videoId}-large-v3`,
+      state: 'RUNNING',
+      attempt: 1,
+      failureKind: null,
+      failureStage: null,
+      updatedAt: new Date('2026-12-10T00:00:00.000Z'),
+    },
+    summarize: null,
+  }
+}

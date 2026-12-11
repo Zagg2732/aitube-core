@@ -235,6 +235,24 @@ describe('Postgres 쓰기 오류', () => {
     expect((error as Error).message).toBe('Postgres channel_videos upsert 실패(코드 23503)')
     expect((error as Error).cause).toBeUndefined()
   })
+
+  it('제목 일괄 조회(관리자 잡 목록)도 DB 연결 실패를 SQL·영상 ID·cause 없는 오류로 바꾼다', async () => {
+    // 닫힌 루프백 포트: 연결 거부(ECONNREFUSED)
+    const unreachable = new pg.Pool({ connectionString: 'postgres://synthetic@127.0.0.1:1/none' })
+    try {
+      const error = await new DiscoveryRepository(drizzle(unreachable))
+        .findVideoTitles(['Secret_vid1'])
+        .catch((caught: Error) => caught)
+
+      expect(error).toBeInstanceOf(DbWriteError)
+      expect((error as Error).message).toBe(
+        'Postgres channel_videos 제목 조회 실패(코드 ECONNREFUSED)',
+      )
+      expect((error as Error).cause).toBeUndefined()
+    } finally {
+      await unreachable.end()
+    }
+  })
 })
 
 describe('수집 시각 대응(Mongo 원본 ↔ Postgres)', () => {

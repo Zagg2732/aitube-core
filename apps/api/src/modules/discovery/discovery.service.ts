@@ -380,7 +380,7 @@ export class DiscoveryService {
   }
 }
 
-/** 다른 기능(pipeline 요약 잡 입력)에 공개하는 수집 영상 조회(Postgres만) */
+/** 다른 기능(pipeline 요약 잡 입력·관리자 잡 목록)에 공개하는 수집 영상 조회(Postgres만) */
 @Injectable()
 export class DiscoveryVideoService {
   constructor(private readonly repository: DiscoveryRepository) {}
@@ -388,6 +388,11 @@ export class DiscoveryVideoService {
   /** 수집한 영상의 제목. 수집하지 않은 영상(수동 제출 등)이면 null */
   findVideoTitle(videoId: string): Promise<string | null> {
     return this.repository.findVideoTitle(videoId)
+  }
+
+  /** 수집한 영상들의 제목(영상 ID → 제목, pipeline 관리자 잡 목록). 수집하지 않은 영상은 빠진다 */
+  findVideoTitles(videoIds: readonly string[]): Promise<Map<string, string>> {
+    return this.repository.findVideoTitles(videoIds)
   }
 }
 

@@ -5,9 +5,9 @@ import { JobListRefreshButton } from '@/features/pipeline/components/JobListRefr
 import { JobSubmitForm } from '@/features/pipeline/components/JobSubmitForm'
 import { parseJobFilter } from '@/features/pipeline/model/job-filter'
 import { ADMIN_LOGIN_PATH, requireAdminToken } from '@/lib/admin-session'
-import { retryJobAction, submitJobAction } from './actions'
+import { rerunJobAction, retryJobAction, submitJobAction } from './actions'
 
-/** 관리자 잡 화면: 영상 링크 제출 + 영상별 전사·요약 잡 목록(필터·재시도). 폴링 없이 새로고침·변이 후 갱신 */
+/** 관리자 영상 처리 화면: 영상 링크 제출 + 영상별 전사·요약 목록(필터·재시도·재전사). 폴링 없이 새로고침·변이 후 갱신 */
 export default async function JobsPage({ searchParams }: PageProps<'/admin/jobs'>) {
   const filter = parseJobFilter((await searchParams).status)
   const result = await fetchJobList(await requireAdminToken(), filter)
@@ -21,7 +21,12 @@ export default async function JobsPage({ searchParams }: PageProps<'/admin/jobs'
         <JobListRefreshButton />
       </div>
       <JobSubmitForm action={submitJobAction} />
-      <JobList result={result} filter={filter} retryAction={retryJobAction} />
+      <JobList
+        result={result}
+        filter={filter}
+        retryAction={retryJobAction}
+        rerunAction={rerunJobAction}
+      />
     </div>
   )
 }

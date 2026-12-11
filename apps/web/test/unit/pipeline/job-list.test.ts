@@ -7,21 +7,23 @@ import type { JobFormState } from '../../../src/features/pipeline/model/job-form
 
 const VIDEO_ID = 'Ab3_dE-fGhI'
 const UPDATED_AT = '2026-12-11T00:00:00.000Z'
-/** 재시도 결과 폼(id="job-retry")의 속성과 안쪽 마크업, 그 폼으로 제출하는 행 버튼 */
+/** 결과 폼(id="job-retry"·"job-rerun")의 속성과 안쪽 마크업, 그 폼으로 제출하는 행 버튼 */
 const FORM_PATTERN = /<form([^>]*)>(.*?)<\/form>/gs
 const RETRY_BUTTON_PATTERN = /<button[^>]*form="job-retry"[^>]*>/g
+const RERUN_BUTTON_PATTERN = /<button[^>]*form="job-rerun"[^>]*>/g
 /** 문단의 속성과 글자(결과 문구는 태그 없는 글자다) */
 const PARAGRAPH_PATTERN = /<p([^>]*)>([^<]*)<\/p>/g
 
-// 서버 액션 실행 뒤의 재시도 상태를 정적 렌더에서 주려고 useActionState만 바꾼다(나머지는 실제 React)
-const retry = vi.hoisted(() => ({ state: undefined as JobFormState }))
+// 서버 액션 실행 뒤의 폼 상태를 정적 렌더에서 주려고 useActionState만 바꾼다(나머지는 실제 React).
+// 재시도·재전사 폼이 같은 상태를 받으므로 결과 문구는 폼 id로 골라 본다
+const action = vi.hoisted(() => ({ state: undefined as JobFormState }))
 vi.mock('react', async (importOriginal) => ({
   ...(await importOriginal<typeof import('react')>()),
-  useActionState: () => [retry.state, () => {}, false],
+  useActionState: () => [action.state, () => {}, false],
 }))
 
 afterEach(() => {
-  retry.state = undefined
+  action.state = undefined
 })
 
 describe('잡 목록(JobList)', () => {
@@ -66,27 +68,68 @@ describe('잡 목록(JobList)', () => {
     expect(html.match(/시도 \d+회/g)).toHaveLength(1)
   })
 
-  it.each<[string, JobFormState, { status: string; alert: string }]>([
+  it('재전사 버튼은 재전사할 수 있는 행에만 맨 오른쪽 칸에 있고 전사 jobKey를 담아 목록 수준 재전사 폼으로 제출한다', () => {
+    const html = renderList([
+      createRow({ transcribe: createJob('transcribe', { state: 'COMPLETED' }) }),
+      createRow({
+        videoId: 'Zz9_yX-wVuT',
+        transcribe: createJob('transcribe', { jobKey: 'transcribe-running', state: 'RUNNING' }),
+      }),
+    ])
+    const buttons = html.match(RERUN_BUTTON_PATTERN) ?? []
+    expect(buttons).toHaveLength(1)
+    expect(buttons[0]).toContain('name="jobKey"')
+    expect(buttons[0]).toContain('value="transcribe-synthetic"')
+    expect(html).toContain('재전사</button>')
+    expect(html).toContain('재전사</th>')
+  })
+
+  it('2세대부터 상태 뒤에 "N차"를 붙이고 1세대는 그대로 보인다', () => {
+    const html = renderList([
+      createRow({
+        transcribe: createJob('transcribe', { state: 'COMPLETED', generation: 2 }),
+        summarize: createJob('summarize', { state: 'RUNNING', generation: 1 }),
+      }),
+    ])
+    expect(html).toContain('완료 · 2차 · 시도 1회')
+    expect(html).toContain('실행 중 · 시도 1회')
+  })
+
+  it.each<[string, string, JobFormState, { status: string; alert: string }]>([
     [
-      '성공',
+      '재시도 성공',
+      'job-retry',
       { ok: true, message: 'summarize-synthetic: 다시 대기열에 넣었습니다.' },
       { status: 'summarize-synthetic: 다시 대기열에 넣었습니다.', alert: '' },
     ],
     [
-      '409',
+      '재시도 409',
+      'job-retry',
       { ok: false, message: 'summarize-synthetic: 이미 실패 상태가 아니라 재시도하지 않았습니다.' },
       { status: '', alert: 'summarize-synthetic: 이미 실패 상태가 아니라 재시도하지 않았습니다.' },
     ],
+    [
+      '재전사 성공',
+      'job-rerun',
+      { ok: true, message: 'transcribe-synthetic: 재전사를 대기열에 넣었습니다(2차).' },
+      { status: 'transcribe-synthetic: 재전사를 대기열에 넣었습니다(2차).', alert: '' },
+    ],
+    [
+      '재전사 409',
+      'job-rerun',
+      { ok: false, message: 'transcribe-synthetic: 재전사하지 않았습니다.' },
+      { status: '', alert: 'transcribe-synthetic: 재전사하지 않았습니다.' },
+    ],
   ])(
-    '실패 필터에서 재시도(%s) 뒤 그 행이 목록에서 빠져도 결과 문구는 목록 수준 재시도 폼의 해당 역할 요소 안에 남는다',
-    (_label, state, expected) => {
-      retry.state = state
+    '%s 뒤 그 행이 목록에서 빠져도 결과 문구는 목록 수준 폼(%s)의 해당 역할 요소 안에 남는다',
+    (_label, formId, state, expected) => {
+      action.state = state
       const html = renderList([], 'failed')
       expect(html).toContain('해당 조건의 영상이 없습니다.')
-      const retryForm = findRetryFormMarkup(html)
+      const form = findFormMarkup(html, formId)
       expect({
-        status: findRoleTexts(retryForm, 'status'),
-        alert: findRoleTexts(retryForm, 'alert'),
+        status: findRoleTexts(form, 'status'),
+        alert: findRoleTexts(form, 'alert'),
       }).toEqual({ status: [expected.status], alert: [expected.alert] })
     },
   )
@@ -103,6 +146,7 @@ describe('잡 목록(JobList)', () => {
         result: { ok: false, failure: 'unreachable', message: '합성 안내' },
         filter: 'all',
         retryAction: async () => undefined,
+        rerunAction: async () => undefined,
       }),
     )
     expect(html).toContain('role="alert"')
@@ -118,9 +162,9 @@ describe('잡 목록(JobList)', () => {
   })
 })
 
-/** id="job-retry" 폼의 안쪽 마크업(속성 순서 무관). 없으면 빈 문자열 */
-function findRetryFormMarkup(html: string): string {
-  const form = [...html.matchAll(FORM_PATTERN)].find((match) => match[1].includes('id="job-retry"'))
+/** 주어진 id 폼의 안쪽 마크업(속성 순서 무관). 없으면 빈 문자열 */
+function findFormMarkup(html: string, formId: string): string {
+  const form = [...html.matchAll(FORM_PATTERN)].find((match) => match[1].includes(`id="${formId}"`))
   return form?.[2] ?? ''
 }
 
@@ -137,6 +181,7 @@ function renderList(items: AdminVideoJobs[], filter: 'all' | 'failed' = 'all'): 
       result: { ok: true, body: { items } },
       filter,
       retryAction: async () => undefined,
+      rerunAction: async () => undefined,
     }),
   )
 }

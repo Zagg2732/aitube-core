@@ -1,8 +1,16 @@
-import type { AdminJob } from '@aitube/contracts'
+import type { AdminJob, AdminJobState } from '@aitube/contracts'
 import { describe, expect, it } from 'vitest'
-import { formatJobFailure } from '../../../src/features/pipeline/model/job-display'
+import {
+  canRerunTranscribe,
+  formatJobFailure,
+  formatJobState,
+} from '../../../src/features/pipeline/model/job-display'
 import { parseJobFilter, toJobFilterHref } from '../../../src/features/pipeline/model/job-filter'
-import { readRetryJobForm, readSubmitJobForm } from '../../../src/features/pipeline/model/job-forms'
+import {
+  readRerunJobForm,
+  readRetryJobForm,
+  readSubmitJobForm,
+} from '../../../src/features/pipeline/model/job-forms'
 import { findJobsNavCurrent } from '../../../src/features/pipeline/model/jobs-nav'
 
 const VIDEO_ID = 'Ab3_dE-fGhI'
@@ -52,7 +60,38 @@ describe('실패 표시(formatJobFailure)', () => {
   })
 })
 
-describe('제출·재시도 폼 읽기', () => {
+describe('상태·세대 표시(formatJobState)', () => {
+  it.each<[number, string]>([
+    [1, '완료 · 시도 1회'],
+    [2, '완료 · 2차 · 시도 1회'],
+  ])('%i세대는 "%s"로 보인다', (generation, expected) => {
+    expect(formatJobState(createJob({ state: 'COMPLETED', generation, attempt: 1 }))).toBe(expected)
+  })
+})
+
+describe('재전사 버튼 표시(canRerunTranscribe)', () => {
+  it.each<[AdminJobState, AdminJobState | null, boolean]>([
+    ['COMPLETED', null, true],
+    ['FAILED', null, true],
+    ['COMPLETED', 'COMPLETED', true],
+    ['COMPLETED', 'FAILED', true],
+    ['QUEUED', null, false],
+    ['RUNNING', null, false],
+    ['COMPLETED', 'QUEUED', false],
+    ['COMPLETED', 'RUNNING', false],
+  ])('전사 %s·요약 %s이면 %s', (transcribe, summarize, expected) => {
+    const item = {
+      videoId: VIDEO_ID,
+      title: null,
+      transcribe: createJob({ state: transcribe }),
+      summarize: summarize === null ? null : createJob({ state: summarize }),
+      updatedAt: '2026-12-11T00:00:00.000Z',
+    }
+    expect(canRerunTranscribe(item)).toBe(expected)
+  })
+})
+
+describe('제출·재시도·재전사 폼 읽기', () => {
   it('제출 폼은 링크에서 뽑은 영상 ID를 돌려주고, 못 뽑으면 안내를 돌려준다', () => {
     expect(readSubmitJobForm(createForm({ video: `https://youtu.be/${VIDEO_ID}` }))).toEqual({
       ok: true,
@@ -70,6 +109,17 @@ describe('제출·재시도 폼 읽기', () => {
       jobKey: 'transcribe-x',
     })
     expect(readRetryJobForm(createForm({}))).toMatchObject({ ok: false })
+  })
+
+  it('재전사 폼은 jobKey를 그대로 돌려주고, 비어 있으면 안내를 돌려준다', () => {
+    expect(readRerunJobForm(createForm({ jobKey: 'transcribe-x' }))).toEqual({
+      ok: true,
+      jobKey: 'transcribe-x',
+    })
+    expect(readRerunJobForm(createForm({ jobKey: '' }))).toEqual({
+      ok: false,
+      message: '재전사할 항목을 알 수 없습니다.',
+    })
   })
 })
 

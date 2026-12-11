@@ -2,6 +2,7 @@ import 'server-only'
 import type {
   AdminJobFilter,
   AdminJobListResponse,
+  AdminJobRerunResponse,
   AdminJobRetryResponse,
   SubmitJobRequest,
   SubmitJobResponse,
@@ -21,6 +22,13 @@ const RETRY_JOB_MESSAGES: ApiMessages = {
   // 이미 다시 대기했거나 없는 잡: 호출 측이 목록을 갱신해 현재 상태를 보여준다
   byStatus: {
     [HttpStatus.CONFLICT]: '이미 실패 상태가 아니라 재시도하지 않았습니다. 목록을 갱신했습니다.',
+  },
+}
+const RERUN_JOB_MESSAGES: ApiMessages = {
+  // 없는 키, 끝나지 않은 전사, 진행 중인 요약: 호출 측이 목록을 갱신해 현재 상태를 보여준다
+  byStatus: {
+    [HttpStatus.CONFLICT]:
+      '완료·실패한 전사가 아니거나 요약이 진행 중이라 재전사하지 않았습니다. 목록을 갱신했습니다.',
   },
 }
 
@@ -50,5 +58,17 @@ export function saveJobRetry(
     token,
     { path: `${JOBS_API_PATH}/${encodeURIComponent(jobKey)}/retry`, method: 'POST' },
     RETRY_JOB_MESSAGES,
+  )
+}
+
+/** POST /admin/pipeline/jobs/:jobKey/rerun. 재시도와 같은 이유로 jobKey를 경로 조각으로 한 번 인코딩한다 */
+export function saveJobRerun(
+  token: string,
+  jobKey: string,
+): Promise<ApiResult<AdminJobRerunResponse>> {
+  return requestAdminApi(
+    token,
+    { path: `${JOBS_API_PATH}/${encodeURIComponent(jobKey)}/rerun`, method: 'POST' },
+    RERUN_JOB_MESSAGES,
   )
 }

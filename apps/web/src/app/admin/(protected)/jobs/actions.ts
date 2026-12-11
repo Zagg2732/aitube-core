@@ -1,12 +1,17 @@
 'use server'
 
-// 관리자 잡 화면 전용 서버 액션(제출·재시도). 서버 액션은 POST만 받고, Next가 Origin과 Host가 다르면 거부한다.
+// 관리자 영상 처리 화면 전용 서버 액션(제출·재시도·재전사). 서버 액션은 POST만 받고, Next가 Origin과 Host가 다르면 거부한다.
 import 'server-only'
 import { revalidatePath } from 'next/cache'
 import { redirect } from 'next/navigation'
-import { saveJobRetry, saveTranscribeJob } from '@/features/pipeline/api/pipeline-jobs'
+import {
+  saveJobRerun,
+  saveJobRetry,
+  saveTranscribeJob,
+} from '@/features/pipeline/api/pipeline-jobs'
 import {
   type JobFormState,
+  readRerunJobForm,
   readRetryJobForm,
   readSubmitJobForm,
 } from '@/features/pipeline/model/job-forms'
@@ -52,4 +57,27 @@ export async function retryJobAction(
   }
   revalidatePath(JOBS_PATH)
   return { ok: true, message: `${form.jobKey}: 다시 대기열에 넣었습니다.` }
+}
+
+export async function rerunJobAction(
+  _state: JobFormState,
+  formData: FormData,
+): Promise<JobFormState> {
+  const token = await requireAdminToken()
+  const form = readRerunJobForm(formData)
+  if (!form.ok) return { ok: false, message: form.message }
+
+  const result = await saveJobRerun(token, form.jobKey)
+  if (!result.ok) {
+    if (result.failure === 'unauthorized') redirect(ADMIN_LOGIN_PATH)
+    // 409(끝나지 않은 전사·진행 중인 요약)는 다른 곳에서 상태가 바뀐 것이라 목록을 현재 상태로 다시 그린다
+    const isNotRerunnable = result.failure === 'http' && result.status === HttpStatus.CONFLICT
+    if (isNotRerunnable) revalidatePath(JOBS_PATH)
+    return { ok: false, message: `${form.jobKey}: ${result.message}` }
+  }
+  revalidatePath(JOBS_PATH)
+  return {
+    ok: true,
+    message: `${form.jobKey}: 재전사를 대기열에 넣었습니다(${result.body.generation}차).`,
+  }
 }

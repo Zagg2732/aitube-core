@@ -1,12 +1,18 @@
 import type {
   AdminJobListResponse,
+  AdminJobRerunResponse,
   AdminJobRetryResponse,
   SubmitJobResponse,
 } from '@aitube/contracts'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { retryJobAction, submitJobAction } from '../../../src/app/admin/(protected)/jobs/actions'
+import {
+  rerunJobAction,
+  retryJobAction,
+  submitJobAction,
+} from '../../../src/app/admin/(protected)/jobs/actions'
 import {
   fetchJobList,
+  saveJobRerun,
   saveJobRetry,
   saveTranscribeJob,
 } from '../../../src/features/pipeline/api/pipeline-jobs'
@@ -20,6 +26,9 @@ const SUMMARIZE_KEY = `summarize-${VIDEO_ID}-large-v3--synthetic%3Amodel`
 const LIST: AdminJobListResponse = { items: [] }
 const RETRIED: AdminJobRetryResponse = { jobKey: SUMMARIZE_KEY, generation: 2 }
 const NOT_FAILED_MESSAGE = '이미 실패 상태가 아니라 재시도하지 않았습니다. 목록을 갱신했습니다.'
+const RERUN: AdminJobRerunResponse = { jobKey: TRANSCRIBE_KEY, generation: 2 }
+const NOT_RERUNNABLE_MESSAGE =
+  '완료·실패한 전사가 아니거나 요약이 진행 중이라 재전사하지 않았습니다. 목록을 갱신했습니다.'
 
 // 실제 서버 액션을 실행하기 위한 Next 경계만 가짜로 둔다
 const next = vi.hoisted(() => ({
@@ -115,6 +124,34 @@ describe('잡 재시도(saveJobRetry)', () => {
   })
 })
 
+describe('재전사(saveJobRerun)', () => {
+  it('jobKey를 경로 조각으로 한 번 인코딩해 rerun 경로로 POST한다(%3A → %253A)', async () => {
+    vi.stubEnv('API_BASE_URL', BASE_URL)
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(Response.json(RERUN))
+    vi.stubGlobal('fetch', fetchMock)
+
+    expect(await saveJobRerun(TOKEN, SUMMARIZE_KEY)).toEqual({ ok: true, body: RERUN })
+    const [url, init] = fetchMock.mock.calls[0]
+    expect(String(url)).toBe(
+      `${BASE_URL}/admin/pipeline/jobs/summarize-${VIDEO_ID}-large-v3--synthetic%253Amodel/rerun`,
+    )
+    expect(init?.method).toBe('POST')
+  })
+
+  it('409는 재전사할 수 없다는 안내로 돌려준다', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn<typeof fetch>().mockResolvedValue(new Response('{}', { status: 409 })),
+    )
+    expect(await saveJobRerun(TOKEN, TRANSCRIBE_KEY)).toEqual({
+      ok: false,
+      failure: 'http',
+      status: 409,
+      message: NOT_RERUNNABLE_MESSAGE,
+    })
+  })
+})
+
 describe('제출 서버 액션(submitJobAction)', () => {
   it.each([
     [201, true, `${VIDEO_ID} 전사를 요청했습니다.`],
@@ -206,6 +243,53 @@ describe('재시도 서버 액션(retryJobAction)', () => {
     )
     next.token = undefined
     await expect(retryJobAction(undefined, createForm({ jobKey: SUMMARIZE_KEY }))).rejects.toThrow(
+      'redirect:/admin/login',
+    )
+    expect(next.revalidatePath).not.toHaveBeenCalled()
+  })
+})
+
+describe('재전사 서버 액션(rerunJobAction)', () => {
+  it('성공하면 어느 전사인지와 새 세대를 담아 안내하고 목록을 다시 그린다', async () => {
+    vi.stubGlobal('fetch', vi.fn<typeof fetch>().mockResolvedValue(Response.json(RERUN)))
+    const result = await rerunJobAction(undefined, createForm({ jobKey: TRANSCRIBE_KEY }))
+    expect(result).toEqual({
+      ok: true,
+      message: `${TRANSCRIBE_KEY}: 재전사를 대기열에 넣었습니다(2차).`,
+    })
+    expect(JSON.stringify(result)).not.toContain(TOKEN)
+    expect(next.revalidatePath.mock.calls).toEqual([['/admin/jobs']])
+  })
+
+  it('409는 안내 문구와 함께 목록을 다시 그리고, 다른 실패는 다시 그리지 않는다', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn<typeof fetch>().mockResolvedValue(new Response('{}', { status: 409 })),
+    )
+    expect(await rerunJobAction(undefined, createForm({ jobKey: TRANSCRIBE_KEY }))).toEqual({
+      ok: false,
+      message: `${TRANSCRIBE_KEY}: ${NOT_RERUNNABLE_MESSAGE}`,
+    })
+    expect(next.revalidatePath.mock.calls).toEqual([['/admin/jobs']])
+
+    next.revalidatePath.mockReset()
+    vi.stubGlobal('fetch', vi.fn<typeof fetch>().mockRejectedValue(new Error('synthetic')))
+    expect(await rerunJobAction(undefined, createForm({ jobKey: TRANSCRIBE_KEY }))).toMatchObject({
+      ok: false,
+    })
+    expect(next.revalidatePath).not.toHaveBeenCalled()
+  })
+
+  it('세션 쿠키가 없거나 API가 401이면 로그인으로 보낸다', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn<typeof fetch>().mockResolvedValue(new Response('{}', { status: 401 })),
+    )
+    await expect(rerunJobAction(undefined, createForm({ jobKey: TRANSCRIBE_KEY }))).rejects.toThrow(
+      'redirect:/admin/login',
+    )
+    next.token = undefined
+    await expect(rerunJobAction(undefined, createForm({ jobKey: TRANSCRIBE_KEY }))).rejects.toThrow(
       'redirect:/admin/login',
     )
     expect(next.revalidatePath).not.toHaveBeenCalled()

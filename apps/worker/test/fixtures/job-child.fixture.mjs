@@ -2,7 +2,7 @@
 // JOB_FIXTURE_MODE대로 동작한다. 부모의 IPC 메시지를 받으면 그 메시지와 받은 환경 변수 이름·Node 시작 옵션·cwd와 그 권한을
 // `<JOB_FIXTURE_PID_FILE>.child`에 쓴다.
 // 환경은 시험이 WORKER_CONFIG의 자식 환경으로 넘긴다.
-//   exit-0: 합성 결과를 IPC로 보내고 잠시 돈 뒤 코드 0 / exit-1: 바로 코드 1(손자는 남겨 둔다)
+//   exit-0: 합성 진행 두 개(오디오 캐시 적중·전사 50%)와 합성 결과를 IPC로 보내고 잠시 돈 뒤 코드 0 / exit-1: 바로 코드 1(손자는 남겨 둔다)
 //   fail-permanent·fail-retryable: 실패 kind·단계 메시지(영구 video-unavailable / 재시도 transcription-failed)를 IPC로 보내고 코드 1
 //   hang: 끝나지 않음(SIGTERM이면 기본 동작으로 죽음) / ignore-sigterm: 자식·손자 모두 SIGTERM 무시
 import { spawn } from 'node:child_process'
@@ -30,6 +30,8 @@ process.once('message', (message) => {
 
 if (shouldIgnoreSigterm) process.on('SIGTERM', () => {})
 if (mode === 'exit-0') {
+  process.send({ progress: { type: 'audio', source: 'cache' } })
+  process.send({ progress: { type: 'percent', stage: 'transcribe', percent: 50 } })
   process.send({ synthetic: true })
   setTimeout(() => process.exit(0), RUN_MS)
 } else if (mode === 'exit-1') process.exit(1)

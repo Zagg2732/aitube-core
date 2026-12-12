@@ -21,6 +21,11 @@ interface ChildRun {
 }
 
 const VIDEO_ID = 'Synth_vid-1'
+/** 자기 IPC를 닫은 뒤 빌드된 sendJobProgress로 진행을 보내는 자식 */
+const SEND_PROGRESS_CLOSED_FIXTURE = path.resolve(
+  import.meta.dirname,
+  '../../fixtures/send-progress-closed.fixture.mjs',
+)
 const FAILURE_LOG_PATTERN = /kind=[a-z-]+, stage=[a-z-]+/
 const KIND_LOG_PATTERN = /kind=[a-z-]+/
 /** 요약 실행 입력의 합성 제목·문장: 실패 로그에 나오면 안 된다 */
@@ -50,18 +55,42 @@ describe('잡 자식: yt2script 실행기', () => {
   it('요약 실패(Ollama에 없는 모델)는 kind만 알리고 0이 아닌 코드로 끝나며 로그·메시지에 제목·전사 문장이 없다', async () => {
     const run = await runChild(createRequest('summarize', 'large-v3'))
     expect(run.code).toBe(1)
-    expect(run.messages).toEqual([{ failure: { kind: 'tool-missing', stage: null } }])
+    expect(run.messages).toEqual([
+      { progress: { type: 'stage', stage: 'check-model' } },
+      { failure: { kind: 'tool-missing', stage: null } },
+    ])
     expect(run.stderr).toMatch(KIND_LOG_PATTERN)
     expect(run.stderr).not.toContain(SYNTH_TITLE)
     expect(run.stderr).not.toContain(SYNTH_SENTENCE)
   })
 
-  it('yt2script 처리 실패(모델 파일 없음)는 kind·stage만 알리고 0이 아닌 코드로 끝나며 로그·메시지에 모델 경로가 없다', async () => {
+  it('yt2script 처리 실패(모델 파일 없음)는 단계 진행 뒤 kind·stage만 알리고 0이 아닌 코드로 끝나며 로그·메시지에 모델 경로가 없다', async () => {
     const run = await runChild(createRequest('transcribe', 'large-v3'))
     expect(run.code).toBe(1)
-    expect(run.messages).toEqual([{ failure: { kind: 'tool-missing', stage: 'check-model' } }])
+    expect(run.messages).toEqual([
+      { progress: { type: 'stage', stage: 'check-model' } },
+      { failure: { kind: 'tool-missing', stage: 'check-model' } },
+    ])
     expect(run.stderr).toMatch(FAILURE_LOG_PATTERN)
     expect(run.stderr).not.toContain(modelsDir)
+  })
+})
+
+describe('잡 자식: 진행 전송', () => {
+  it('IPC 채널이 닫힌 뒤의 진행 전송은 버리고 자식을 죽이지 않는다', async () => {
+    const child = fork(SEND_PROGRESS_CLOSED_FIXTURE, [], {
+      cwd: dir,
+      env: { PATH: process.env.PATH ?? '' },
+      execArgv: [],
+      stdio: ['ignore', 'ignore', 'pipe', 'ipc'],
+    })
+    let stderr = ''
+    child.stderr?.on('data', (chunk: Buffer) => {
+      stderr += chunk.toString()
+    })
+    const [code] = (await once(child, 'close')) as [number | null]
+    expect(code).toBe(0)
+    expect(stderr).not.toContain('ERR_IPC_CHANNEL_CLOSED')
   })
 })
 

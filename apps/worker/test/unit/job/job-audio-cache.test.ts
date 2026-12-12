@@ -31,10 +31,11 @@ afterEach(() => {
 })
 
 describe('워커 로컬 오디오 파일 캐시(createCachedYtDlp)', () => {
-  it('미적중 시 yt-dlp로 받아 결과를 돌려주고 <cacheDir>/<videoId>/에 원본 오디오(확장자 그대로)와 info.json을 저장한다', async () => {
+  it('미적중 시 다운로드를 알리고 yt-dlp로 받아 결과를 돌려주며 <cacheDir>/<videoId>/에 원본 오디오(확장자 그대로)와 info.json을 저장한다', async () => {
     const fakes = createFakeYtDlp()
+    const reportAudioSource = vi.fn()
     const warn = vi.fn()
-    const cached = createCachedYtDlp(cacheDir, fakes, warn)
+    const cached = createCachedYtDlp(cacheDir, fakes, reportAudioSource, warn)
 
     const videoInfo = await cached.fetchVideoInfo(VIDEO_ID)
     const audioPath = await cached.downloadAudio(VIDEO_ID, workDir)
@@ -43,6 +44,7 @@ describe('워커 로컬 오디오 파일 캐시(createCachedYtDlp)', () => {
     expect(audioPath).toBe(path.join(workDir, AUDIO_FILE_NAME))
     expect(fakes.fetchVideoInfo).toHaveBeenCalledTimes(1)
     expect(fakes.downloadAudio).toHaveBeenCalledTimes(1)
+    expect(reportAudioSource.mock.calls).toEqual([['download']])
     expect(warn).not.toHaveBeenCalled()
 
     // 임시 폴더 없이 <videoId> 폴더 하나만 남고 원본 오디오와 info.json만 들어 있다
@@ -53,18 +55,20 @@ describe('워커 로컬 오디오 파일 캐시(createCachedYtDlp)', () => {
     expect(readFileSync(path.join(entryDir, AUDIO_FILE_NAME))).toEqual(AUDIO_BYTES)
   })
 
-  it('적중 시 yt-dlp를 호출하지 않고 info.json을 돌려주며, 오디오를 잡 작업 폴더로 복사한다(작업 폴더 삭제 후에도 캐시 유지)', async () => {
+  it('적중 시 캐시 적중을 알리고 yt-dlp를 호출하지 않고 info.json을 돌려주며, 오디오를 잡 작업 폴더로 복사한다(작업 폴더 삭제 후에도 캐시 유지)', async () => {
     const entryDir = path.join(cacheDir, VIDEO_ID)
     mkdirSync(entryDir, { recursive: true })
     writeFileSync(path.join(entryDir, 'info.json'), JSON.stringify(VIDEO_INFO))
     writeFileSync(path.join(entryDir, 'audio.m4a'), AUDIO_BYTES)
 
     const fakes = createFakeYtDlp()
-    const cached = createCachedYtDlp(cacheDir, fakes, vi.fn())
+    const reportAudioSource = vi.fn()
+    const cached = createCachedYtDlp(cacheDir, fakes, reportAudioSource, vi.fn())
 
     const videoInfo = await cached.fetchVideoInfo(VIDEO_ID)
     const audioPath = await cached.downloadAudio(VIDEO_ID, workDir)
 
+    expect(reportAudioSource.mock.calls).toEqual([['cache']])
     expect(videoInfo).toEqual(VIDEO_INFO)
     expect(audioPath).toBe(path.join(workDir, 'audio.m4a'))
     expect(readFileSync(audioPath)).toEqual(AUDIO_BYTES)
@@ -96,7 +100,7 @@ describe('워커 로컬 오디오 파일 캐시(createCachedYtDlp)', () => {
       }
 
       const firstFakes = createFakeYtDlp()
-      const firstCached = createCachedYtDlp(cacheDir, firstFakes, vi.fn())
+      const firstCached = createCachedYtDlp(cacheDir, firstFakes, vi.fn(), vi.fn())
       await expect(firstCached.fetchVideoInfo(VIDEO_ID)).resolves.toEqual(VIDEO_INFO)
       await expect(firstCached.downloadAudio(VIDEO_ID, workDir)).resolves.toBe(
         path.join(workDir, AUDIO_FILE_NAME),
@@ -113,7 +117,7 @@ describe('워커 로컬 오디오 파일 캐시(createCachedYtDlp)', () => {
       const secondWorkDir = path.join(dir, 'job-work-second')
       mkdirSync(secondWorkDir)
       const secondFakes = createFakeYtDlp()
-      const secondCached = createCachedYtDlp(cacheDir, secondFakes, vi.fn())
+      const secondCached = createCachedYtDlp(cacheDir, secondFakes, vi.fn(), vi.fn())
       await expect(secondCached.fetchVideoInfo(VIDEO_ID)).resolves.toEqual(VIDEO_INFO)
       const copiedPath = await secondCached.downloadAudio(VIDEO_ID, secondWorkDir)
 
@@ -127,7 +131,7 @@ describe('워커 로컬 오디오 파일 캐시(createCachedYtDlp)', () => {
   it('미적중 저장 시 대상 캐시가 이미 있으면 기존 엔트리를 그대로 두고 임시 폴더만 버리며 결과는 정상 반환한다', async () => {
     const fakes = createFakeYtDlp()
     const warn = vi.fn()
-    const cached = createCachedYtDlp(cacheDir, fakes, warn)
+    const cached = createCachedYtDlp(cacheDir, fakes, vi.fn(), warn)
 
     // fetchVideoInfo 시점에는 미적중
     await expect(cached.fetchVideoInfo(VIDEO_ID)).resolves.toEqual(VIDEO_INFO)
@@ -158,7 +162,7 @@ describe('워커 로컬 오디오 파일 캐시(createCachedYtDlp)', () => {
 
     const fakes = createFakeYtDlp()
     const warn = vi.fn()
-    const cached = createCachedYtDlp(blockedCacheDir, fakes, warn)
+    const cached = createCachedYtDlp(blockedCacheDir, fakes, vi.fn(), warn)
 
     await expect(cached.fetchVideoInfo(VIDEO_ID)).resolves.toEqual(VIDEO_INFO)
     await expect(cached.downloadAudio(VIDEO_ID, workDir)).resolves.toBe(

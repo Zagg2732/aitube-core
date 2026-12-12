@@ -52,6 +52,23 @@ export interface JobChildFailure {
   failure: { kind: string; stage: JobFailureStage | null }
 }
 
+/**
+ * 자식 → 부모 IPC 메시지(진행, 0개 이상, 결과·실패보다 먼저): 부모가 로그 한 줄로 남긴다.
+ * 단계 이름·경계 퍼센트·요청 순번·오디오 출처만 싣는다(경로·도구 출력·본문 없음). 고르는 규칙은 job-progress.ts
+ */
+export type JobProgress =
+  | { type: 'stage'; stage: JobFailureStage }
+  | { type: 'percent'; stage: JobFailureStage; percent: number }
+  | { type: 'attempt'; stage: JobFailureStage; attempt: number; attempts: number }
+  | { type: 'audio'; source: AudioSource }
+
+/** 오디오를 어디서 얻었는지: 로컬 캐시 적중 또는 yt-dlp 다운로드 */
+export type AudioSource = 'cache' | 'download'
+
+export interface JobChildProgress {
+  progress: JobProgress
+}
+
 /** fail로 기록할 영구 실패 */
 interface PermanentFailure {
   kind: PermanentFailureKind
@@ -143,7 +160,11 @@ export class ChildProcessJobRunner implements JobRunner, OnModuleInit {
       execArgv: [],
     })
     let message: JobChildResult | JobChildFailure | undefined
-    child.once('message', (received: JobChildResult | JobChildFailure) => {
+    child.on('message', (received: JobChildResult | JobChildFailure | JobChildProgress) => {
+      if (isJobChildProgress(received)) {
+        this.#logger.log(`${label}: ${describeProgress(received.progress)}`)
+        return
+      }
       message = received
     })
     // 기동 실패(EAGAIN 등)는 'error'로 와서 여기서 던진다
@@ -273,6 +294,29 @@ export class ChildProcessJobRunner implements JobRunner, OnModuleInit {
     } catch (error) {
       this.#logger.warn(`${label}: heartbeat api 클라이언트 오류(${(error as Error).message})`)
     }
+  }
+}
+
+/** 결과 객체는 계약 필드만 있어 progress 키가 없다 */
+function isJobChildProgress(
+  message: JobChildResult | JobChildFailure | JobChildProgress,
+): message is JobChildProgress {
+  return 'progress' in message
+}
+
+/** 로그용 진행 한 줄 */
+function describeProgress(progress: JobProgress): string {
+  switch (progress.type) {
+    case 'stage':
+      return `단계 ${progress.stage}`
+    case 'percent':
+      return `${progress.stage} ${progress.percent}%`
+    case 'attempt':
+      return `${progress.stage} 요청 ${progress.attempt}/${progress.attempts}`
+    case 'audio':
+      return progress.source === 'cache'
+        ? '단계 download-audio(캐시 적중)'
+        : '단계 download-audio(캐시 없음, 다운로드)'
   }
 }
 

@@ -250,6 +250,24 @@ describe('잡 실행기: 자식 프로세스 감독', () => {
   })
 })
 
+describe('자식 진행 로그', () => {
+  it('자식이 IPC로 보낸 진행은 결과로 쓰지 않고 잡 라벨과 함께 부모 Logger 정보 로그로 남긴다', async () => {
+    const log = vi.spyOn(Logger.prototype, 'log').mockImplementation(() => {})
+    const runner = await createFixtureRunner('exit-0')
+    const lease = createLease(FAR_MS, FAR_MS)
+    await expect(runner.run(lease, new AbortController().signal)).resolves.toBe('completed')
+
+    const progressLines = log.mock.calls
+      .map(([message]) => String(message))
+      .filter((message) => message.includes(`job=${lease.jobKey} g${lease.generation}`))
+    expect(progressLines).toHaveLength(2)
+    expect(progressLines[0]).toContain('캐시 적중')
+    expect(progressLines[1]).toContain('transcribe')
+    expect(progressLines[1]).toContain('50%')
+    expect(complete.mock.calls[0][1].result).toEqual(FIXTURE_RESULT)
+  })
+})
+
 describe('결과 제출: 자식 결과와 complete', () => {
   it('자식이 돌려준 결과를 lease 값·digest와 함께 complete로 보내고 200이면 반환한다', async () => {
     const runner = await createFixtureRunner('exit-0')

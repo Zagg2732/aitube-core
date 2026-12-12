@@ -14,6 +14,7 @@ import {
 } from 'node:fs/promises'
 import path from 'node:path'
 import type { DownloadAudio, FetchVideoInfo, StageProgress, VideoId, VideoInfo } from 'yt2script'
+import type { AudioSource } from './job-process.client.js'
 
 export interface YtDlpClients {
   fetchVideoInfo: FetchVideoInfo
@@ -21,6 +22,9 @@ export interface YtDlpClients {
 }
 
 export type CacheWarnLogger = (message: string) => void
+
+/** 오디오 단계에서 캐시 적중 여부를 알린다(진행 로그용) */
+export type ReportAudioSource = (source: AudioSource) => void
 
 type AudioDownloadProgress = (progress: StageProgress) => void
 
@@ -47,10 +51,12 @@ const UNKNOWN_ERROR_CODE = 'UNKNOWN'
  * - 적중(<cacheDir>/<videoId>/에 info.json과 오디오 파일이 모두 있음): yt-dlp를 부르지 않고 info.json을 돌려주며,
  *   오디오는 잡 작업 폴더로 복사해 그 경로를 돌려준다.
  * - 미적중: yt-dlp로 받은 뒤 같은 cacheDir 안 임시 폴더에 쓰고 rename으로 확정한다. 저장 실패는 경고 로그만 남긴다.
+ * 오디오를 얻기 시작할 때 적중·미적중을 reportAudioSource로 한 번 알린다.
  */
 export function createCachedYtDlp(
   cacheDir: string,
   clients: YtDlpClients,
+  reportAudioSource: ReportAudioSource,
   warn: CacheWarnLogger = logCacheWarning,
 ): YtDlpClients {
   let cachedAudioPath: string | null = null
@@ -77,8 +83,10 @@ export function createCachedYtDlp(
     if (cachedAudioPath !== null) {
       const sourcePath = cachedAudioPath
       cachedAudioPath = null
+      reportAudioSource('cache')
       return copyCachedAudio(sourcePath, folder)
     }
+    reportAudioSource('download')
     const downloadedPath = await clients.downloadAudio(videoId, folder, onProgress)
     if (pendingVideoInfo !== null) {
       const videoInfo = pendingVideoInfo

@@ -33,6 +33,7 @@ export const JOB_RUNNER = Symbol('JOB_RUNNER')
 const ACK: JobDisposition = { action: 'ack' }
 /** 미룸 간격에 더하는 지터의 최대 비율: 장애 복구 직후 미뤄 둔 잡들이 한꺼번에 claim하지 않게 한다 */
 const RETRY_JITTER_RATIO = 0.5
+const MS_PER_SECOND = 1000
 
 /**
  * fresh 큐 소비(§12). 401은 재시도로 풀리지 않아 프로세스를 끝내야 한다: waitForUnauthorized()로 먼저 알리고,
@@ -84,9 +85,16 @@ export class JobConsumerService implements OnApplicationBootstrap, BeforeApplica
     const result = await this.api.claim(payload.jobKey, payload.generation)
     switch (result.outcome) {
       case 'granted': {
-        const outcome = await this.runner.run(result.lease, signal)
+        const { lease } = result
+        // 시스템 시각 보정에 흔들리지 않게 단조 시계로 잰다
+        const startedAt = performance.now()
         this.#logger.log(
-          `${label}: ${outcome === 'completed' ? '실행 완료' : '영구 실패 기록'}, ACK`,
+          `${label}: 시작 video=${lease.videoId} kind=${lease.kind} epoch=${lease.leaseEpoch}`,
+        )
+        const outcome = await this.runner.run(lease, signal)
+        const elapsed = formatElapsed(performance.now() - startedAt)
+        this.#logger.log(
+          `${label}: ${outcome === 'completed' ? '실행 완료' : '영구 실패 기록'}(소요 ${elapsed}), ACK`,
         )
         return ACK
       }
@@ -125,6 +133,11 @@ export class JobConsumerService implements OnApplicationBootstrap, BeforeApplica
     const jitter = Math.floor(Math.random() * base * RETRY_JITTER_RATIO)
     return { action: 'delay', until: Date.now() + base + jitter }
   }
+}
+
+/** 로그용 소요 시간(초, 소수 첫째 자리) */
+function formatElapsed(ms: number): string {
+  return `${(ms / MS_PER_SECOND).toFixed(1)}s`
 }
 
 function formatUntil(delay: DelayDisposition): string {

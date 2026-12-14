@@ -8,18 +8,23 @@ const WATCH_PATH = '/watch'
 const WATCH_VIDEO_PARAM = 'v'
 const SHORTS_PATH_PREFIX = '/shorts/'
 
+/** 값이 영상 ID(11자) 형식인지. 경로 세그먼트(상세 화면의 [videoId])를 API 경로에 넣기 전에 확인한다 */
+export function isVideoId(value: string): boolean {
+  return VIDEO_ID_PATTERN.test(value)
+}
+
 /**
  * 입력(영상 링크 또는 ID)에서 영상 ID를 뽑는다. 못 뽑으면 null.
  * 받는 형태: 11자 ID, youtube.com/watch?v=ID, youtube.com/shorts/ID, youtu.be/ID (scheme 생략 가능)
  */
 export function parseVideoId(input: string): string | null {
   const trimmed = input.trim()
-  if (VIDEO_ID_PATTERN.test(trimmed)) return trimmed
+  if (isVideoId(trimmed)) return trimmed
 
   const url = parseUrl(trimmed)
   if (!url) return null
   const candidate = findVideoIdCandidate(url)
-  return candidate !== null && VIDEO_ID_PATTERN.test(candidate) ? candidate : null
+  return candidate !== null && isVideoId(candidate) ? candidate : null
 }
 
 function parseUrl(input: string): URL | null {

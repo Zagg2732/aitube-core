@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { parseVideoId } from '../../../src/features/pipeline/model/video-id'
+import { isVideoId, parseVideoId } from '../../../src/features/pipeline/model/video-id'
 
 const VIDEO_ID = 'Ab3_dE-fGhI'
 
@@ -28,5 +28,17 @@ describe('영상 ID 추출(parseVideoId)', () => {
     ['YouTube가 아닌 주소', `https://example.com/watch?v=${VIDEO_ID}`],
   ])('%s는 null이다', (_label, input) => {
     expect(parseVideoId(input)).toBeNull()
+  })
+})
+
+describe('영상 ID 형식(isVideoId)', () => {
+  it.each([
+    [VIDEO_ID, true],
+    ['Ab3_dE-fGh', false],
+    ['..', false],
+    [` ${VIDEO_ID}`, false],
+    [`${VIDEO_ID}/x`, false],
+  ])('%s는 %s다(상세 경로 세그먼트는 공백을 다듬지 않는다)', (value, expected) => {
+    expect(isVideoId(value)).toBe(expected)
   })
 })

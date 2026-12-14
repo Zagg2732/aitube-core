@@ -154,6 +154,11 @@ describe('잡 목록(JobList)', () => {
     expect(html).not.toContain('영상 처리 상태')
   })
 
+  it('영상 ID는 결과 상세 화면 링크다', () => {
+    const html = renderList([createRow({})])
+    expect(html).toContain(`href="/admin/jobs/${VIDEO_ID}"`)
+  })
+
   it('현재 필터 탭에만 aria-current=page를 둔다', () => {
     const html = renderList([], 'failed')
     expect(html).toContain('aria-label="영상 처리 상태"')

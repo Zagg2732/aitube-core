@@ -25,7 +25,7 @@
     "ioredis": "6.1.1",
     "reflect-metadata": "0.2.2",
     "rxjs": "7.8.2",
-    "yt2script": "git+https://github.com/Zagg2732/yt2script-ts.git#00a58af67997706a02f75f0c0da2a602b546d540"
+    "yt2script": "github:Zagg2732/yt2script-ts#623c26d1640e2ef2f70bf22e87ac053a48af16b7"
   },
   "devDependencies": {
     "@nestjs/cli": "12.0.15",

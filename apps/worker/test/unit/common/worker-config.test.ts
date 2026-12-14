@@ -30,6 +30,18 @@ import {
 const SCRATCH_ROOT = '/synth/aitube-worker/scratch'
 const SYNTH_HOME = '/synth/home'
 const DEFAULT_AUDIO_CACHE_DIR = '/synth/home/Library/Caches/aitube-worker/audio'
+const SYNTH_WINDOWS_HOME = 'C:\\Users\\synth'
+/** 두 플랫폼의 자식 환경 후보를 모두 담은 합성 프로세스 환경 */
+const SYNTH_PROCESS_ENV = {
+  PATH: '/synth/bin',
+  HOME: SYNTH_HOME,
+  TMPDIR: '/synth/tmp',
+  LANG: 'C.UTF-8',
+  SYSTEMROOT: 'C:\\Windows',
+  USERPROFILE: SYNTH_WINDOWS_HOME,
+  TEMP: 'C:\\Temp',
+  TMP: 'C:\\Temp',
+}
 const VALID = validWorkerEnv(SCRATCH_ROOT)
 
 describe('워커 설정 값(readWorkerConfig)', () => {
@@ -49,6 +61,7 @@ describe('워커 설정 값(readWorkerConfig)', () => {
         summaryContextLength: SYNTH_SUMMARY_CONTEXT_LENGTH,
         env: {},
       },
+      downloadSlot: { key: 'aitube:worker:download-slot', ttlMs: 30_000, retryMs: 1000 },
       scratchRoot: SCRATCH_ROOT,
     })
     expect(
@@ -168,7 +181,8 @@ describe('워커 설정 값(readWorkerConfig)', () => {
 
   it('WORKER_AUDIO_CACHE_DIR는 비면 기본 경로(<홈>/Library/Caches/aitube-worker/audio), 절대 경로면 그 값을 쓴다', () => {
     expect(
-      readWorkerConfig({ ...VALID, WORKER_AUDIO_CACHE_DIR: '' }, SYNTH_HOME).child.audioCacheDir,
+      readWorkerConfig({ ...VALID, WORKER_AUDIO_CACHE_DIR: '' }, SYNTH_HOME, 'darwin').child
+        .audioCacheDir,
     ).toBe(DEFAULT_AUDIO_CACHE_DIR)
     // 접두사가 같은 형제 폴더는 scratch 루트 밖이라 허용한다
     const sibling = `${SCRATCH_ROOT}-audio`
@@ -177,6 +191,51 @@ describe('워커 설정 값(readWorkerConfig)', () => {
         .audioCacheDir,
     ).toBe(sibling)
   })
+
+  it('Windows에서 WORKER_AUDIO_CACHE_DIR가 비면 %LOCALAPPDATA%\\aitube-worker\\audio이고, LOCALAPPDATA가 없으면 <홈>\\AppData\\Local 아래다', () => {
+    expect(
+      readWorkerConfig({ ...VALID, LOCALAPPDATA: 'E:\\ProfileData' }, SYNTH_WINDOWS_HOME, 'win32')
+        .child.audioCacheDir,
+    ).toBe('E:\\ProfileData\\aitube-worker\\audio')
+    expect(readWorkerConfig(VALID, SYNTH_WINDOWS_HOME, 'win32').child.audioCacheDir).toBe(
+      'C:\\Users\\synth\\AppData\\Local\\aitube-worker\\audio',
+    )
+  })
+
+  it('Windows에서 캐시와 작업 루트가 다른 드라이브면 허용하고, 같은 위치·하위 경로는 거절한다', () => {
+    const windowsEnv = { ...VALID, WORKER_SCRATCH_ROOT: 'D:\\scratch' }
+    expect(readWorkerConfig(windowsEnv, SYNTH_WINDOWS_HOME, 'win32').child.audioCacheDir).toBe(
+      'C:\\Users\\synth\\AppData\\Local\\aitube-worker\\audio',
+    )
+    for (const audioCacheDir of ['D:\\scratch', 'D:\\scratch\\audio']) {
+      expect(() =>
+        readWorkerConfig(
+          { ...windowsEnv, WORKER_AUDIO_CACHE_DIR: audioCacheDir },
+          SYNTH_WINDOWS_HOME,
+          'win32',
+        ),
+      ).toThrow(
+        new WorkerConfigError(
+          'WORKER_AUDIO_CACHE_DIR는 WORKER_SCRATCH_ROOT와 같거나 그 안에 둘 수 없습니다.',
+        ),
+      )
+    }
+  })
+
+  it.each<[NodeJS.Platform, string[]]>([
+    ['darwin', ['HOME', 'LANG', 'PATH', 'TMPDIR']],
+    ['win32', ['PATH', 'SYSTEMROOT', 'TEMP', 'TMP', 'USERPROFILE']],
+  ])(
+    '%s 자식 환경은 그 플랫폼의 허용 이름만 넘긴다(워커 토큰·Redis URL 없음)',
+    (platform, names) => {
+      const { env } = readWorkerConfig(
+        { ...VALID, ...SYNTH_PROCESS_ENV },
+        SYNTH_HOME,
+        platform,
+      ).child
+      expect(Object.keys(env).sort()).toEqual(names)
+    },
+  )
 
   it('WORKER_AUDIO_CACHE_DIR가 상대 경로면 거절한다', () => {
     expect(() =>
@@ -244,7 +303,7 @@ describe('env 파일 권한(validateWorkerEnvFile)', () => {
     ['0700', 0o700],
   ])('권한 %s(0600보다 넓음)는 경로·값 없이 거절한다', (_label, mode) => {
     const file = writeEnvFile(path.join(dir, 'env'), VALID, mode)
-    expect(() => validateWorkerEnvFile(file)).toThrow(
+    expect(() => validateWorkerEnvFile(file, 'darwin')).toThrow(
       new WorkerConfigError(
         'WORKER_ENV_FILE 권한은 0600 이하여야 합니다(그룹·기타 접근 불가: chmod 600).',
       ),
@@ -253,6 +312,14 @@ describe('env 파일 권한(validateWorkerEnvFile)', () => {
 
   it('디렉터리 등 일반 파일이 아니면 거절한다', () => {
     expect(() => validateWorkerEnvFile(dir)).toThrow(
+      new WorkerConfigError('WORKER_ENV_FILE은 일반 파일이어야 합니다.'),
+    )
+  })
+
+  it('Windows는 권한 비트를 보지 않는다(ACL이라 stat mode가 늘 0o666·0o444): 0644 파일도 허용하고 일반 파일 검사는 그대로다', () => {
+    const file = writeEnvFile(path.join(dir, 'env'), VALID, 0o644)
+    expect(() => validateWorkerEnvFile(file, 'win32')).not.toThrow()
+    expect(() => validateWorkerEnvFile(dir, 'win32')).toThrow(
       new WorkerConfigError('WORKER_ENV_FILE은 일반 파일이어야 합니다.'),
     )
   })

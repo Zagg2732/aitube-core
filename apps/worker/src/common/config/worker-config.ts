@@ -7,6 +7,9 @@ import { WORKER_TOKEN_PATTERN } from '@aitube/job-contracts'
 
 type Env = Readonly<Record<string, string | undefined>>
 
+/** 플랫폼의 경로 규칙(Windows 경로 연산을 다른 플랫폼의 시험에서도 쓴다) */
+type PathRules = typeof path.posix
+
 export interface WorkerApiConfig {
   /** aitube api 기준 URL(http·https, 사용자 정보 없음). 기동 때 연결하지 않는다 */
   readonly url: string
@@ -37,19 +40,33 @@ export interface WorkerChildConfig {
   readonly env: Readonly<Record<string, string>>
 }
 
+export interface WorkerDownloadSlotConfig {
+  /** 모든 워커가 공유하는 YouTube 다운로드 슬롯 Redis 키(값 = 잡은 워커의 소유자 토큰) */
+  readonly key: string
+  /** 슬롯 만료(ms): 잡은 워커가 죽으면 이 시간 뒤 자동으로 풀린다. 잡은 동안 1/3마다 갱신한다 */
+  readonly ttlMs: number
+  /** 슬롯을 못 잡았을 때 다시 시도하기까지 기다리는 시간(ms) */
+  readonly retryMs: number
+}
+
 export interface WorkerConfig {
   readonly api: WorkerApiConfig
   readonly redis: WorkerRedisConfig
   readonly queue: WorkerQueueConfig
   readonly child: WorkerChildConfig
+  readonly downloadSlot: WorkerDownloadSlotConfig
   /** 잡 작업 폴더의 루트(절대 경로). 없으면 기동 때 잡 실행기가 0700으로 만든다 */
   readonly scratchRoot: string
 }
 
-/** 기본 env 파일: ~/.config/aitube-worker/env (저장소 밖) */
+/** 기본 env 파일: ~/.config/aitube-worker/env (저장소 밖, Windows는 %USERPROFILE%\.config\aitube-worker\env) */
 const DEFAULT_WORKER_ENV_FILE = ['.config', 'aitube-worker', 'env'] as const
-/** 기본 오디오 캐시 폴더: ~/Library/Caches/aitube-worker/audio (로그 ~/Library/Logs/aitube-worker와 같은 macOS 사용자 경로 관례) */
+/** macOS 기본 오디오 캐시 폴더: ~/Library/Caches/aitube-worker/audio (로그 ~/Library/Logs/aitube-worker와 같은 사용자 경로 관례) */
 const DEFAULT_AUDIO_CACHE_DIR = ['Library', 'Caches', 'aitube-worker', 'audio'] as const
+/** Windows 기본 오디오 캐시 폴더: %LOCALAPPDATA%\aitube-worker\audio */
+const WINDOWS_DEFAULT_AUDIO_CACHE_DIR = ['aitube-worker', 'audio'] as const
+/** LOCALAPPDATA가 없을 때의 Windows 기본 위치(<홈>\AppData\Local) */
+const WINDOWS_DEFAULT_LOCAL_APP_DATA = ['AppData', 'Local'] as const
 
 /** api 요청 하나(claim·heartbeat)의 시간 상한 기본값(ms) */
 const DEFAULT_WORKER_API_TIMEOUT_MS = 10_000
@@ -64,6 +81,18 @@ const DIGITS_PATTERN = /^\d+$/
 
 /** 자식 프로세스에 넘기는 환경 변수 */
 const CHILD_ENV_NAMES = ['PATH', 'HOME', 'TMPDIR', 'LANG'] as const
+/**
+ * Windows 자식 환경: HOME·TMPDIR 대신 USERPROFILE·TEMP·TMP를 쓰고, SYSTEMROOT가 없으면
+ * yt-dlp(Python)가 난수·소켓 초기화에 실패한다
+ */
+const WINDOWS_CHILD_ENV_NAMES = ['PATH', 'SYSTEMROOT', 'USERPROFILE', 'TEMP', 'TMP'] as const
+
+/** 다운로드 슬롯 키: BullMQ 키(bull:…)와 겹치지 않는 이름 */
+const DOWNLOAD_SLOT_KEY = 'aitube:worker:download-slot'
+/** 다운로드 슬롯 만료(ms): 워커가 죽었을 때 다른 워커가 기다리는 최대 시간 */
+const DOWNLOAD_SLOT_TTL_MS = 30_000
+/** 다운로드 슬롯 재시도 간격(ms) */
+const DOWNLOAD_SLOT_RETRY_MS = 1000
 
 /** env 파일에 허용하지 않는 권한 비트: 소유자 실행과 그룹·기타 전부(0600보다 넓으면 거부) */
 const ENV_FILE_FORBIDDEN_MODE = 0o177
@@ -75,10 +104,13 @@ export class WorkerConfigError extends Error {}
  * env 파일이 있으면 권한을 확인한 뒤 Node 내장 process.loadEnvFile로 process.env에 읽어 들인다.
  * 이미 프로세스 환경에 있는 변수는 덮어쓰지 않는다(프로세스 환경 우선). 파일이 없으면 프로세스 환경만 쓴다.
  */
-export function loadWorkerEnvFile(home: string = homedir()): void {
+export function loadWorkerEnvFile(
+  home: string = homedir(),
+  platform: NodeJS.Platform = process.platform,
+): void {
   const file = resolveWorkerEnvFile(process.env, home)
   if (!findWorkerEnvFileStats(file)) return
-  validateWorkerEnvFile(file)
+  validateWorkerEnvFile(file, platform)
   try {
     process.loadEnvFile(file)
   } catch {
@@ -99,8 +131,13 @@ export function resolveWorkerEnvFile(env: Env = process.env, home: string = home
 
 /**
  * env 파일 권한 검사. 일반 파일이어야 하고 권한이 0600보다 넓으면(그룹·기타 접근, 소유자 실행) 거부한다.
+ * Windows는 권한 비트 검사를 하지 않는다: 접근 제어가 ACL이라 stat mode는 읽기 전용 속성만 담고(늘 0o666·0o444)
+ * 검사하면 모든 파일이 거부된다. 실제 ACL은 상속·명시 권한에 따르므로 사용자가 icacls로 확인·제한한다(apps/worker/AGENTS.md Windows 절)
  */
-export function validateWorkerEnvFile(file: string): void {
+export function validateWorkerEnvFile(
+  file: string,
+  platform: NodeJS.Platform = process.platform,
+): void {
   let stats: ReturnType<typeof statSync>
   try {
     stats = statSync(file)
@@ -108,6 +145,7 @@ export function validateWorkerEnvFile(file: string): void {
     throw new WorkerConfigError('WORKER_ENV_FILE을 확인할 수 없습니다.')
   }
   if (!stats.isFile()) throw new WorkerConfigError('WORKER_ENV_FILE은 일반 파일이어야 합니다.')
+  if (platform === 'win32') return
   if ((stats.mode & ENV_FILE_FORBIDDEN_MODE) !== 0) {
     throw new WorkerConfigError(
       'WORKER_ENV_FILE 권한은 0600 이하여야 합니다(그룹·기타 접근 불가: chmod 600).',
@@ -116,7 +154,11 @@ export function validateWorkerEnvFile(file: string): void {
 }
 
 /** 워커 설정 전체(fail-closed: 하나라도 없거나 틀리면 기동 실패) */
-export function readWorkerConfig(env: Env = process.env, home: string = homedir()): WorkerConfig {
+export function readWorkerConfig(
+  env: Env = process.env,
+  home: string = homedir(),
+  platform: NodeJS.Platform = process.platform,
+): WorkerConfig {
   const api = {
     url: readApiUrl(env),
     token: readWorkerToken(env),
@@ -136,10 +178,11 @@ export function readWorkerConfig(env: Env = process.env, home: string = homedir(
       WORKER_RETRY_DELAY_RANGE,
     ),
   }
-  const whisperModelsDir = readWhisperModelsDir(env)
+  const paths = platform === 'win32' ? path.win32 : path.posix
+  const whisperModelsDir = readWhisperModelsDir(env, paths)
   const summaryContextLength = readSummaryContextLength(env)
-  const scratchRoot = readScratchRoot(env)
-  const audioCacheDir = readAudioCacheDir(env, home, scratchRoot)
+  const scratchRoot = readScratchRoot(env, paths)
+  const audioCacheDir = readAudioCacheDir(env, home, paths, scratchRoot)
   return {
     api,
     redis,
@@ -148,7 +191,12 @@ export function readWorkerConfig(env: Env = process.env, home: string = homedir(
       whisperModelsDir,
       audioCacheDir,
       summaryContextLength,
-      env: pickChildEnv(env),
+      env: pickChildEnv(env, platform),
+    },
+    downloadSlot: {
+      key: DOWNLOAD_SLOT_KEY,
+      ttlMs: DOWNLOAD_SLOT_TTL_MS,
+      retryMs: DOWNLOAD_SLOT_RETRY_MS,
     },
     scratchRoot,
   }
@@ -228,38 +276,38 @@ function readRedisUrl(env: Env): string {
 }
 
 /** WORKER_SCRATCH_ROOT(필수): 절대 경로 */
-function readScratchRoot(env: Env): string {
+function readScratchRoot(env: Env, paths: PathRules): string {
   const root = env.WORKER_SCRATCH_ROOT
   if (!root) throw new WorkerConfigError('WORKER_SCRATCH_ROOT가 없습니다.')
-  if (!path.isAbsolute(root)) {
+  if (!paths.isAbsolute(root)) {
     throw new WorkerConfigError('WORKER_SCRATCH_ROOT는 절대 경로여야 합니다.')
   }
   return root
 }
 
 /** WORKER_WHISPER_MODELS_DIR(필수): 절대 경로. 모델 파일 유무는 잡마다 yt2script가 확인한다 */
-function readWhisperModelsDir(env: Env): string {
+function readWhisperModelsDir(env: Env, paths: PathRules): string {
   const dir = env.WORKER_WHISPER_MODELS_DIR
   if (!dir) {
     throw new WorkerConfigError('WORKER_WHISPER_MODELS_DIR가 없습니다.')
   }
-  if (!path.isAbsolute(dir)) {
+  if (!paths.isAbsolute(dir)) {
     throw new WorkerConfigError('WORKER_WHISPER_MODELS_DIR는 절대 경로여야 합니다.')
   }
   return dir
 }
 
 /**
- * WORKER_AUDIO_CACHE_DIR(선택, 비면 ~/Library/Caches/aitube-worker/audio): 절대 경로.
+ * WORKER_AUDIO_CACHE_DIR(선택, 비면 플랫폼 기본 폴더): 절대 경로.
  * WORKER_SCRATCH_ROOT와 같거나 그 안이면 기동 정리에 지워지므로 허용하지 않는다.
  */
-function readAudioCacheDir(env: Env, home: string, scratchRoot: string): string {
+function readAudioCacheDir(env: Env, home: string, paths: PathRules, scratchRoot: string): string {
   const configured = env.WORKER_AUDIO_CACHE_DIR
-  if (configured && !path.isAbsolute(configured)) {
+  if (configured && !paths.isAbsolute(configured)) {
     throw new WorkerConfigError('WORKER_AUDIO_CACHE_DIR는 절대 경로여야 합니다.')
   }
-  const dir = configured || path.join(home, ...DEFAULT_AUDIO_CACHE_DIR)
-  if (isSameOrSubPath(scratchRoot, dir)) {
+  const dir = configured || defaultAudioCacheDir(env, home, paths)
+  if (isSameOrSubPath(scratchRoot, dir, paths)) {
     throw new WorkerConfigError(
       'WORKER_AUDIO_CACHE_DIR는 WORKER_SCRATCH_ROOT와 같거나 그 안에 둘 수 없습니다.',
     )
@@ -267,10 +315,21 @@ function readAudioCacheDir(env: Env, home: string, scratchRoot: string): string 
   return dir
 }
 
+/** 플랫폼 기본 오디오 캐시 폴더. Windows는 %LOCALAPPDATA%(없으면 <홈>\AppData\Local) 아래다 */
+function defaultAudioCacheDir(env: Env, home: string, paths: PathRules): string {
+  if (paths === path.win32) {
+    const localAppData = env.LOCALAPPDATA || paths.join(home, ...WINDOWS_DEFAULT_LOCAL_APP_DATA)
+    return paths.join(localAppData, ...WINDOWS_DEFAULT_AUDIO_CACHE_DIR)
+  }
+  return paths.join(home, ...DEFAULT_AUDIO_CACHE_DIR)
+}
+
 /** target이 base와 같거나 base 아래 경로인지 */
-function isSameOrSubPath(base: string, target: string): boolean {
-  const relative = path.relative(path.resolve(base), path.resolve(target))
-  return relative === '' || (relative !== '..' && !relative.startsWith(`..${path.sep}`))
+function isSameOrSubPath(base: string, target: string, paths: PathRules): boolean {
+  const relative = paths.relative(paths.resolve(base), paths.resolve(target))
+  // Windows에서 드라이브가 다르면 relative가 target의 절대 경로다: 포함이 아니다
+  if (paths.isAbsolute(relative)) return false
+  return relative === '' || (relative !== '..' && !relative.startsWith(`..${paths.sep}`))
 }
 
 /** WORKER_SUMMARY_CONTEXT_LENGTH(필수, 기본값 없음): 양의 10진 정수 */
@@ -284,10 +343,11 @@ function readSummaryContextLength(env: Env): number {
   return value
 }
 
-/** 자식 환경: CHILD_ENV_NAMES 중 값이 있는 것만 */
-function pickChildEnv(env: Env): Record<string, string> {
+/** 자식 환경: 플랫폼의 허용 이름 중 값이 있는 것만(Windows process.env는 이름 대소문자를 가리지 않는다) */
+function pickChildEnv(env: Env, platform: NodeJS.Platform): Record<string, string> {
+  const names = platform === 'win32' ? WINDOWS_CHILD_ENV_NAMES : CHILD_ENV_NAMES
   const picked: Record<string, string> = {}
-  for (const name of CHILD_ENV_NAMES) {
+  for (const name of names) {
     const value = env[name]
     if (value !== undefined) picked[name] = value
   }

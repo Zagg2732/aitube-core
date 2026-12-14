@@ -18,6 +18,7 @@ import { JobApiClient, JobApiError } from '../../../src/modules/job/client/job-a
 import { JobModule } from '../../../src/modules/job/job.module.js'
 import {
   SYNTH_AUDIO_CACHE_DIR,
+  SYNTH_DOWNLOAD_SLOT,
   SYNTH_SUMMARY_CONTEXT_LENGTH,
   SYNTH_TOKEN,
   SYNTH_WHISPER_MODELS_DIR,
@@ -441,6 +442,7 @@ function createConfig(overrides: Partial<WorkerConfig['api']> = {}): WorkerConfi
       summaryContextLength: SYNTH_SUMMARY_CONTEXT_LENGTH,
       env: {},
     },
+    downloadSlot: SYNTH_DOWNLOAD_SLOT,
     scratchRoot: '/synth/aitube-worker/scratch',
   }
 }

@@ -13,6 +13,12 @@ export const SYNTH_WHISPER_MODELS_DIR = '/synth/aitube-worker/whisper-models'
 export const SYNTH_AUDIO_CACHE_DIR = '/synth/aitube-worker/audio-cache'
 /** 합성 요약 context 길이 */
 export const SYNTH_SUMMARY_CONTEXT_LENGTH = 98_304
+/** 시험용 다운로드 슬롯 설정(짧은 만료·재시도) */
+export const SYNTH_DOWNLOAD_SLOT = {
+  key: 'aitube:worker:download-slot',
+  ttlMs: 600,
+  retryMs: 50,
+} as const
 
 /** 워커가 읽는 변수 전부 */
 const WORKER_ENV_NAMES = [

@@ -1,6 +1,6 @@
 // yt2script 실행기: 잡 자식 안에서 yt2script로 실행하고 잡 종류의 결과 계약 형태를 돌려준다.
 // - transcribe: processVideo로 실제 다운로드·전사를 하고 결과 문서에서 전사 결과 계약 필드만 꺼낸다.
-//   fetchVideoInfo·downloadAudio는 로컬 오디오 파일 캐시로 감싼다. 도구(yt-dlp·ffmpeg·whisper-cli)는 자식 PATH에서 찾고, 자식 프로세스 그룹 안에서 돈다.
+//   fetchVideoInfo·downloadAudio는 로컬 오디오 파일 캐시로 감싸고, 캐시가 없어 yt-dlp를 부를 때만 워커 전체 다운로드 슬롯을 잡는다. 도구(yt-dlp·ffmpeg·whisper-cli)는 자식 PATH에서 찾고, 자식 프로세스 그룹 안에서 돈다.
 // - summarize: claim 응답의 실행 입력(제목·전사 세그먼트)으로 summarize를 부른다. Ollama는 yt2script 기본 주소다.
 // 진행은 report로 알린다(고르는 규칙은 job-progress.ts, 자식이 IPC로 부모에 보낸다).
 import type { JobFailureStage, SummaryResult, TranscriptResult } from '@aitube/job-contracts'
@@ -20,6 +20,7 @@ import {
   videoUrl,
 } from 'yt2script'
 import { createCachedYtDlp } from './job-audio-cache.js'
+import { createIpcDownloadSlot, withDownloadSlot } from './job-download-slot.js'
 import type { JobChildFailure, JobChildRequest } from './job-process.client.js'
 import { createProgressTracker, type ReportJobProgress } from './job-progress.js'
 
@@ -85,10 +86,13 @@ async function createTranscriptResult(
   const modelsDir = request.whisperModelsDir
   const ytDlp = createCachedYtDlp(
     request.audioCacheDir,
-    {
-      fetchVideoInfo: createYtDlpVideoInfoFetcher(),
-      downloadAudio: createYtDlpAudioDownloader(),
-    },
+    withDownloadSlot(
+      {
+        fetchVideoInfo: createYtDlpVideoInfoFetcher(),
+        downloadAudio: createYtDlpAudioDownloader(),
+      },
+      createIpcDownloadSlot(),
+    ),
     (source) => report({ type: 'audio', source }),
   )
   const outcome = await processVideo(

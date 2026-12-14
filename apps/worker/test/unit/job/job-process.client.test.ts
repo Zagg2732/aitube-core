@@ -1,9 +1,10 @@
 // 잡 실행기(ChildProcessJobRunner): 실제 자식 프로세스로 감독과 결과 제출을 확인한다.
 // - 감독: fixture 자식(작업 폴더에 파일을 쓰고 손자 하나를 띄운다)으로 종료 결과, deadline 초과·종료 신호 시 프로세스 그룹 종료
 //   (SIGTERM, 무시하면 SIGKILL), 실행 중 heartbeat, 자식 최소 환경, 잡별 작업 폴더(이름·권한·cwd, 처리 뒤 삭제)
+// - 다운로드 슬롯: 자식의 IPC 요청에 슬롯(가짜 DownloadSlotClient)을 잡아 허가하고, 놓기 요청·자식 종료에 놓으며, 대기는 deadline에서 멈춘다
 // - 제출: fixture 자식의 결과 → digest·complete, 실패 kind·단계 → 영구 실패면 fail, 응답에 따른 반환·오류
 import { createHash } from 'node:crypto'
-import { mkdirSync, readdirSync, readFileSync, realpathSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync } from 'node:fs'
 import path from 'node:path'
 import {
   type ClaimGranted,
@@ -19,6 +20,10 @@ import {
   type WorkerChildConfig,
 } from '../../../src/common/config/worker-config.js'
 import { WORKER_CONFIG } from '../../../src/common/config/worker-config.module.js'
+import {
+  DownloadSlotClient,
+  type DownloadSlotHold,
+} from '../../../src/modules/job/client/download-slot.client.js'
 import { JobApiClient } from '../../../src/modules/job/client/job-api.client.js'
 import {
   type ChildProcessJobRunner,
@@ -43,6 +48,9 @@ type FixtureMode =
   | 'ignore-sigterm'
   | 'fail-permanent'
   | 'fail-retryable'
+  | 'slot'
+  | 'slot-no-release'
+  | 'slot-ignore-sigterm'
 
 const FIXTURE = path.resolve(import.meta.dirname, '../../fixtures/job-child.fixture.mjs')
 const LEASE_TOKEN = 'synthLeaseToken_0123456789-abcdefghijABCDEF'
@@ -53,6 +61,8 @@ const DEADLINE_MS = 1500
 const FAR_MS = 60 * 60_000
 const GONE_TIMEOUT_MS = 3000
 const POLL_INTERVAL_MS = 50
+/** 종료 시작 뒤(유예 중) 늦게 잡히는 슬롯: deadline 뒤 이만큼 지나 획득을 돌려준다 */
+const LATE_ACQUIRE_AFTER_DEADLINE_MS = 1000
 /** 부모가 넘기지 않아도 런타임이 자식 환경에 더하는 변수: fork의 IPC 채널, macOS 프로세스 시작 */
 const RUNTIME_ENV_NAMES = [
   'NODE_CHANNEL_FD',
@@ -81,6 +91,8 @@ let scratchRoot: string
 let heartbeat: ReturnType<typeof vi.fn<JobApiClient['heartbeat']>>
 let complete: ReturnType<typeof vi.fn<JobApiClient['complete']>>
 let fail: ReturnType<typeof vi.fn<JobApiClient['fail']>>
+let acquireSlot: ReturnType<typeof vi.fn<DownloadSlotClient['acquire']>>
+let releaseSlot: ReturnType<typeof vi.fn<DownloadSlotHold['release']>>
 
 beforeEach(() => {
   dir = makeTempDir()
@@ -109,6 +121,8 @@ beforeEach(() => {
       failedAt: '2026-12-10T00:00:00.000Z',
     },
   }))
+  releaseSlot = vi.fn<DownloadSlotHold['release']>().mockResolvedValue()
+  acquireSlot = vi.fn<DownloadSlotClient['acquire']>().mockResolvedValue({ release: releaseSlot })
 })
 
 afterEach(() => {
@@ -268,6 +282,62 @@ describe('자식 진행 로그', () => {
   })
 })
 
+describe('다운로드 슬롯: 자식의 IPC 요청', () => {
+  it.each<[string, FixtureMode]>([
+    ['놓기 요청을 보내면', 'slot'],
+    ['놓지 않고 끝나도(다운로드 전에 끝난 자식) 자식 종료 뒤에', 'slot-no-release'],
+  ])('자식이 요청하면 슬롯을 잡아 허가하고, %s 한 번 놓는다', async (_name, mode) => {
+    const runner = await createFixtureRunner(mode)
+    const lease = createLease(FAR_MS, FAR_MS)
+    // fixture는 허가를 받아야 결과를 보낸다
+    await expect(runner.run(lease, new AbortController().signal)).resolves.toBe('completed')
+    expect(acquireSlot).toHaveBeenCalledTimes(1)
+    expect(acquireSlot.mock.calls[0][0]).toContain(lease.jobKey)
+    expect(releaseSlot).toHaveBeenCalledTimes(1)
+    await expectAllGone()
+  })
+
+  it('슬롯을 기다리는 중에 deadline을 넘기면 자식을 끝내고 슬롯 대기도 멈춘다(무한 대기 없음)', async () => {
+    let stop: AbortSignal | undefined
+    acquireSlot.mockImplementation((_label, signal) => {
+      stop = signal
+      return new Promise((_resolve, reject) => {
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+      })
+    })
+    const runner = await createFixtureRunner('slot')
+    await expect(
+      runner.run(createLease(FAR_MS, DEADLINE_MS), new AbortController().signal),
+    ).rejects.toThrow('deadline')
+    expect(stop?.aborted).toBe(true)
+    expect(releaseSlot).not.toHaveBeenCalled()
+    expect(complete).not.toHaveBeenCalled()
+    await expectAllGone()
+  })
+
+  it(
+    '트리 종료를 시작한 뒤(유예 중 자식이 살아 있음) 늦게 잡힌 슬롯은 허가하지 않고 바로 한 번 놓는다',
+    async () => {
+      // 진행 중이던 SET이 종료 신호를 무시하고 늦게 성공한 경우
+      acquireSlot.mockImplementation(async () => {
+        await new Promise((resolve) =>
+          setTimeout(resolve, DEADLINE_MS + LATE_ACQUIRE_AFTER_DEADLINE_MS),
+        )
+        return { release: releaseSlot }
+      })
+      const runner = await createFixtureRunner('slot-ignore-sigterm')
+      await expect(
+        runner.run(createLease(FAR_MS, DEADLINE_MS), new AbortController().signal),
+      ).rejects.toThrow('deadline')
+      expect(existsSync(path.join(dir, 'pids.granted'))).toBe(false)
+      expect(releaseSlot).toHaveBeenCalledTimes(1)
+      expect(complete).not.toHaveBeenCalled()
+      await expectAllGone()
+    },
+    TERMINATE_GRACE_MS + 10_000,
+  )
+})
+
 describe('결과 제출: 자식 결과와 complete', () => {
   it('자식이 돌려준 결과를 lease 값·digest와 함께 complete로 보내고 200이면 반환한다', async () => {
     const runner = await createFixtureRunner('exit-0')
@@ -337,6 +407,8 @@ async function createRunner(child: WorkerChildConfig): Promise<JobRunner> {
     .useValue({ child, scratchRoot })
     .overrideProvider(JobApiClient)
     .useValue({ heartbeat, complete, fail })
+    .overrideProvider(DownloadSlotClient)
+    .useValue({ acquire: acquireSlot })
     .overrideProvider(JOB_CHILD_ENTRY)
     .useValue(FIXTURE)
     .compile()

@@ -1,5 +1,6 @@
 // 엔진 시험(수동: npm run -w @aitube/worker test:engine, 일반 verify·verify:queue 제외): 실제 yt-dlp·ffmpeg·whisper-cli와
-// large-v3 모델로 yt2script 실행기를 잡 실행기(ChildProcessJobRunner)째 돌린다. api는 가짜 협력 객체다.
+// large-v3 모델로 yt2script 실행기를 잡 실행기(ChildProcessJobRunner)째 돌린다. api와 다운로드 슬롯(늘 바로 허가)은 가짜 협력 객체다.
+// 슬롯의 Redis 경합은 test/queue/download-slot.queue.test.ts가 맡는다.
 // - 사용자가 지정한 시험용 쇼츠만 내려받는다(YouTube Data API 없음).
 // - WORKER_WHISPER_MODELS_DIR(ggml-large-v3.bin이 있는 절대 경로)가 없거나 도구가 PATH에 없으면 건너뛴다.
 // - 내려받은 오디오·전사 결과는 OS 임시 폴더의 잡 작업 폴더에만 생기고 시험 뒤 지운다. 전사 문장은 출력하지 않는다.
@@ -17,6 +18,7 @@ import { Logger } from '@nestjs/common'
 import { Test } from '@nestjs/testing'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { WORKER_CONFIG } from '../../src/common/config/worker-config.module.js'
+import { DownloadSlotClient } from '../../src/modules/job/client/download-slot.client.js'
 import { JobApiClient } from '../../src/modules/job/client/job-api.client.js'
 import type { ChildProcessJobRunner } from '../../src/modules/job/client/job-process.client.js'
 import { JobModule } from '../../src/modules/job/job.module.js'
@@ -42,6 +44,10 @@ const TEST_TIMEOUT_MS = 25 * 60_000
 const POLL_INTERVAL_MS = 200
 const GONE_TIMEOUT_MS = 10_000
 const WHITESPACE_PATTERN = /\s+/
+/** 늘 바로 허가하는 다운로드 슬롯(이 시험은 워커 하나다) */
+const IMMEDIATE_DOWNLOAD_SLOT: Pick<DownloadSlotClient, 'acquire'> = {
+  acquire: async () => ({ release: async () => {} }),
+}
 
 const modelsDir = process.env.WORKER_WHISPER_MODELS_DIR ?? ''
 const isEngineReady =
@@ -127,7 +133,7 @@ describe.skipIf(!isEngineReady)('엔진 시험: yt2script 실행기(실제 도�
   )
 })
 
-/** 실제 JobModule로 yt2script 실행기를 조립한다(api는 가짜, 자식 환경의 HOME·TMPDIR은 시험 임시 폴더) */
+/** 실제 JobModule로 yt2script 실행기를 조립한다(api·다운로드 슬롯은 가짜, 자식 환경의 HOME·TMPDIR은 시험 임시 폴더) */
 async function createRunner(): Promise<ChildProcessJobRunner> {
   const env = {
     PATH: process.env.PATH ?? '',
@@ -147,6 +153,8 @@ async function createRunner(): Promise<ChildProcessJobRunner> {
     })
     .overrideProvider(JobApiClient)
     .useValue({ heartbeat: vi.fn(), complete })
+    .overrideProvider(DownloadSlotClient)
+    .useValue(IMMEDIATE_DOWNLOAD_SLOT)
     .compile()
   const runner = moduleRef.get<ChildProcessJobRunner>(JOB_RUNNER)
   await runner.onModuleInit()

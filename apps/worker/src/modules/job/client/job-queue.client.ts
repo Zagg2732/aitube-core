@@ -102,6 +102,14 @@ export class JobQueueConsumer {
   }
 }
 
+/** 오류 코드만 꺼낸다. 메시지에는 호스트·포트가 섞일 수 있어 쓰지 않는다(다운로드 슬롯의 Redis 오류도 같다) */
+export function readQueueErrorCode(error: unknown): string {
+  const code = (error as { code?: unknown } | null)?.code
+  if (typeof code === 'string' && ERROR_CODE_PATTERN.test(code)) return code
+  const name = (error as { name?: unknown } | null)?.name
+  return typeof name === 'string' && ERROR_NAME_PATTERN.test(name) ? name : '알 수 없음'
+}
+
 /** 처리 결과를 BullMQ 동작으로 옮긴다. DelayedError는 BullMQ가 실패로 세지 않는 미룸 신호다 */
 async function applyDisposition(
   job: Job<DispatchPayload>,
@@ -113,12 +121,4 @@ async function applyDisposition(
   if (disposition.action === 'ack') return
   await job.moveToDelayed(disposition.until, token)
   throw new DelayedError()
-}
-
-/** 오류 코드만 꺼낸다. 메시지에는 호스트·포트가 섞일 수 있어 쓰지 않는다 */
-function readQueueErrorCode(error: unknown): string {
-  const code = (error as { code?: unknown } | null)?.code
-  if (typeof code === 'string' && ERROR_CODE_PATTERN.test(code)) return code
-  const name = (error as { name?: unknown } | null)?.name
-  return typeof name === 'string' && ERROR_NAME_PATTERN.test(name) ? name : '알 수 없음'
 }

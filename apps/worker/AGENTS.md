@@ -5,16 +5,17 @@
 api와 다른 점은 정본 §12에 있다. 요약하면 다음과 같다.
 
 - `src` 루트에는 `main.ts`와 `app.module.ts`(`WorkerAppModule`)만 둔다. ROLE과 CLI는 없다.
-- 설정은 `src/common/config/`에서만 읽는다. 비밀은 저장소 밖 env 파일에 둔다(`WORKER_ENV_FILE`, 기본 `~/.config/aitube-worker/env`, 권한 0600 이하). 토큰과 Redis 비밀번호는 로그·오류에 싣지 않는다.
+- 설정은 `src/common/config/`에서만 읽는다. 비밀은 저장소 밖 env 파일에 둔다(`WORKER_ENV_FILE`, 기본 `~/.config/aitube-worker/env`, 권한 0600 이하. Windows는 권한 비트 검사 없이 사용자가 `icacls`로 ACL을 확인·제한한다). 토큰과 Redis 비밀번호는 로그·오류에 싣지 않는다.
 - DB에 접근하지 않는다. 상태는 api 내부 API(claim·heartbeat·complete·fail)를 거친다.
 - 가독성·선언 순서·코드 안 명명은 [`docs/standards/code-style.md`](../../docs/standards/code-style.md)를 따른다.
 - 테스트는 `test/unit`, `test/queue`(실제 Redis 큐 시험, `npm run verify:queue`로만 실행), `test/engine`(실제 도구 엔진 시험, 아래 수동 명령으로만 실행)에 둔다. env 파일은 임시 디렉터리에만 만들고, 실제 `~/.config/aitube-worker`는 만들거나 고치지 않는다.
 - 큐 소비는 BullMQ 잡을 failed로 끝내지 않는다(ACK 또는 미룸). claim 결과별 처리는 정본 §12의 표를 따른다. claim 410 `failed`(잡당 claim 3회 상한 도달·이미 FAILED)는 ACK한다.
-- 잡은 자식 프로세스(새 프로세스 그룹)에서 실행한다. heartbeat·deadline·그룹 종료(SIGTERM → 5초 → SIGKILL) 규칙은 정본 §12의 **잡 실행**을 따른다. 감독 시험의 자식은 `test/fixtures`의 fixture이고, 시험 뒤 자식·손자 프로세스를 남기지 않는다.
+- 잡은 자식 프로세스(새 프로세스 그룹)에서 실행한다. heartbeat·deadline·트리 종료(유예 → 5초 → 강제. macOS SIGTERM·SIGKILL 그룹 신호, Windows `taskkill /T`·`/T /F`, 분기는 `client/process-tree-kill.ts` 한 곳) 규칙은 정본 §12의 **잡 실행**을 따른다. 감독 시험의 자식은 `test/fixtures`의 fixture이고, 시험 뒤 자식·손자 프로세스를 남기지 않는다.
 - 잡마다 `WORKER_SCRATCH_ROOT` 아래 작업 폴더(`g<세대>-e<lease_epoch>-<jobHash>`, 0700)를 만들어 자식 cwd로 주고 잡 처리가 끝나면 지운다. 기동 때는 이름 형식이 맞는 남은 폴더만 지운다(정본 §12).
-- 자식에는 IPC로 `{ kind, params, input(요약 잡만), videoId, jobKey, outputDir, whisperModelsDir, audioCacheDir, summaryContextLength }`만 보내고(lease·워커 토큰 없음), 환경은 `PATH`·`HOME`·`TMPDIR`·`LANG`만 넘긴다. 자식이 돌려준 결과로 부모가 digest를 계산해 complete를 보내고, 200(영수증)일 때만 BullMQ 잡을 ACK한다. 자식은 실패하면 `{ failure: { kind, stage } }`(kind·단계만, 메시지·도구 args·stderr 없음)를 보내고 0이 아닌 코드로 끝난다. kind가 영구 실패(계약 `PERMANENT_FAILURE_KINDS`: `video-unavailable`·`live-stream`·`invalid-input`·`unsupported-job`)면 부모가 fail을 보내고 200일 때만 ACK한다. 그 밖의 실패와 fail 비200은 미룬다(지수 백오프 없이 `WORKER_RETRY_DELAY_MS` + 지터, 시도 상한에서 api가 끝낸다). 자식은 결과보다 먼저 진행 메시지 `{ progress }`(단계 시작·25% 경계·요약 요청 순번·오디오 캐시 적중 여부)를 보내고 부모 Logger가 잡 라벨과 함께 한 줄씩 남긴다(형식은 정본 §12).
-- 오디오 파일 캐시(`WORKER_AUDIO_CACHE_DIR`, 선택, 기본 `~/Library/Caches/aitube-worker/audio`): 전사 잡에서 `yt-dlp`가 받은 원본 오디오 파일(확장자 그대로)과 영상 정보(`info.json`)를 `<WORKER_AUDIO_CACHE_DIR>/<videoId>/`에 로컬 보존한다(wav 변환본은 저장하지 않음). 캐시에 둘 다 있으면 `yt-dlp`를 부르지 않고 작업 폴더로 복사해 재전사·재시도 시 반복 다운로드를 막고 원본 확인에 쓴다. 절대 경로만 허용하며 `WORKER_SCRATCH_ROOT`와 같거나 그 안은 기동 정리에 지워지므로 거부한다. 자동 삭제·용량 상한은 없으므로 지우려면 캐시 폴더(또는 개별 `<videoId>` 폴더)를 직접 비운다.
-- 종료 신호(SIGTERM·SIGINT)를 받으면 실행 중 자식 트리를 deadline과 같은 절차(SIGTERM → 5초 → SIGKILL)로 끝내고, complete 없이 잡을 미룬 뒤 코드 0으로 끝난다.
+- 자식에는 IPC로 `{ kind, params, input(요약 잡만), videoId, jobKey, outputDir, whisperModelsDir, audioCacheDir, summaryContextLength }`만 보내고(lease·워커 토큰 없음), 환경은 `PATH`·`HOME`·`TMPDIR`·`LANG`(Windows는 `PATH`·`SYSTEMROOT`·`USERPROFILE`·`TEMP`·`TMP`)만 넘긴다. 자식이 돌려준 결과로 부모가 digest를 계산해 complete를 보내고, 200(영수증)일 때만 BullMQ 잡을 ACK한다. 자식은 실패하면 `{ failure: { kind, stage } }`(kind·단계만, 메시지·도구 args·stderr 없음)를 보내고 0이 아닌 코드로 끝난다. kind가 영구 실패(계약 `PERMANENT_FAILURE_KINDS`: `video-unavailable`·`live-stream`·`invalid-input`·`unsupported-job`)면 부모가 fail을 보내고 200일 때만 ACK한다. 그 밖의 실패와 fail 비200은 미룬다(지수 백오프 없이 `WORKER_RETRY_DELAY_MS` + 지터, 시도 상한에서 api가 끝낸다). 자식은 결과보다 먼저 진행 메시지 `{ progress }`(단계 시작·25% 경계·요약 요청 순번·오디오 캐시 적중 여부)를 보내고 부모 Logger가 잡 라벨과 함께 한 줄씩 남긴다(형식은 정본 §12).
+- 워커 전체 YouTube 다운로드는 동시 1건이다: 캐시 미적중으로 yt-dlp를 부르는 구간(`fetchVideoInfo` → `downloadAudio`)만 Redis 슬롯(`aitube:worker:download-slot`, 만료 30초, 잡은 동안 갱신) 안에서 돈다. 자식은 Redis에 붙지 않고 IPC로 부모에 요청한다. 못 잡으면 1초 간격으로 다시 시도하고 자식이 끝나면(deadline·종료 신호 포함) 멈춘다(정본 §12 **다운로드 슬롯**).
+- 오디오 파일 캐시(`WORKER_AUDIO_CACHE_DIR`, 선택, 기본 macOS `~/Library/Caches/aitube-worker/audio`, Windows `%LOCALAPPDATA%\aitube-worker\audio`): 전사 잡에서 `yt-dlp`가 받은 원본 오디오 파일(확장자 그대로)과 영상 정보(`info.json`)를 `<WORKER_AUDIO_CACHE_DIR>/<videoId>/`에 로컬 보존한다(wav 변환본은 저장하지 않음). 캐시에 둘 다 있으면 `yt-dlp`를 부르지 않고 작업 폴더로 복사해 재전사·재시도 시 반복 다운로드를 막고 원본 확인에 쓴다. 절대 경로만 허용하며 `WORKER_SCRATCH_ROOT`와 같거나 그 안은 기동 정리에 지워지므로 거부한다. 자동 삭제·용량 상한은 없으므로 지우려면 캐시 폴더(또는 개별 `<videoId>` 폴더)를 직접 비운다.
+- 종료 신호(SIGTERM·SIGINT, Windows는 콘솔 Ctrl+C = SIGINT만)를 받으면 실행 중 자식 트리를 deadline과 같은 절차(유예 → 5초 → 강제)로 끝내고, complete 없이 잡을 미룬 뒤 코드 0으로 끝난다.
 - 자식 실행기는 yt2script 하나다: 실제 다운로드·전사(transcribe 잡, whisper `large-v3`만, `WORKER_WHISPER_MODELS_DIR` 필수: 절대 경로, `ggml-large-v3.bin`이 있는 폴더)와 요약(summarize 잡, claim 응답의 제목·전사 세그먼트로 yt2script `summarize`, 모델 = `params.summaryModel`, Ollama 기본 주소, `WORKER_SUMMARY_CONTEXT_LENGTH` 필수: 양의 정수, 형식 재요청 2회)이다. 운영 코드에 가짜·합성 결과 실행기를 두지 않는다(시험은 fixture 자식으로 진입점을 바꾼다). 다른 whisper 모델은 `unsupported-job`(영구 실패), yt2script 실패는 그 `kind`로 비0 종료이고 실패 로그는 `kind`·`stage`만 싣는다(제목·전사 문장·프롬프트 없음). `tool-missing`(도구·모델 파일 없음)도 일반 실패라 미뤄지고 시도 상한에 포함된다. FAILED 잡을 다시 돌리려면 api CLI `jobs:retry <jobKey>`를 쓴다. 실행기는 Ollama 모델을 내리지 않는다(정본 §12).
 - yt2script 실행기는 자식 PATH에서 `yt-dlp`·`ffmpeg`·`whisper-cli`를 찾는다. launchd 예시 plist의 `PATH`에는 Homebrew 폴더(`/opt/homebrew/bin`)가 이미 있다. 다른 위치에 설치했으면 그 폴더를 더한다.
 
@@ -59,3 +60,47 @@ npm run -w @aitube/worker test:engine -- test/engine/yt2script-summary.engine.te
 `KeepAlive`라 401(워커 토큰 폐기)로 끝나도 launchd 기본 간격(10초)으로 다시 뜬다. 토큰을 고칠 때까지 멈추려면 6을 한다.
 
 절전 방지(전원 연결 중 잠자기 끔): `sudo pmset -c sleep 0`
+
+## Windows PC 수동 실행 (설치·실행은 사용자만)
+
+같은 워커 코드를 Windows PC에서 띄우면 켜진 워커끼리 큐의 잡을 나눠 가진다. PC를 끄면 실행 중이던 잡은 lease 만료 뒤 다른 워커가 이어받는다. 서비스 자동 시작은 범위 밖이고, 명령은 PowerShell 기준이다.
+
+1. 도구 확인(PATH): `node --version`(루트 `package.json` `engines.node` 범위), `yt-dlp --version`, `ffmpeg -version`, `whisper-cli --help`, `ollama list`(요약 모델이 있어야 함). `where.exe yt-dlp`처럼 각 도구가 PATH의 `.exe`로 잡혀야 한다(자식은 `.cmd`·`.bat` 래퍼를 찾지 못한다).
+2. 빌드(저장소 루트): `npm ci`(yt2script가 GitHub 의존성이라 `git`이 PATH에 있어야 한다) 후 `npm run -w @aitube/worker build`
+3. 워커 등록(Mac, api DB가 있는 곳): `npm run -w @aitube/api build` 후 `node --env-file-if-exists=.env.local apps/api/dist/cli.js worker:register <워커ID>`(예: `pc-win`). 출력된 토큰은 한 번만 보이므로 PC env 파일의 `WORKER_TOKEN`에 옮긴다. 기기마다 다른 워커 ID를 쓴다.
+4. Tailscale 연결(Mac에서): Redis·api는 `127.0.0.1` 바인딩을 그대로 두고 tailnet에만 전달한다.
+
+   ```sh
+   tailscale serve --bg --tcp 6379 tcp://127.0.0.1:6379
+   tailscale serve --bg --tcp 3001 tcp://127.0.0.1:3001
+   tailscale serve status        # 전달 확인
+   tailscale ip -4               # Mac의 tailnet 주소(또는 MagicDNS 이름)
+   ```
+
+   `--tcp`·`--bg`·`status`·`reset`은 Tailscale CLI 도움말(`tailscale serve --help`)로 확인했다. 대상 형식 `tcp://127.0.0.1:<포트>`는 Tailscale 문서 예시(`tcp://localhost:22`) 형식이다. 끌 때는 `tailscale serve reset`(이 기기의 serve 설정 전부 삭제)을 쓴다. 포트 하나만 끄는 `tailscale serve --tcp 6379 off`는 확인 필요. Redis 비밀번호는 배포 단계에서 더한다(그때까지 tailnet 기기 누구나 Redis에 닿는다).
+5. env 파일: `%USERPROFILE%\.config\aitube-worker\env`(기본 위치)에 다음을 둔다. 경로는 모두 절대 경로다. 워커는 Windows에서 권한을 자동 검사하지 않으므로(권한 비트 없음) 실제 ACL을 직접 확인해 워커 실행 계정·SYSTEM·Administrators만 남긴다. 실제 권한은 상속과 파일의 명시 권한에 따르므로, 기존 파일을 다시 쓰거나 `WORKER_ENV_FILE`로 프로필 밖(공유 폴더 등)에 두면 다른 계정이 토큰을 읽을 수 있다. 가장 단순한 순서는 **토큰을 넣기 전 빈 파일에 ACL부터 적용**하고, 세 주체만 남은 것을 확인한 뒤 내용을 쓰는 것이다. 파일이 이미 있으면 새로 만들지 않고 내용을 그대로 둔 채 아래의 ACL 적용·조회·제거부터 한다. `WORKER_ENV_FILE`을 쓰면 `$envFile`을 그 실제 경로로 바꿔 같은 절차를 한다.
+
+   ```powershell
+   $envFile = "$env:USERPROFILE\.config\aitube-worker\env"   # WORKER_ENV_FILE을 쓰면 그 경로
+   New-Item -ItemType Directory -Force (Split-Path $envFile) | Out-Null   # 폴더만(이미 있으면 그대로)
+   if (-not (Test-Path $envFile)) { New-Item -ItemType File $envFile | Out-Null }   # 없을 때만 빈 파일(기존 파일은 내용 보존)
+   # 상속을 끊고 워커 실행 계정·SYSTEM(*S-1-5-18)·Administrators(*S-1-5-32-544)에만 권한을 준다
+   icacls $envFile /inheritance:r /grant:r "${env:USERNAME}:F" "*S-1-5-18:F" "*S-1-5-32-544:F"
+   icacls $envFile                       # 결과 확인
+   # 세 주체 밖의 명시 권한이 남아 있으면 주체마다 지우고 다시 확인한다(예: Users, Everyone)
+   icacls $envFile /remove "<주체>"
+   icacls $envFile                       # 세 주체만 남은 것을 확인한 뒤에 아래 내용(토큰)을 기록한다
+   ```
+
+   ```text
+   AITUBE_API_URL=http://<Mac의 tailnet 주소>:3001/
+   REDIS_URL=redis://<Mac의 tailnet 주소>:6379
+   WORKER_TOKEN=<3에서 받은 토큰>
+   WORKER_SCRATCH_ROOT=C:\aitube-worker\scratch
+   WORKER_WHISPER_MODELS_DIR=C:\<ggml-large-v3.bin이 있는 폴더>
+   WORKER_SUMMARY_CONTEXT_LENGTH=98304
+   ```
+
+   선택: `WORKER_AUDIO_CACHE_DIR`(기본 `%LOCALAPPDATA%\aitube-worker\audio`).
+6. 실행(저장소 루트): `node apps\worker\dist\main.js`. `npm start`는 빌드를 다시 하고 Ctrl+C 때 npm이 "일괄 작업을 끝내시겠습니까" 확인을 끼워 넣으므로 쓰지 않는다. 로그는 이 콘솔에 나온다(파일로 남기려면 `node apps\worker\dist\main.js *> worker.log`).
+7. 종료: 콘솔에서 Ctrl+C(SIGINT). 실행 중 잡의 자식 트리를 `taskkill /T`(유예 5초 뒤 `/F`)로 끝내고 잡을 미룬 뒤 코드 0으로 끝난다. 콘솔 창을 바로 닫으면 이 정리를 거치지 않아 자식이 끝날 때까지 남을 수 있다(잡은 lease 만료 뒤 다른 워커가 다시 처리한다).

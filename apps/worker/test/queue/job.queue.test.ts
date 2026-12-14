@@ -28,6 +28,7 @@ import {
   makeTempDir,
   removeTempDir,
   SYNTH_AUDIO_CACHE_DIR,
+  SYNTH_DOWNLOAD_SLOT,
   SYNTH_SUMMARY_CONTEXT_LENGTH,
   SYNTH_TOKEN,
   SYNTH_WHISPER_MODELS_DIR,
@@ -305,6 +306,7 @@ function createConfig(): WorkerConfig {
       summaryContextLength: SYNTH_SUMMARY_CONTEXT_LENGTH,
       env: {},
     },
+    downloadSlot: SYNTH_DOWNLOAD_SLOT,
     scratchRoot: consumerScratchRoot,
   }
 }

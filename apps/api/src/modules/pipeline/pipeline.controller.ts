@@ -2,6 +2,7 @@ import type {
   AdminJobListResponse,
   AdminJobRerunResponse,
   AdminJobRetryResponse,
+  AdminVideoResultResponse,
   SubmitJobResponse,
 } from '@aitube/contracts'
 import type {
@@ -29,6 +30,7 @@ import { FailJobBody } from './dto/fail.dto.js'
 import { JobListQuery } from './dto/job-list.dto.js'
 import { ClaimJobBody, HeartbeatBody } from './dto/lease.dto.js'
 import { SubmitJobBody } from './dto/submit-job.dto.js'
+import { VideoResultParams, VideoResultQuery } from './dto/video-result.dto.js'
 import { WorkerAuthGuard } from './guard/worker-auth.guard.js'
 import {
   PipelineCompletionService,
@@ -84,6 +86,15 @@ export class PipelineController {
   @HttpCode(HttpStatus.OK)
   rerunJob(@Param('jobKey') jobKey: string): Promise<AdminJobRerunResponse> {
     return this.failureService.rerunJob(jobKey)
+  }
+
+  /** 영상 결과 상세(목록 행과 같은 대표 잡의 전사·요약). 응답·404는 @aitube/contracts AdminVideoResultResponse 참고 */
+  @Get('videos/:videoId/result')
+  getVideoResult(
+    @Param() params: VideoResultParams,
+    @Query() query: VideoResultQuery,
+  ): Promise<AdminVideoResultResponse> {
+    return this.pipelineService.getVideoResult(params.videoId, query)
   }
 }
 

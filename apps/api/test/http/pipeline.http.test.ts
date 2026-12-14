@@ -1,5 +1,6 @@
-// 실제 AppModule 배선에서 PipelineRepository·DiscoveryVideoService만 가짜로 바꿔(overrideProvider) /admin/pipeline/jobs(제출·목록·재시도·재전사)의
-// 인증·검증·상태 코드를 확인한다. 목록 필터·묶음 규칙은 test/db/pipeline-job-list.db.test.ts, 재시도 트랜잭션은 pipeline-failure.db.test.ts, 재전사 트랜잭션은 pipeline-complete.db.test.ts.
+// 실제 AppModule 배선에서 PipelineRepository·DiscoveryVideoService만 가짜로 바꿔(overrideProvider) /admin/pipeline/jobs(제출·목록·재시도·재전사)와
+// /admin/pipeline/videos/:videoId/result(결과 상세)의 인증·검증·상태 코드를 확인한다. 목록 필터·묶음 규칙은 test/db/pipeline-job-list.db.test.ts,
+// 결과 상세의 대표 잡·세대 조회는 pipeline-video-result.db.test.ts, 재시도 트랜잭션은 pipeline-failure.db.test.ts, 재전사 트랜잭션은 pipeline-complete.db.test.ts.
 // 합성 관리자 자격증명으로 실제 로그인해 받은 세션 토큰을 보낸다. 실제 PG 동시성·트랜잭션은 test/db.
 import type { INestApplication } from '@nestjs/common'
 import { Test } from '@nestjs/testing'
@@ -16,7 +17,13 @@ const insertQueuedJob = vi.fn<(job: NewJob) => Promise<boolean>>()
 const listVideoJobs = vi.fn<PipelineRepository['listVideoJobs']>()
 const retryFailedJob = vi.fn<PipelineRepository['retryFailedJob']>()
 const rerunTranscribeJob = vi.fn<PipelineRepository['rerunTranscribeJob']>()
+const findVideoJobKeys = vi.fn<PipelineRepository['findVideoJobKeys']>()
+const listTranscriptGenerations = vi.fn<PipelineRepository['listTranscriptGenerations']>()
+const loadTranscriptRevision = vi.fn<PipelineRepository['loadTranscriptRevision']>()
+const listSummaryGenerations = vi.fn<PipelineRepository['listSummaryGenerations']>()
+const loadSummaryRevision = vi.fn<PipelineRepository['loadSummaryRevision']>()
 const findVideoTitles = vi.fn<DiscoveryVideoService['findVideoTitles']>()
+const findVideoTitle = vi.fn<DiscoveryVideoService['findVideoTitle']>()
 
 let app: INestApplication
 let jobsUrl: URL
@@ -29,9 +36,19 @@ beforeAll(async () => {
   vi.stubEnv('ADMIN_PASSWORD', 'synthetic-password-0001')
   const moduleRef = await Test.createTestingModule({ imports: [AppModule] })
     .overrideProvider(PipelineRepository)
-    .useValue({ insertQueuedJob, listVideoJobs, retryFailedJob, rerunTranscribeJob })
+    .useValue({
+      insertQueuedJob,
+      listVideoJobs,
+      retryFailedJob,
+      rerunTranscribeJob,
+      findVideoJobKeys,
+      listTranscriptGenerations,
+      loadTranscriptRevision,
+      listSummaryGenerations,
+      loadSummaryRevision,
+    })
     .overrideProvider(DiscoveryVideoService)
-    .useValue({ findVideoTitles })
+    .useValue({ findVideoTitles, findVideoTitle })
     .compile()
   app = moduleRef.createNestApplication({ logger: false })
   await app.listen(0, '127.0.0.1')
@@ -51,6 +68,12 @@ beforeEach(() => {
   retryFailedJob.mockReset()
   rerunTranscribeJob.mockReset()
   findVideoTitles.mockReset()
+  findVideoJobKeys.mockReset()
+  listTranscriptGenerations.mockReset()
+  loadTranscriptRevision.mockReset()
+  listSummaryGenerations.mockReset()
+  loadSummaryRevision.mockReset()
+  findVideoTitle.mockReset()
 })
 
 afterAll(async () => {
@@ -227,6 +250,112 @@ describe('POST /admin/pipeline/jobs/:jobKey/rerun', () => {
     })
   })
 })
+
+describe('GET /admin/pipeline/videos/:videoId/result', () => {
+  const jobKeys = {
+    transcribe: 'transcribe-Synth_vid-1-large-v3',
+    summarize: 'summarize-Synth_vid-1-large-v3--gemma4%3A12b',
+  }
+
+  it('관리자 세션이 없으면 401이고 저장소를 부르지 않는다', async () => {
+    const response = await getResult('Synth_vid-1', '', null)
+    expect(response.status).toBe(401)
+    expect(findVideoJobKeys).not.toHaveBeenCalled()
+  })
+
+  it('videoId·세대 형식 오류와 알 수 없는 쿼리는 400이고 저장소를 부르지 않는다', async () => {
+    // 데코레이터(경로 패턴·정수·하한)와 전역 파이프(알 수 없는 필드)마다 1행
+    const invalid: [string, string][] = [
+      ['short', ''],
+      ['Synth_vid-1', '?transcriptGeneration=1.5'],
+      ['Synth_vid-1', '?summaryGeneration=0'],
+      ['Synth_vid-1', '?generation=1'],
+    ]
+    for (const [videoId, query] of invalid) {
+      const response = await getResult(videoId, query)
+      expect(response.status, `${videoId}${query}`).toBe(400)
+    }
+    expect(findVideoJobKeys).not.toHaveBeenCalled()
+  })
+
+  it('전사 잡이 없는 영상, 리비전이 없는 전사·요약 세대는 각각 다른 메시지의 404다', async () => {
+    findVideoJobKeys.mockResolvedValueOnce(null)
+    const noJob = await getResult('Synth_vid-1', '')
+    expect(noJob.status).toBe(404)
+    expect(((await noJob.json()) as { message: string }).message).toBe('전사 잡이 없는 영상입니다.')
+
+    findVideoJobKeys.mockResolvedValue(jobKeys)
+    listTranscriptGenerations.mockResolvedValue([1, 2])
+    listSummaryGenerations.mockResolvedValue([1])
+    loadTranscriptRevision.mockResolvedValue(transcriptView(2))
+    loadSummaryRevision.mockResolvedValue(summaryView())
+    const cases: [string, string][] = [
+      ['?transcriptGeneration=3', '요청한 전사 세대의 결과가 없습니다.'],
+      ['?summaryGeneration=2', '요청한 요약 세대의 결과가 없습니다.'],
+    ]
+    for (const [query, message] of cases) {
+      const response = await getResult('Synth_vid-1', query)
+      expect(response.status, query).toBe(404)
+      expect(((await response.json()) as { message: string }).message).toBe(message)
+    }
+  })
+
+  it('요청 세대(쿼리 문자열 → 정수)의 리비전과 세대 목록·제목을 계약 형태로 준다(no-store)', async () => {
+    findVideoJobKeys.mockResolvedValue(jobKeys)
+    findVideoTitle.mockResolvedValue('합성 영상 제목')
+    listTranscriptGenerations.mockResolvedValue([1, 2])
+    loadTranscriptRevision.mockResolvedValue(transcriptView(1))
+    listSummaryGenerations.mockResolvedValue([1])
+    loadSummaryRevision.mockResolvedValue(summaryView())
+
+    const response = await getResult('Synth_vid-1', '?transcriptGeneration=1')
+    expect(response.status).toBe(200)
+    expect(response.headers.get('cache-control')).toBe('no-store')
+    expect(findVideoJobKeys).toHaveBeenCalledExactlyOnceWith('Synth_vid-1')
+    expect(loadTranscriptRevision).toHaveBeenCalledExactlyOnceWith(jobKeys.transcribe, 1)
+    expect(loadSummaryRevision).toHaveBeenCalledExactlyOnceWith(jobKeys.summarize, 1)
+    expect(await response.json()).toEqual({
+      videoId: 'Synth_vid-1',
+      title: '합성 영상 제목',
+      transcript: { ...transcriptView(1), generations: [1, 2] },
+      summary: { ...summaryView(), generations: [1] },
+    })
+  })
+
+  function transcriptView(generation: number) {
+    return {
+      jobKey: jobKeys.transcribe,
+      generation,
+      whisperModel: 'large-v3',
+      language: 'ko',
+      createdAt: '2026-12-10T00:00:00.000Z',
+      segments: [{ startSec: 0, endSec: 1.5, text: '합성 문장' }],
+      repetition: null,
+    }
+  }
+
+  function summaryView() {
+    return {
+      jobKey: jobKeys.summarize,
+      generation: 1,
+      summaryModel: 'gemma4:12b',
+      createdAt: '2026-12-10T01:00:00.000Z',
+      oneLine: '합성 한 줄 요약',
+      keyPoints: [],
+      details: [],
+      terms: [],
+      watchPoints: [],
+      aiTech: [],
+      generalTech: [],
+    }
+  }
+})
+
+function getResult(videoId: string, query: string, token: string | null = sessionToken) {
+  return fetch(new URL(`/admin/pipeline/videos/${videoId}/result${query}`, jobsUrl), {
+    headers: token === null ? {} : { authorization: `Bearer ${token}` },
+  })
+}
 
 function list(query: string) {
   return fetch(`${jobsUrl}${query}`, { headers: { authorization: `Bearer ${sessionToken}` } })

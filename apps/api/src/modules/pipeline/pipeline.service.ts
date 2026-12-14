@@ -4,6 +4,9 @@ import type {
   AdminJobListResponse,
   AdminJobRerunResponse,
   AdminJobRetryResponse,
+  AdminSummaryResult,
+  AdminTranscriptResult,
+  AdminVideoResultResponse,
   SubmitJobResponse,
   TranscriptRepetition,
 } from '@aitube/contracts'
@@ -46,6 +49,7 @@ import {
   Inject,
   Injectable,
   Logger,
+  NotFoundException,
   type OnApplicationBootstrap,
 } from '@nestjs/common'
 import type { LeaseConfig, ReconcileConfig, RelayConfig } from '../../common/config/api-config.js'
@@ -76,10 +80,12 @@ import {
 } from './domain/lease.js'
 import { decideOrphan } from './domain/reconcile.js'
 import { findTranscriptRepetition } from './domain/transcript-repetition.js'
+import { chooseRevisionGeneration } from './domain/video-result.js'
 import type { CompleteJobBody } from './dto/complete.dto.js'
 import type { FailJobBody } from './dto/fail.dto.js'
 import type { ClaimJobBody, HeartbeatBody } from './dto/lease.dto.js'
 import type { SubmitJobBody } from './dto/submit-job.dto.js'
+import type { VideoResultQuery } from './dto/video-result.dto.js'
 import {
   type CompletionDecision,
   JobCompletionRepository,
@@ -165,6 +171,54 @@ export class PipelineService {
     )
     const titles = await this.videos.findVideoTitles(rows.map((row) => row.videoId))
     return { items: rows.map((row) => toAdminVideoJobs(row, titles.get(row.videoId) ?? null)) }
+  }
+
+  /**
+   * 관리자 영상 결과 상세: 목록과 같은 대표 전사·요약 잡의 리비전(세대를 주지 않으면 최신)과 세대 목록.
+   * 404 = 전사 잡 없음 또는 요청한 세대의 리비전 없음. 리비전은 불변이라 잠그지 않는다
+   */
+  async getVideoResult(
+    videoId: string,
+    query: VideoResultQuery,
+  ): Promise<AdminVideoResultResponse> {
+    const jobKeys = await this.repository.findVideoJobKeys(videoId)
+    if (jobKeys === null) throw new NotFoundException('전사 잡이 없는 영상입니다.')
+    const [title, transcript, summary] = await Promise.all([
+      this.videos.findVideoTitle(videoId),
+      this.#findTranscriptResult(jobKeys.transcribe, query.transcriptGeneration),
+      this.#findSummaryResult(jobKeys.summarize, query.summaryGeneration),
+    ])
+    return { videoId, title, transcript, summary }
+  }
+
+  async #findTranscriptResult(
+    jobKey: string,
+    requested: number | undefined,
+  ): Promise<AdminTranscriptResult | null> {
+    const generations = await this.repository.listTranscriptGenerations(jobKey)
+    const choice = chooseRevisionGeneration(generations, requested)
+    if (choice.outcome === 'none') return null
+    if (choice.outcome === 'missing') {
+      throw new NotFoundException('요청한 전사 세대의 결과가 없습니다.')
+    }
+    const revision = await this.repository.loadTranscriptRevision(jobKey, choice.generation)
+    return { ...revision, generations }
+  }
+
+  /** 요약 잡이 없으면 리비전이 없는 것과 같다(세대를 요청했으면 404) */
+  async #findSummaryResult(
+    jobKey: string | null,
+    requested: number | undefined,
+  ): Promise<AdminSummaryResult | null> {
+    const generations = jobKey === null ? [] : await this.repository.listSummaryGenerations(jobKey)
+    const choice = chooseRevisionGeneration(generations, requested)
+    if (choice.outcome === 'none') return null
+    if (choice.outcome === 'missing') {
+      throw new NotFoundException('요청한 요약 세대의 결과가 없습니다.')
+    }
+    // selected면 리비전이 있으므로 요약 잡도 있다
+    const revision = await this.repository.loadSummaryRevision(jobKey as string, choice.generation)
+    return { ...revision, generations }
   }
 }
 

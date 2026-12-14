@@ -1,4 +1,4 @@
-// 관리자 잡 화면 계약: POST /admin/pipeline/jobs(제출)·GET /admin/pipeline/jobs(목록)·POST /admin/pipeline/jobs/:jobKey/retry(재시도).
+// 관리자 잡 화면 계약: POST /admin/pipeline/jobs(제출)·GET /admin/pipeline/jobs(목록)·POST /admin/pipeline/jobs/:jobKey/retry(재시도)·GET /admin/pipeline/videos/:videoId/result(결과 상세).
 // apps/api가 만들고 apps/web 관리자 잡 화면이 소비한다.
 
 /** 전사 잡 제출 본문(transcribe만). 형식 검증은 apps/api SubmitJobBody가 맡는다 */
@@ -81,4 +81,86 @@ export interface AdminJobRetryResponse {
 export interface AdminJobRerunResponse {
   jobKey: string
   generation: number
+}
+
+/** 전사 구간 하나(시각은 초) */
+export interface AdminTranscriptSegment {
+  startSec: number
+  endSec: number
+  text: string
+}
+
+/** 영상 결과 상세의 전사: 고른 세대의 전사 리비전 */
+export interface AdminTranscriptResult {
+  jobKey: string
+  /** 이 응답에 실은 리비전의 세대 */
+  generation: number
+  /** 리비전이 있는 세대(오름차순). 세대 선택에 쓴다 */
+  generations: number[]
+  whisperModel: string
+  language: string
+  /** 리비전 저장 시각(ISO 8601) */
+  createdAt: string
+  segments: AdminTranscriptSegment[]
+  /** 이 세대에서 감지한 반복. 정상 전사면 null(반복이면 이 세대의 요약은 만들지 않았다) */
+  repetition: TranscriptRepetition | null
+}
+
+/** 요약 본문의 시각 있는 설명 한 줄(시각은 영상 시작부터 정수 초) */
+export interface AdminSummaryDetail {
+  startSec: number
+  content: string
+}
+
+/** 요약 본문의 용어 설명 */
+export interface AdminSummaryTerm {
+  term: string
+  description: string
+}
+
+/** 시청 포인트의 장면(시각은 정수 초) */
+export interface AdminSummaryScene {
+  startSec: number
+  description: string
+}
+
+/** 시청 포인트: 누구에게 왜 볼 만한지와 해당 장면 */
+export interface AdminSummaryWatchPoint {
+  audience: string
+  reason: string
+  scenes: AdminSummaryScene[]
+}
+
+/** 영상 결과 상세의 요약: 고른 세대의 요약 리비전과 본문 */
+export interface AdminSummaryResult {
+  jobKey: string
+  /** 이 응답에 실은 리비전의 세대 */
+  generation: number
+  /** 리비전이 있는 세대(오름차순) */
+  generations: number[]
+  summaryModel: string
+  /** 리비전 저장 시각(ISO 8601) */
+  createdAt: string
+  oneLine: string
+  keyPoints: string[]
+  details: AdminSummaryDetail[]
+  terms: AdminSummaryTerm[]
+  watchPoints: AdminSummaryWatchPoint[]
+  aiTech: string[]
+  generalTech: string[]
+}
+
+/**
+ * 영상 결과 상세(200, GET /admin/pipeline/videos/:videoId/result?transcriptGeneration=&summaryGeneration=).
+ * 잡은 관리자 잡 목록과 같은 대표 잡(종류별 마지막 변경 잡)이고, 세대를 주지 않으면 각각 최신 세대다.
+ * 404 = 그 영상의 전사 잡이 없음, 또는 요청한 전사·요약 세대의 리비전이 없음(메시지로 구분). 400 = videoId·세대 형식 오류
+ */
+export interface AdminVideoResultResponse {
+  videoId: string
+  /** 수집한 영상(discovery)의 제목. 수집하지 않은 영상이면 null */
+  title: string | null
+  /** 전사 리비전이 아직 없으면 null */
+  transcript: AdminTranscriptResult | null
+  /** 요약 잡이나 요약 리비전이 없으면 null */
+  summary: AdminSummaryResult | null
 }

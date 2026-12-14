@@ -30,9 +30,16 @@ import {
   dispatchOutbox,
   type JobState,
   jobs,
+  summaryRevisions,
   transcriptRevisions,
   workers,
 } from '../schema/pipeline.schema.js'
+import {
+  type SummaryRevisionView,
+  type TranscriptRevisionView,
+  toSummaryRevisionView,
+  toTranscriptRevisionView,
+} from './video-result.mapper.js'
 
 export type NewJob = Pick<typeof jobs.$inferInsert, 'jobKey' | 'kind' | 'videoId' | 'params'>
 
@@ -78,6 +85,12 @@ export type FailedJobSummary = Pick<JobRow, 'jobKey' | 'kind' | 'generation' | '
 }
 
 /** claim 성공 때 쓰는 값(시각은 판정에 쓴 서버 시계 값) */
+/** 영상의 대표 잡 키(관리자 잡 목록과 같은 선택). 요약 잡이 없으면 summarize가 null */
+export interface VideoJobKeys {
+  transcribe: string
+  summarize: string | null
+}
+
 export interface ClaimWrite {
   leaseTokenHash: string
   leaseOwner: string
@@ -435,6 +448,93 @@ export class PipelineRepository {
   }
 
   /**
+   * 영상의 대표 잡 키: 관리자 잡 목록(listVideoJobs)과 같은 선택(selectLatestJobPerVideo, 종류별 마지막 변경 잡)이라
+   * 목록 행과 결과 상세가 같은 잡을 가리킨다. 전사 잡이 없으면 null
+   */
+  async findVideoJobKeys(videoId: string): Promise<VideoJobKeys | null> {
+    const transcribe = selectLatestJobPerVideo(this.#db, 'transcribe', videoId)
+    const summarize = selectLatestJobPerVideo(this.#db, 'summarize', videoId)
+    const [row] = await dbWrite(getTableName(jobs), '영상 잡 조회', () =>
+      this.#db
+        .select({ transcribe: transcribe.jobKey, summarize: summarize.jobKey })
+        .from(transcribe)
+        .leftJoin(summarize, eq(summarize.videoId, transcribe.videoId)),
+    )
+    // 전사 job_key는 NOT NULL 열이다(drizzle은 서브쿼리 from의 열을 nullable로 추론한다)
+    return (row as VideoJobKeys | undefined) ?? null
+  }
+
+  /** 전사 잡의 리비전이 있는 세대(오름차순) */
+  async listTranscriptGenerations(jobKey: string): Promise<number[]> {
+    const rows = await dbWrite(getTableName(transcriptRevisions), '세대 조회', () =>
+      this.#db
+        .select({ generation: transcriptRevisions.generation })
+        .from(transcriptRevisions)
+        .where(eq(transcriptRevisions.jobKey, jobKey))
+        .orderBy(asc(transcriptRevisions.generation)),
+    )
+    return rows.map((row) => row.generation)
+  }
+
+  /** 전사 잡의 한 세대 리비전. 세대는 listTranscriptGenerations가 준 값이고 리비전은 불변(삭제 경로 없음)이라 있다 */
+  async loadTranscriptRevision(
+    jobKey: string,
+    generation: number,
+  ): Promise<TranscriptRevisionView> {
+    const [row] = await dbWrite(getTableName(transcriptRevisions), '조회', () =>
+      this.#db
+        .select({
+          jobKey: transcriptRevisions.jobKey,
+          generation: transcriptRevisions.generation,
+          whisperModel: transcriptRevisions.whisperModel,
+          language: transcriptRevisions.language,
+          transcript: transcriptRevisions.transcript,
+          repetition: transcriptRevisions.repetition,
+          createdAt: transcriptRevisions.createdAt,
+        })
+        .from(transcriptRevisions)
+        .where(
+          and(
+            eq(transcriptRevisions.jobKey, jobKey),
+            eq(transcriptRevisions.generation, generation),
+          ),
+        ),
+    )
+    return toTranscriptRevisionView(row as NonNullable<typeof row>)
+  }
+
+  /** 요약 잡의 리비전이 있는 세대(오름차순) */
+  async listSummaryGenerations(jobKey: string): Promise<number[]> {
+    const rows = await dbWrite(getTableName(summaryRevisions), '세대 조회', () =>
+      this.#db
+        .select({ generation: summaryRevisions.generation })
+        .from(summaryRevisions)
+        .where(eq(summaryRevisions.jobKey, jobKey))
+        .orderBy(asc(summaryRevisions.generation)),
+    )
+    return rows.map((row) => row.generation)
+  }
+
+  /** 요약 잡의 한 세대 리비전. 세대는 listSummaryGenerations가 준 값이고 리비전은 불변(삭제 경로 없음)이라 있다 */
+  async loadSummaryRevision(jobKey: string, generation: number): Promise<SummaryRevisionView> {
+    const [row] = await dbWrite(getTableName(summaryRevisions), '조회', () =>
+      this.#db
+        .select({
+          jobKey: summaryRevisions.jobKey,
+          generation: summaryRevisions.generation,
+          summaryModel: summaryRevisions.summaryModel,
+          summary: summaryRevisions.summary,
+          createdAt: summaryRevisions.createdAt,
+        })
+        .from(summaryRevisions)
+        .where(
+          and(eq(summaryRevisions.jobKey, jobKey), eq(summaryRevisions.generation, generation)),
+        ),
+    )
+    return toSummaryRevisionView(row as NonNullable<typeof row>)
+  }
+
+  /**
    * reconciler 고아 후보(관찰한 job_key·세대). 비종료(QUEUED·RUNNING)이고 now 기준 lease가 무효(없음·만료·절대 기한 경과)이며,
    * 마지막 변경이 staleBefore 이전이고, 미발행 outbox 행이 없는 잡(relay가 곧 발행할 잡은 제외)을 오래된 순으로 준다.
    */
@@ -659,8 +759,11 @@ class PublishFailure {
   constructor(readonly error: unknown) {}
 }
 
-/** 영상마다 그 종류의 마지막 변경 잡 하나(같은 시각이면 job_key 순). 별칭은 잡 종류다 */
-function selectLatestJobPerVideo(db: Database, kind: JobKind) {
+/**
+ * 영상마다 그 종류의 마지막 변경 잡 하나(같은 시각이면 job_key 순). 별칭은 잡 종류다.
+ * 관리자 잡 목록과 결과 상세가 같은 대표 잡을 고르도록 둘이 함께 쓴다(videoId를 주면 그 영상만)
+ */
+function selectLatestJobPerVideo(db: Database, kind: JobKind, videoId?: string) {
   return db
     .selectDistinctOn([jobs.videoId], {
       videoId: jobs.videoId,
@@ -673,7 +776,7 @@ function selectLatestJobPerVideo(db: Database, kind: JobKind) {
       updatedAt: jobs.updatedAt,
     })
     .from(jobs)
-    .where(eq(jobs.kind, kind))
+    .where(and(eq(jobs.kind, kind), videoId === undefined ? undefined : eq(jobs.videoId, videoId)))
     .orderBy(jobs.videoId, desc(jobs.updatedAt), asc(jobs.jobKey))
     .as(`${kind}_job`)
 }

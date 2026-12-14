@@ -5,6 +5,7 @@ import type {
   AdminJobRerunResponse,
   AdminJobRetryResponse,
   SubmitJobResponse,
+  TranscriptRepetition,
 } from '@aitube/contracts'
 import {
   ATTEMPTS_EXHAUSTED_FAILURE_KIND,
@@ -74,6 +75,7 @@ import {
   WORKER_ID_PATTERN,
 } from './domain/lease.js'
 import { decideOrphan } from './domain/reconcile.js'
+import { findTranscriptRepetition } from './domain/transcript-repetition.js'
 import type { CompleteJobBody } from './dto/complete.dto.js'
 import type { FailJobBody } from './dto/fail.dto.js'
 import type { ClaimJobBody, HeartbeatBody } from './dto/lease.dto.js'
@@ -530,7 +532,7 @@ export class PipelineLeaseService {
 
 /**
  * 워커 complete(ROLE=api 내부 API). 결과 리비전·영수증·잡 COMPLETED·후속 summarize 잡·outbox를 한 트랜잭션에서 쓴다.
- * - digest 재계산(422)과 결과 계약 파싱은 잠그기 전에 한다(16MB 본문의 CPU 작업이 행 잠금을 오래 잡지 않게).
+ * - digest 재계산(422)·결과 계약 파싱·전사 반복 판정은 잠그기 전에 한다(16MB 본문의 CPU 작업이 행 잠금을 오래 잡지 않게).
  *   잡 종류는 job_key 접두사로 정한다(jobs_params_check가 접두사와 종류를 맞춰 둔다).
  * - 판정은 잡 행을 FOR UPDATE로 잠근 뒤 주입된 서버 시계 값 하나로 한다(lease 판정과 같은 규칙).
  * - 로그에는 jobKey·workerId·epoch·사유만 남긴다. 토큰 원문·결과 본문은 남기지 않는다.
@@ -560,6 +562,8 @@ export class PipelineCompletionService {
     }
     const kind: JobKind = jobKey.startsWith(SUMMARIZE_JOB_KEY_PREFIX) ? 'summarize' : 'transcribe'
     const parsed = parseResult(kind, body.result)
+    const repetition =
+      'transcript' in parsed ? findTranscriptRepetition(parsed.transcript.segments) : null
     const leaseTokenHash = hashToken(body.leaseToken)
     const claim = {
       generation: body.generation,
@@ -584,7 +588,7 @@ export class PipelineCompletionService {
         const locked = job as LockedJob
         const input = { ...claim, at: now }
         if ('summary' in parsed) return decideSummaryWrite(locked, parsed.summary, input)
-        return decideTranscriptWrite(locked, parsed.transcript, summaryModel, input)
+        return decideTranscriptWrite(locked, parsed.transcript, repetition, summaryModel, input)
       },
     )
 
@@ -598,7 +602,7 @@ export class PipelineCompletionService {
     const { receipt } = result
     this.#logger.log(
       result.created
-        ? `complete 승인: ${context} revision=${receipt.revisionId}${describeFollowUp(kind, result.followUpQueued)}`
+        ? `complete 승인: ${context} revision=${receipt.revisionId}${describeFollowUp(kind, result.followUpQueued, repetition)}`
         : `complete 재응답(같은 lease·digest): ${context} revision=${receipt.revisionId}`,
     )
     return { ...receipt, completedAt: receipt.completedAt.toISOString() }
@@ -829,10 +833,14 @@ function decideSummaryWrite(
   }
 }
 
-/** transcribe 결과: whisper 모델이 잡의 모델과 같으면 전사 리비전과 설정 요약 모델의 후속 summarize 잡을 쓴다 */
+/**
+ * transcribe 결과: whisper 모델이 잡의 모델과 같으면 전사 리비전과 설정 요약 모델의 후속 summarize 잡을 쓴다.
+ * 반복 전사는 리비전에 반복 구간을 싣고 후속 잡을 만들지 않는다(반복을 요약하지 않고, 재전사로 새 세대가 정상이면 요약이 따라온다)
+ */
 function decideTranscriptWrite(
   job: LockedJob,
   transcript: NormalizedTranscript,
+  repetition: TranscriptRepetition | null,
   summaryModel: string,
   input: CompletionInput,
 ): CompletionStep {
@@ -850,17 +858,21 @@ function decideTranscriptWrite(
         whisperModel,
         language: transcript.language,
         transcript,
+        repetition,
         digest: input.digest,
         workerId: input.workerId,
       },
       leaseTokenHash: input.leaseTokenHash,
       at: input.at,
-      followUp: {
-        jobKey: summarizeJobKey({ videoId, whisperModel, summaryModel }),
-        kind: 'summarize',
-        videoId,
-        params: { videoId, transcriptJobKey: job.jobKey, summaryModel },
-      },
+      followUp:
+        repetition === null
+          ? {
+              jobKey: summarizeJobKey({ videoId, whisperModel, summaryModel }),
+              kind: 'summarize',
+              videoId,
+              params: { videoId, transcriptJobKey: job.jobKey, summaryModel },
+            }
+          : null,
     },
   }
 }
@@ -894,8 +906,15 @@ function createFailRejectionError(reason: FailRejection): HttpException {
   return new HttpException({ reason }, FAIL_REJECTION_STATUS[reason])
 }
 
-/** 승인 로그의 후속 잡 표시(transcribe만 후속 summarize 잡을 만든다) */
-function describeFollowUp(kind: JobKind, isFollowUpQueued: boolean): string {
+/** 승인 로그의 후속 잡 표시(transcribe만 후속 summarize 잡을 만든다). 반복은 구간 시각·횟수만 싣는다(전사 문장 없음) */
+function describeFollowUp(
+  kind: JobKind,
+  isFollowUpQueued: boolean,
+  repetition: TranscriptRepetition | null,
+): string {
   if (kind === 'summarize') return ''
+  if (repetition !== null) {
+    return ` 반복 감지로 요약 건너뜀(${repetition.startSec}~${repetition.endSec}초, ${repetition.repeats}회)`
+  }
   return isFollowUpQueued ? ' 후속 summarize 대기' : ' 후속 summarize 진행 중이라 그대로'
 }

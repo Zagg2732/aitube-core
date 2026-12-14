@@ -85,6 +85,7 @@ describe('재전사 버튼 표시(canRerunTranscribe)', () => {
       title: null,
       transcribe: createJob({ state: transcribe }),
       summarize: summarize === null ? null : createJob({ state: summarize }),
+      transcriptRepetition: null,
       updatedAt: '2026-12-11T00:00:00.000Z',
     }
     expect(canRerunTranscribe(item)).toBe(expected)

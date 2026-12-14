@@ -38,6 +38,17 @@ export interface AdminJob {
   failureStage: string | null
 }
 
+/**
+ * 전사 반복(whisper가 같은 문장·어구를 되풀이한 구간) 중 처음 감지된 구간. 감지되면 그 전사의 요약 잡을 만들지 않는다.
+ * 시각은 초, firstSegmentIndex는 전사 segments의 0부터 센 위치, repeats는 연속 반복 횟수다
+ */
+export interface TranscriptRepetition {
+  startSec: number
+  endSec: number
+  firstSegmentIndex: number
+  repeats: number
+}
+
 /** 목록 한 행: 영상 1개 */
 export interface AdminVideoJobs {
   videoId: string
@@ -46,6 +57,8 @@ export interface AdminVideoJobs {
   transcribe: AdminJob
   /** 요약 잡이 아직 없으면 null */
   summarize: AdminJob | null
+  /** 전사 잡의 최신 세대 리비전에서 감지한 반복. 반복이 없거나 리비전이 아직 없으면 null */
+  transcriptRepetition: TranscriptRepetition | null
   /** 두 잡 중 마지막 변경 시각(ISO 8601) */
   updatedAt: string
 }

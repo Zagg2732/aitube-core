@@ -132,7 +132,7 @@ describe('정상 complete', () => {
 
     const revision = (
       await pool.query(
-        'SELECT id::int AS id, job_key, generation, lease_epoch, video_id, whisper_model, language, transcript, digest, worker_id, created_at FROM pipeline.transcript_revisions',
+        'SELECT id::int AS id, job_key, generation, lease_epoch, video_id, whisper_model, language, transcript, repetition, digest, worker_id, created_at FROM pipeline.transcript_revisions',
       )
     ).rows
     expect(revision).toEqual([
@@ -154,6 +154,7 @@ describe('정상 complete', () => {
             { startMs: 3521, endMs: 5021, text: '합성 문장 2' },
           ],
         },
+        repetition: null,
         digest: receipt.digest,
         worker_id: 'worker-a',
         created_at: new Date(t0 + 5_000),
@@ -210,6 +211,26 @@ describe('정상 complete', () => {
     )
     expect(length.rows[0]?.n).toBe(15 * 1024 * 1024)
   }, 60_000)
+})
+
+describe('반복 전사 complete', () => {
+  it('리비전에 반복 구간을 싣고 잡은 COMPLETED지만 후속 summarize 잡·outbox는 만들지 않는다', async () => {
+    const lease = await claim(tokenA)
+    const repeated = transcript()
+    for (let index = 3; index < 9; index++) {
+      repeated.segments.push({ start: index * 2, end: index * 2 + 1.5, text: '같은 합성 문장.' })
+    }
+    const response = await complete(tokenA, lease, repeated)
+    expect(response.status).toBe(200)
+
+    expect((await pool.query('SELECT repetition FROM pipeline.transcript_revisions')).rows).toEqual(
+      [{ repetition: { startSec: 6, endSec: 17.5, firstSegmentIndex: 3, repeats: 6 } }],
+    )
+    expect(await count('pipeline.completion_receipts')).toBe(1)
+    expect((await jobState())?.state).toBe('COMPLETED')
+    expect(await count('pipeline.jobs', "kind = 'summarize'")).toBe(0)
+    expect(await count('pipeline.dispatch_outbox', "job_key LIKE 'summarize-%'")).toBe(0)
+  })
 })
 
 describe('재전송', () => {
@@ -289,6 +310,7 @@ describe('행 잠금(FOR UPDATE)', () => {
           whisperModel: 'large-v3',
           language: 'ko',
           transcript: { source: 'whisper', model: 'large-v3', language: 'ko', segments: [] },
+          repetition: null,
           digest: revisionDigest,
           workerId: 'worker-a',
         },

@@ -1,4 +1,5 @@
 // Postgres `pipeline` 스키마 테이블 정의(Drizzle). 마이그레이션 SQL은 drizzle-kit generate로 apps/api/drizzle/에 만든다.
+import type { TranscriptRepetition } from '@aitube/contracts'
 import {
   JOB_FAILURE_KINDS,
   JOB_FAILURE_STAGES,
@@ -191,6 +192,7 @@ export const pipelineSettings = pipelineSchema.table(
  * 전사 리비전(불변: 저장소에 UPDATE·DELETE 경로가 없다). complete 1건이 1행을 만든다.
  * transcript는 정규화한 전사 전체(@aitube/job-contracts NormalizedTranscript, 시각은 정수 ms)다. 세그먼트 행 분해는 청킹(26)에서 파생한다.
  * worker_id·whisper_model로 어느 기기·모델이 만든 결과인지 남긴다.
+ * repetition은 complete가 감지한 반복 구간(domain/transcript-repetition.ts)이고 정상 전사는 NULL이다. 값이 있으면 요약 잡을 만들지 않았다.
  */
 export const transcriptRevisions = pipelineSchema.table(
   'transcript_revisions',
@@ -205,6 +207,7 @@ export const transcriptRevisions = pipelineSchema.table(
     whisperModel: text('whisper_model').notNull(),
     language: text('language').notNull(),
     transcript: jsonb('transcript').$type<NormalizedTranscript>().notNull(),
+    repetition: jsonb('repetition').$type<TranscriptRepetition>(),
     digest: text('digest').notNull(),
     workerId: text('worker_id')
       .notNull()

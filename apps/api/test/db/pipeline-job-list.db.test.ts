@@ -1,7 +1,7 @@
 // 관리자 잡 목록 DB 통합 테스트(영상 1개 = 1행 묶음·종류별 최신 잡·필터·정렬·상한·discovery 제목). npm run verify:db가 임시 Postgres에
 // 마이그레이션을 적용한 뒤 실행한다. 실제 AppModule을 실제 PG에 붙여 PipelineService.getJobList를 부른다(HTTP 배선은 test/http).
 // 잡 행은 상태·변경 시각을 정해 두려고 SQL로 넣는다(모두 정상 흐름으로 생기는 상태다: FAILED 표본은 시도 상한을 다 쓴
-// attempts-exhausted). 합성 영상 ID·채널만 쓴다.
+// attempts-exhausted). 전사 리비전도 반복 값을 정해 두려고 SQL로 넣는다. 합성 영상 ID·채널·워커·전사만 쓴다.
 import type { AdminJobFilter } from '@aitube/contracts'
 import type { INestApplication } from '@nestjs/common'
 import { Test } from '@nestjs/testing'
@@ -31,6 +31,7 @@ const pool = new pg.Pool({ connectionString: testDatabaseUrl, max: 4 })
 const t0 = Date.parse('2026-12-10T00:00:00.000Z')
 const HOUR = 3_600_000
 const channelId = 'UC_synthetic_job_list'
+const repetition = { startSec: 240, endSec: 1800.5, firstSegmentIndex: 60, repeats: 512 }
 
 let app: INestApplication
 let service: PipelineService
@@ -110,9 +111,17 @@ describe('관리자 잡 목록(getJobList)', () => {
       updatedAt: at(5),
     })
     await insertCollectedVideo('List_vid-0A', '합성 영상 제목')
+    // 전사 리비전: A는 1세대 반복 → 재전사한 2세대 정상, D는 1세대 반복. B·C는 리비전 없음
+    await pool.query(
+      "INSERT INTO pipeline.workers (worker_id, token_hash) VALUES ('worker-list', $1)",
+      ['d'.repeat(64)],
+    )
+    await insertTranscriptRevision('List_vid-0A', 1, repetition)
+    await insertTranscriptRevision('List_vid-0A', 2, null)
+    await insertTranscriptRevision('List_vid-0D', 1, repetition)
   })
 
-  it('전체는 영상 1개 = 1행으로 종류별 최신 잡을 묶어 마지막 변경 최신순이고, 수집한 영상만 제목이 있다', async () => {
+  it('전체는 영상 1개 = 1행으로 종류별 최신 잡을 묶어 마지막 변경 최신순이고, 수집한 영상만 제목이 있으며, 전사 반복은 최신 세대 리비전 값(없으면 null)이다', async () => {
     const { items } = await service.getJobList('all')
     expect(items).toEqual([
       {
@@ -120,6 +129,7 @@ describe('관리자 잡 목록(getJobList)', () => {
         title: null,
         transcribe: job('transcribe', 'List_vid-0D', 'COMPLETED'),
         summarize: job('summarize', 'List_vid-0D', 'QUEUED'),
+        transcriptRepetition: repetition,
         updatedAt: at(5).toISOString(),
       },
       {
@@ -130,6 +140,7 @@ describe('관리자 잡 목록(getJobList)', () => {
           ...job('summarize', 'List_vid-0A', 'FAILED'),
           failureKind: 'attempts-exhausted',
         },
+        transcriptRepetition: null,
         updatedAt: at(3).toISOString(),
       },
       {
@@ -137,6 +148,7 @@ describe('관리자 잡 목록(getJobList)', () => {
         title: null,
         transcribe: job('transcribe', 'List_vid-0B', 'QUEUED'),
         summarize: null,
+        transcriptRepetition: null,
         updatedAt: at(2).toISOString(),
       },
       {
@@ -147,6 +159,7 @@ describe('관리자 잡 목록(getJobList)', () => {
           failureKind: 'attempts-exhausted',
         },
         summarize: null,
+        transcriptRepetition: null,
         updatedAt: at(0).toISOString(),
       },
     ])
@@ -229,6 +242,26 @@ async function insertJob(seed: JobSeed): Promise<void> {
       isFailed ? 'attempts-exhausted' : null,
       isFailed ? seed.updatedAt : null,
       seed.updatedAt,
+    ],
+  )
+}
+
+async function insertTranscriptRevision(
+  videoId: string,
+  generation: number,
+  revisionRepetition: typeof repetition | null,
+): Promise<void> {
+  await pool.query(
+    `INSERT INTO pipeline.transcript_revisions (job_key, generation, lease_epoch, video_id, whisper_model, language, transcript, repetition, digest, worker_id, created_at)
+     VALUES ($1, $2, 1, $3, 'large-v3', 'ko', $4, $5, $6, 'worker-list', $7)`,
+    [
+      jobKeyOf('transcribe', videoId),
+      generation,
+      videoId,
+      { source: 'whisper', model: 'large-v3', language: 'ko', segments: [] },
+      revisionRepetition,
+      'e'.repeat(64),
+      new Date(t0),
     ],
   )
 }

@@ -1,3 +1,4 @@
+import type { TranscriptRepetition } from '@aitube/contracts'
 import type { NormalizedSummary, NormalizedTranscript } from '@aitube/job-contracts'
 import { Inject, Injectable } from '@nestjs/common'
 import { and, eq, getTableName, inArray } from 'drizzle-orm'
@@ -46,6 +47,8 @@ export interface TranscribeRevisionWrite {
   whisperModel: string
   language: string
   transcript: NormalizedTranscript
+  /** 감지한 반복 구간. 정상 전사는 null */
+  repetition: TranscriptRepetition | null
   digest: string
   workerId: string
 }
@@ -68,8 +71,8 @@ export type CompletionWrite =
       revision: TranscribeRevisionWrite
       leaseTokenHash: string
       at: Date
-      /** 같은 트랜잭션에서 대기시킬 후속 잡(없으면 만들고, 끝난 잡이면 새 세대로, 진행 중이면 그대로 둔다) */
-      followUp: NewJob
+      /** 같은 트랜잭션에서 대기시킬 후속 잡(없으면 만들고, 끝난 잡이면 새 세대로, 진행 중이면 그대로 둔다). 반복 전사면 null */
+      followUp: NewJob | null
     }
   | {
       revision: SummaryRevisionWrite

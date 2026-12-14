@@ -1,16 +1,23 @@
 // 관리자 잡 목록(영상 1개 = 1행) 규칙. 응답 계약은 @aitube/contracts pipeline.ts다.
-import type { AdminJob, AdminJobFilter, AdminJobState, AdminVideoJobs } from '@aitube/contracts'
+import type {
+  AdminJob,
+  AdminJobFilter,
+  AdminJobState,
+  AdminVideoJobs,
+  TranscriptRepetition,
+} from '@aitube/contracts'
 
 /** 저장소가 읽은 잡 하나(응답 필드와 마지막 변경 시각) */
 export interface JobListEntry extends AdminJob {
   updatedAt: Date
 }
 
-/** 저장소가 읽은 영상 한 행: 종류별 마지막 변경 잡 */
+/** 저장소가 읽은 영상 한 행: 종류별 마지막 변경 잡과 전사 잡의 최신 세대 리비전 반복 */
 export interface VideoJobListRow {
   videoId: string
   transcribe: JobListEntry
   summarize: JobListEntry | null
+  transcriptRepetition: TranscriptRepetition | null
 }
 
 export const ADMIN_JOB_FILTERS = [
@@ -38,6 +45,7 @@ export function toAdminVideoJobs(row: VideoJobListRow, title: string | null): Ad
     title,
     transcribe: toAdminJob(transcribe),
     summarize: summarize === null ? null : toAdminJob(summarize),
+    transcriptRepetition: row.transcriptRepetition,
     updatedAt: updatedAt.toISOString(),
   }
 }

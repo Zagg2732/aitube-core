@@ -33,6 +33,7 @@ describe('목록 한 행(toAdminVideoJobs)', () => {
           videoId: 'Synth_vid-1',
           transcribe: entry('transcribe-Synth_vid-1-large-v3', transcribe),
           summarize: summarize === null ? null : entry('summarize-x', summarize),
+          transcriptRepetition: null,
         },
         null,
       )
@@ -47,6 +48,7 @@ describe('목록 한 행(toAdminVideoJobs)', () => {
           videoId: 'Synth_vid-1',
           transcribe: entry('transcribe-Synth_vid-1-large-v3', earlier),
           summarize: null,
+          transcriptRepetition: null,
         },
         '합성 제목',
       ),
@@ -62,6 +64,7 @@ describe('목록 한 행(toAdminVideoJobs)', () => {
         failureStage: null,
       },
       summarize: null,
+      transcriptRepetition: null,
       updatedAt: earlier.toISOString(),
     })
   })

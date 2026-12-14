@@ -77,5 +77,6 @@ function row(videoId: string): VideoJobListRow {
       updatedAt: new Date('2026-12-10T00:00:00.000Z'),
     },
     summarize: null,
+    transcriptRepetition: null,
   }
 }

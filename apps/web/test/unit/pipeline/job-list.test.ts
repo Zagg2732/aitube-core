@@ -192,6 +192,7 @@ function createRow(fields: Partial<AdminVideoJobs>): AdminVideoJobs {
     title: '합성 영상',
     transcribe: createJob('transcribe', {}),
     summarize: null,
+    transcriptRepetition: null,
     updatedAt: UPDATED_AT,
     ...fields,
   }

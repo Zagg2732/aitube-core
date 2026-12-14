@@ -58,6 +58,7 @@ describe('complete 서비스(PipelineCompletionService)', () => {
                 { startMs: 1761, endMs: 3200, text: '합성 문장 둘' },
               ],
             },
+            repetition: null,
             digest: resultDigest(transcript()),
             workerId: 'worker-a',
           },
@@ -74,6 +75,26 @@ describe('complete 서비스(PipelineCompletionService)', () => {
             },
           },
         },
+      },
+    ])
+  })
+
+  it('반복 전사 승인: 리비전에 처음 감지된 반복 구간을 싣고 후속 summarize 잡은 만들지 않는다', async () => {
+    const { service, decisions } = createService(transcribeSnapshot())
+    const repeated = transcript()
+    for (let index = 0; index < 5; index++) {
+      repeated.segments.push({ start: 4 + index, end: 5 + index, text: '같은 문장' })
+    }
+    await service.completeJob('worker-a', transcribeKey, completeBody(repeated))
+
+    expect(decisions).toEqual([
+      {
+        write: expect.objectContaining({
+          revision: expect.objectContaining({
+            repetition: { startSec: 4, endSec: 9, firstSegmentIndex: 2, repeats: 5 },
+          }),
+          followUp: null,
+        }),
       },
     ])
   })

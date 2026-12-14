@@ -128,6 +128,7 @@ describe('GET /admin/pipeline/jobs', () => {
         failureStage: null,
         updatedAt: new Date('2026-12-10T01:00:00.000Z'),
       },
+      transcriptRepetition: null,
     }
     listVideoJobs.mockResolvedValue([row])
     findVideoTitles.mockResolvedValue(new Map())
@@ -158,6 +159,7 @@ describe('GET /admin/pipeline/jobs', () => {
             failureKind: 'attempts-exhausted',
             failureStage: null,
           },
+          transcriptRepetition: null,
           updatedAt: '2026-12-10T01:00:00.000Z',
         },
       ],

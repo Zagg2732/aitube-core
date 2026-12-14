@@ -22,6 +22,7 @@ import { WorkerAuthGuard } from '../../src/modules/pipeline/guard/worker-auth.gu
 import {
   PipelineController,
   PipelineInternalController,
+  PublicVideoController,
 } from '../../src/modules/pipeline/pipeline.controller.js'
 import { PipelineSettingsModule } from '../../src/modules/pipeline/pipeline.module.js'
 import {
@@ -33,10 +34,12 @@ import {
   PipelineService,
   PipelineSettingsService,
   PipelineWorkerService,
+  PublicVideoService,
 } from '../../src/modules/pipeline/pipeline.service.js'
 import { JobCompletionRepository } from '../../src/modules/pipeline/repository/job-completion.repository.js'
 import { PipelineRepository } from '../../src/modules/pipeline/repository/pipeline.repository.js'
 import { PipelineSettingsRepository } from '../../src/modules/pipeline/repository/pipeline-settings.repository.js'
+import { PublicVideoRepository } from '../../src/modules/pipeline/repository/public-video.repository.js'
 import { StatusController } from '../../src/modules/status/status.controller.js'
 import { StatusService } from '../../src/modules/status/status.service.js'
 
@@ -58,6 +61,9 @@ const CLASS_INJECTIONS: readonly ClassInjection[] = [
   [PipelineLeaseService, 0, PipelineRepository],
   [PipelineLeaseService, 1, DiscoveryVideoService],
   [PipelineWorkerService, 0, PipelineRepository],
+  [PublicVideoController, 0, PublicVideoService],
+  [PublicVideoService, 0, PublicVideoRepository],
+  [PublicVideoService, 1, DiscoveryVideoService],
   [WorkerAuthGuard, 0, PipelineWorkerService],
   [DiscoveryController, 0, DiscoveryService],
   [DiscoveryService, 0, DiscoveryRepository],

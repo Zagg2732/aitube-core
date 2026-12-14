@@ -1,0 +1,273 @@
+// 공개 영상 피드·상세 DB 통합 테스트(요약 있는 영상만·최신순·쪽 경계와 nextCursor 이어 받기·최신 세대·관리자와 같은 대표 잡·영상 정보).
+// npm run verify:db가 임시 Postgres에 마이그레이션을 적용한 뒤 실행한다. 실제 AppModule을 실제 PG에 붙여 PublicVideoService를 부른다
+// (무인증·400 배선은 test/http). 잡·리비전 행은 세대·시각을 정해 두려고 SQL로 넣는다(모두 정상 흐름으로 생기는 상태다: 재전사 뒤 요약
+// 2세대, 요약 모델 변경 뒤 새 요약 잡, 1세대 반복이라 요약 잡이 없는 전사). 합성 영상 ID·워커·채널·요약만 쓴다.
+import type { INestApplication } from '@nestjs/common'
+import { Test } from '@nestjs/testing'
+import pg from 'pg'
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { AppModule } from '../../src/app.module.js'
+import { PUBLIC_VIDEO_PAGE_SIZE } from '../../src/modules/pipeline/domain/public-video.js'
+import { PipelineService, PublicVideoService } from '../../src/modules/pipeline/pipeline.service.js'
+
+const testDatabaseUrl = process.env.AITUBE_TEST_DATABASE_URL
+if (!testDatabaseUrl) {
+  throw new Error(
+    'AITUBE_TEST_DATABASE_URL이 없습니다. DB 테스트는 npm run verify:db로 실행하세요.',
+  )
+}
+const pool = new pg.Pool({ connectionString: testDatabaseUrl, max: 4 })
+
+const t0 = Date.parse('2026-12-10T00:00:00.000Z')
+const MINUTE = 60_000
+const oldModel = 'gemma4:12b'
+const newModel = 'qwen3:14b'
+const channelId = 'UCpublic_synthetic_00001'
+const repetition = { startSec: 1, endSec: 6, firstSegmentIndex: 1, repeats: 5 }
+
+let app: INestApplication
+let service: PublicVideoService
+let pipelineService: PipelineService
+
+beforeAll(async () => {
+  vi.stubEnv('DATABASE_URL', testDatabaseUrl)
+  try {
+    const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile()
+    app = moduleRef.createNestApplication({ logger: false })
+  } finally {
+    vi.unstubAllEnvs()
+  }
+  await app.init()
+  service = app.get(PublicVideoService)
+  pipelineService = app.get(PipelineService)
+})
+
+beforeEach(async () => {
+  await pool.query('TRUNCATE pipeline.dispatch_outbox, pipeline.jobs, pipeline.workers CASCADE')
+  await pool.query('TRUNCATE discovery.channel_candidates CASCADE')
+  await pool.query(
+    "INSERT INTO pipeline.workers (worker_id, token_hash) VALUES ('worker-public', $1)",
+    ['d'.repeat(64)],
+  )
+})
+
+afterAll(async () => {
+  await app?.close()
+  await pool.end()
+})
+
+describe('공개 목록(getVideoList)', () => {
+  it('요약 있는 영상만 요약 시각 최신순(같으면 videoId 역순)으로 20건씩 주고, nextCursor로 중복·누락 없이 이어 받는다', async () => {
+    // 23편: 0~18번은 1분 간격, 19~22번은 같은 요약 시각이라 videoId 역순(22·21·20·19)이고 첫 쪽 경계가 그 사이에 걸린다
+    const tiedFrom = PUBLIC_VIDEO_PAGE_SIZE - 1
+    for (let index = 0; index < PUBLIC_VIDEO_PAGE_SIZE + 3; index += 1) {
+      await insertSummarizedVideo(feedVideoId(index), oldModel, [at(-Math.min(index, tiedFrom))])
+    }
+    const expected = [
+      ...Array.from({ length: tiedFrom }, (_, index) => feedVideoId(index)),
+      ...[22, 21, 20, 19].map(feedVideoId),
+    ]
+    // 요약 없는 영상: 1세대 반복이라 요약 잡이 만들어지지 않은 전사
+    await insertJob('Feed_rep-00', 'transcribe', 'large-v3', 1, at(0))
+    await insertTranscriptRevision('Feed_rep-00', repetition)
+
+    const first = await service.getVideoList(undefined)
+    expect(first.items).toHaveLength(PUBLIC_VIDEO_PAGE_SIZE)
+    expect(first.nextCursor).not.toBeNull()
+    const second = await service.getVideoList(first.nextCursor ?? undefined)
+    expect(second.nextCursor).toBeNull()
+
+    expect([...first.items, ...second.items].map((item) => item.videoId)).toEqual(expected)
+  })
+})
+
+describe('대표 요약', () => {
+  it('같은 요약 잡에 세대가 여럿이면 최신 세대 요약을 목록과 상세 모두에 싣는다', async () => {
+    await insertSummarizedVideo('Gen_vid-001', oldModel, [at(1), at(5)])
+
+    const { items } = await service.getVideoList(undefined)
+    expect(items).toEqual([
+      expect.objectContaining({ oneLine: '합성 요약 2세대', summarizedAt: at(5).toISOString() }),
+    ])
+    const detail = await service.getVideo('Gen_vid-001')
+    expect(detail).toMatchObject({ oneLine: '합성 요약 2세대', summarizedAt: at(5).toISOString() })
+  })
+
+  it('요약 잡이 여럿이면 관리자 상세와 같은 대표 잡(마지막 변경 잡)의 요약이다', async () => {
+    // 예전 모델 요약 잡은 리비전이 더 늦게 저장됐어도 대표 잡이 아니다
+    await insertSummarizedVideo('Rep_vid-001', oldModel, [at(9)], at(2))
+    await insertSummarizedVideo('Rep_vid-001', newModel, [at(3)], at(4), { withTranscribe: false })
+
+    const admin = await pipelineService.getVideoResult('Rep_vid-001', {})
+    const detail = await service.getVideo('Rep_vid-001')
+    expect(admin.summary?.summaryModel).toBe(newModel)
+    expect(detail.oneLine).toBe(admin.summary?.oneLine)
+    expect(detail.summarizedAt).toBe(admin.summary?.createdAt)
+    const { items } = await service.getVideoList(undefined)
+    expect(items.map((item) => item.summarizedAt)).toEqual([at(3).toISOString()])
+  })
+
+  it('요약이 없는 영상(반복으로 요약 잡 없음·잡 없음)은 상세가 404다', async () => {
+    await insertJob('Feed_rep-00', 'transcribe', 'large-v3', 1, at(0))
+    await insertTranscriptRevision('Feed_rep-00', repetition)
+
+    await expect(service.getVideo('Feed_rep-00')).rejects.toMatchObject({ status: 404 })
+    await expect(service.getVideo('No_jobs-000')).rejects.toMatchObject({ status: 404 })
+  })
+})
+
+describe('영상 정보', () => {
+  it('수집한 영상은 제목·채널 이름·게시 시각을, 수집하지 않은 영상은 null을 싣는다', async () => {
+    await insertSummarizedVideo('Info_vid-01', oldModel, [at(2)])
+    await insertSummarizedVideo('Info_vid-02', oldModel, [at(1)])
+    await insertCollectedVideo('Info_vid-01', at(-60))
+
+    const { items } = await service.getVideoList(undefined)
+    expect(items).toEqual([
+      {
+        videoId: 'Info_vid-01',
+        title: '합성 영상 제목',
+        channelTitle: '합성 채널',
+        publishedAt: at(-60).toISOString(),
+        oneLine: '합성 요약 1세대',
+        summarizedAt: at(2).toISOString(),
+      },
+      expect.objectContaining({
+        videoId: 'Info_vid-02',
+        title: null,
+        channelTitle: null,
+        publishedAt: null,
+      }),
+    ])
+    expect(await service.getVideo('Info_vid-01')).toMatchObject({
+      title: '합성 영상 제목',
+      channelTitle: '합성 채널',
+      publishedAt: at(-60).toISOString(),
+    })
+  })
+})
+
+function at(minutes: number): Date {
+  return new Date(t0 + minutes * MINUTE)
+}
+
+function feedVideoId(index: number): string {
+  return `Feed_vid-${String(index).padStart(2, '0')}`
+}
+
+function transcribeKey(videoId: string): string {
+  return `transcribe-${videoId}-large-v3`
+}
+
+function summarizeKey(videoId: string, summaryModel: string): string {
+  return `summarize-${videoId}-large-v3--${encodeURIComponent(summaryModel)}`
+}
+
+/**
+ * 전사 잡(완료·리비전)과 요약 잡 하나, 요약 리비전을 세대 순서대로 넣는다(revisionTimes[i] = i+1세대 저장 시각).
+ * 요약 잡의 마지막 변경 시각은 jobUpdatedAt(기본: 마지막 리비전 시각)이다
+ */
+async function insertSummarizedVideo(
+  videoId: string,
+  summaryModel: string,
+  revisionTimes: readonly Date[],
+  jobUpdatedAt: Date = revisionTimes.at(-1) as Date,
+  { withTranscribe = true }: { withTranscribe?: boolean } = {},
+): Promise<void> {
+  if (withTranscribe) {
+    await insertJob(videoId, 'transcribe', 'large-v3', 1, at(-120))
+    await insertTranscriptRevision(videoId, null)
+  }
+  await insertJob(videoId, 'summarize', summaryModel, revisionTimes.length, jobUpdatedAt)
+  for (const [index, createdAt] of revisionTimes.entries()) {
+    await insertSummaryRevision(videoId, summaryModel, index + 1, createdAt)
+  }
+}
+
+async function insertJob(
+  videoId: string,
+  kind: 'transcribe' | 'summarize',
+  model: string,
+  generation: number,
+  updatedAt: Date,
+): Promise<void> {
+  const params =
+    kind === 'transcribe'
+      ? { videoId, whisperModel: model }
+      : { videoId, transcriptJobKey: transcribeKey(videoId), summaryModel: model }
+  await pool.query(
+    `INSERT INTO pipeline.jobs (job_key, kind, video_id, params, state, generation, attempt, updated_at)
+     VALUES ($1, $2, $3, $4, 'COMPLETED', $5, 1, $6)`,
+    [
+      kind === 'transcribe' ? transcribeKey(videoId) : summarizeKey(videoId, model),
+      kind,
+      videoId,
+      params,
+      generation,
+      updatedAt,
+    ],
+  )
+}
+
+async function insertTranscriptRevision(
+  videoId: string,
+  revisionRepetition: typeof repetition | null,
+): Promise<void> {
+  await pool.query(
+    `INSERT INTO pipeline.transcript_revisions (job_key, generation, lease_epoch, video_id, whisper_model, language, transcript, repetition, digest, worker_id, created_at)
+     VALUES ($1, 1, 1, $2, 'large-v3', 'ko', $3, $4, $5, 'worker-public', $6)`,
+    [
+      transcribeKey(videoId),
+      videoId,
+      { source: 'whisper', model: 'large-v3', language: 'ko', segments: [] },
+      revisionRepetition,
+      'e'.repeat(64),
+      at(-120),
+    ],
+  )
+}
+
+async function insertSummaryRevision(
+  videoId: string,
+  summaryModel: string,
+  generation: number,
+  createdAt: Date,
+): Promise<void> {
+  const summary = {
+    model: summaryModel,
+    createdAtMs: createdAt.getTime(),
+    attempts: 1,
+    oneLine: `합성 요약 ${generation}세대`,
+    keyPoints: ['합성 핵심'],
+    details: [{ start: 1, content: '합성 상세' }],
+    terms: [],
+    watchPoints: [],
+    aiTech: [],
+    generalTech: [],
+  }
+  await pool.query(
+    `INSERT INTO pipeline.summary_revisions (job_key, generation, lease_epoch, video_id, summary_model, summary, digest, worker_id, created_at)
+     VALUES ($1, $2, 1, $3, $4, $5, $6, 'worker-public', $7)`,
+    [
+      summarizeKey(videoId, summaryModel),
+      generation,
+      videoId,
+      summaryModel,
+      summary,
+      'f'.repeat(64),
+      createdAt,
+    ],
+  )
+}
+
+async function insertCollectedVideo(videoId: string, publishedAt: Date): Promise<void> {
+  await pool.query(
+    `INSERT INTO discovery.channel_candidates (channel_id, title, description, hidden_subscriber_count, decision, reasons, signals, rule_version, evaluated_at)
+     VALUES ($1, '합성 채널', '', FALSE, 'pass', '[]', '{}', 'synthetic', NOW())`,
+    [channelId],
+  )
+  await pool.query(
+    "INSERT INTO discovery.channel_videos (video_id, channel_id, title, description, published_at) VALUES ($1, $2, '합성 영상 제목', '', $3)",
+    [videoId, channelId, publishedAt],
+  )
+}

@@ -35,6 +35,13 @@ export interface DiscoveryPreviewData {
   summary: { total: number; pass: number; review: number; reject: number }
 }
 
+/** 수집한 영상의 공개 표시 정보(제목·채널 이름·게시 시각) */
+export interface CollectedVideo {
+  title: string
+  channelTitle: string
+  publishedAt: Date | null
+}
+
 /** 후보 저장 결과(DB 쓰기 결과 기준). written = inserted + updated */
 export interface CandidateWriteCounts {
   /** 이 트랜잭션이 실제로 삽입한 행 */
@@ -342,6 +349,23 @@ export class DiscoveryRepository {
         .where(inArray(channelVideos.videoId, videoIds)),
     )
     return new Map(videos.map((video) => [video.videoId, video.title]))
+  }
+
+  /** 수집한 영상들의 제목·채널 이름·게시 시각(영상 ID → 정보). 수집하지 않은 영상은 빠진다 */
+  async findCollectedVideos(videoIds: readonly string[]): Promise<Map<string, CollectedVideo>> {
+    const videos = await dbWrite(getTableName(channelVideos), '영상 정보 조회', () =>
+      this.#db
+        .select({
+          videoId: channelVideos.videoId,
+          title: channelVideos.title,
+          channelTitle: channelCandidates.title,
+          publishedAt: channelVideos.publishedAt,
+        })
+        .from(channelVideos)
+        .innerJoin(channelCandidates, eq(channelCandidates.channelId, channelVideos.channelId))
+        .where(inArray(channelVideos.videoId, videoIds)),
+    )
+    return new Map(videos.map(({ videoId, ...video }) => [videoId, video]))
   }
 
   /**

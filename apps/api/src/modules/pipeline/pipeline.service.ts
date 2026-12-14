@@ -7,6 +7,8 @@ import type {
   AdminSummaryResult,
   AdminTranscriptResult,
   AdminVideoResultResponse,
+  PublicVideoDetail,
+  PublicVideoListResponse,
   SubmitJobResponse,
   TranscriptRepetition,
 } from '@aitube/contracts'
@@ -40,6 +42,7 @@ import {
   type TranscribeJobParams,
   transcribeJobKey,
   transcriptResultSchema,
+  VIDEO_ID_PATTERN,
 } from '@aitube/job-contracts'
 import {
   BadRequestException,
@@ -78,6 +81,12 @@ import {
   LEASE_CLOCK,
   WORKER_ID_PATTERN,
 } from './domain/lease.js'
+import {
+  PUBLIC_VIDEO_PAGE_SIZE,
+  parsePublicFeedCursor,
+  toPublicVideoDetail,
+  toPublicVideoListPage,
+} from './domain/public-video.js'
 import { decideOrphan } from './domain/reconcile.js'
 import { findTranscriptRepetition } from './domain/transcript-repetition.js'
 import { chooseRevisionGeneration } from './domain/video-result.js'
@@ -96,6 +105,7 @@ import {
   PipelineRepository,
 } from './repository/pipeline.repository.js'
 import { PipelineSettingsRepository } from './repository/pipeline-settings.repository.js'
+import { PublicVideoRepository } from './repository/public-video.repository.js'
 
 type ClaimRejection = Exclude<ClaimDecision, { outcome: 'granted' }>
 type HeartbeatRejection = Exclude<HeartbeatDecision, { outcome: 'extended' }>
@@ -219,6 +229,40 @@ export class PipelineService {
     // selected면 리비전이 있으므로 요약 잡도 있다
     const revision = await this.repository.loadSummaryRevision(jobKey as string, choice.generation)
     return { ...revision, generations }
+  }
+}
+
+/**
+ * 공개(무인증) 영상 피드·상세. 대표 요약이 있는 영상만 내보내고, 응답은 공개 계약 필드만 옮겨 만든다(domain/public-video.ts).
+ * 영상 정보(제목·채널·게시 시각)는 discovery가 수집한 영상만 있다
+ */
+@Injectable()
+export class PublicVideoService {
+  constructor(
+    private readonly repository: PublicVideoRepository,
+    private readonly videos: DiscoveryVideoService,
+  ) {}
+
+  /** 공개 목록 한 쪽(요약 시각 최신순 20건). 400 = 해석할 수 없는 cursor */
+  async getVideoList(cursor: string | undefined): Promise<PublicVideoListResponse> {
+    const after = cursor === undefined ? null : parsePublicFeedCursor(cursor, VIDEO_ID_PATTERN)
+    if (cursor !== undefined && after === null) {
+      throw new BadRequestException('cursor를 해석할 수 없습니다.')
+    }
+    // 다음 쪽이 있는지 알려고 한 건 더 읽는다
+    const rows = await this.repository.listPublicSummaries(after, PUBLIC_VIDEO_PAGE_SIZE + 1)
+    const sources = await this.videos.findCollectedVideos(rows.map((row) => row.videoId))
+    return toPublicVideoListPage(rows, sources)
+  }
+
+  /** 공개 상세. 404 = 대표 요약이 없는 영상(잡·요약 리비전 없음) */
+  async getVideo(videoId: string): Promise<PublicVideoDetail> {
+    const [summary, sources] = await Promise.all([
+      this.repository.findPublicSummary(videoId),
+      this.videos.findCollectedVideos([videoId]),
+    ])
+    if (summary === null) throw new NotFoundException('공개된 요약이 없는 영상입니다.')
+    return toPublicVideoDetail(summary, sources.get(videoId))
   }
 }
 

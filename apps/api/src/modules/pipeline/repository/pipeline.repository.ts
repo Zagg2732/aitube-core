@@ -714,6 +714,28 @@ export function requeuedJobValues(at: Date) {
   }
 }
 
+/**
+ * 영상마다 그 종류의 마지막 변경 잡 하나(같은 시각이면 job_key 순). 별칭은 잡 종류다.
+ * 관리자 잡 목록·결과 상세와 공개 피드·상세(public-video.repository.ts)가 같은 대표 잡을 고르도록 함께 쓴다(videoId를 주면 그 영상만)
+ */
+export function selectLatestJobPerVideo(db: Database, kind: JobKind, videoId?: string) {
+  return db
+    .selectDistinctOn([jobs.videoId], {
+      videoId: jobs.videoId,
+      jobKey: jobs.jobKey,
+      state: jobs.state,
+      generation: jobs.generation,
+      attempt: jobs.attempt,
+      failureKind: jobs.failureKind,
+      failureStage: jobs.failureStage,
+      updatedAt: jobs.updatedAt,
+    })
+    .from(jobs)
+    .where(and(eq(jobs.kind, kind), videoId === undefined ? undefined : eq(jobs.videoId, videoId)))
+    .orderBy(jobs.videoId, desc(jobs.updatedAt), asc(jobs.jobKey))
+    .as(`${kind}_job`)
+}
+
 /** 잡을 FAILED로 끝내는 열 값: lease 정리와 실패 기록(jobs_failed_check) */
 function failedJobValues(write: JobFailureWrite) {
   return {
@@ -757,26 +779,4 @@ function isUnchangedOrphan(observed: DispatchPayload, at: Date): SQL {
 /** 트랜잭션 콜백 안의 publish 실패 표시(DB 오류와 구분해 원래 오류를 그대로 다시 던진다) */
 class PublishFailure {
   constructor(readonly error: unknown) {}
-}
-
-/**
- * 영상마다 그 종류의 마지막 변경 잡 하나(같은 시각이면 job_key 순). 별칭은 잡 종류다.
- * 관리자 잡 목록과 결과 상세가 같은 대표 잡을 고르도록 둘이 함께 쓴다(videoId를 주면 그 영상만)
- */
-function selectLatestJobPerVideo(db: Database, kind: JobKind, videoId?: string) {
-  return db
-    .selectDistinctOn([jobs.videoId], {
-      videoId: jobs.videoId,
-      jobKey: jobs.jobKey,
-      state: jobs.state,
-      generation: jobs.generation,
-      attempt: jobs.attempt,
-      failureKind: jobs.failureKind,
-      failureStage: jobs.failureStage,
-      updatedAt: jobs.updatedAt,
-    })
-    .from(jobs)
-    .where(and(eq(jobs.kind, kind), videoId === undefined ? undefined : eq(jobs.videoId, videoId)))
-    .orderBy(jobs.videoId, desc(jobs.updatedAt), asc(jobs.jobKey))
-    .as(`${kind}_job`)
 }

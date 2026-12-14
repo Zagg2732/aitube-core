@@ -3,6 +3,8 @@ import type {
   AdminJobRerunResponse,
   AdminJobRetryResponse,
   AdminVideoResultResponse,
+  PublicVideoDetail,
+  PublicVideoListResponse,
   SubmitJobResponse,
 } from '@aitube/contracts'
 import type {
@@ -29,6 +31,7 @@ import { CompleteJobBody } from './dto/complete.dto.js'
 import { FailJobBody } from './dto/fail.dto.js'
 import { JobListQuery } from './dto/job-list.dto.js'
 import { ClaimJobBody, HeartbeatBody } from './dto/lease.dto.js'
+import { PublicVideoListQuery, PublicVideoParams } from './dto/public-video.dto.js'
 import { SubmitJobBody } from './dto/submit-job.dto.js'
 import { VideoResultParams, VideoResultQuery } from './dto/video-result.dto.js'
 import { WorkerAuthGuard } from './guard/worker-auth.guard.js'
@@ -37,6 +40,7 @@ import {
   PipelineFailureService,
   PipelineLeaseService,
   PipelineService,
+  PublicVideoService,
 } from './pipeline.service.js'
 
 /** 상태 코드만 정하는 응답(본문은 Nest가 반환값으로 직렬화한다) */
@@ -154,5 +158,26 @@ export class PipelineInternalController {
     @Body() body: FailJobBody,
   ): Promise<FailReceipt> {
     return this.failureService.failJob(request.workerId, jobKey, body)
+  }
+}
+
+/**
+ * 공개(무인증) 영상 피드·상세. 관리자·워커 가드를 걸지 않는 읽기 전용 경로라 응답은 공개 계약
+ * (@aitube/contracts public-video.ts) 필드만 싣는다. 응답·400·404는 그 계약 참고
+ */
+@Controller('public/videos')
+export class PublicVideoController {
+  constructor(private readonly publicVideoService: PublicVideoService) {}
+
+  /** 공개 목록 한 쪽(요약 시각 최신순 20건, 다음 쪽은 nextCursor) */
+  @Get()
+  getVideoList(@Query() query: PublicVideoListQuery): Promise<PublicVideoListResponse> {
+    return this.publicVideoService.getVideoList(query.cursor)
+  }
+
+  /** 공개 상세(대표 요약 본문과 영상 정보) */
+  @Get(':videoId')
+  getVideo(@Param() params: PublicVideoParams): Promise<PublicVideoDetail> {
+    return this.publicVideoService.getVideo(params.videoId)
   }
 }

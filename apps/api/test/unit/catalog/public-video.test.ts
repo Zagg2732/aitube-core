@@ -1,21 +1,20 @@
-// 공개 영상 피드·상세의 응답 조립·커서(domain/public-video.ts)와 요약 본문 매핑(repository/public-video.mapper.ts).
-// 대표 요약 선택·정렬·쪽 이어 받기는 test/db/public-video.db.test.ts, 무인증·400·404 배선은 test/http/public-video.http.test.ts.
+// 공개 카탈로그 영상 피드·상세의 응답 조립(화이트리스트)·쪽 나누기·커서(catalog/domain/public-video.ts).
+// 대표 요약 선택·정렬·쪽 이어 받기는 test/db/catalog.db.test.ts, 무인증·400·404 배선은 test/http/catalog.http.test.ts.
 import { type NormalizedSummary, VIDEO_ID_PATTERN } from '@aitube/job-contracts'
 import { describe, expect, it } from 'vitest'
 import {
+  type CollectedVideoSource,
   encodePublicFeedCursor,
   PUBLIC_VIDEO_PAGE_SIZE,
-  type PublicSummaryRow,
-  type PublicVideoSource,
   parsePublicFeedCursor,
+  type SummaryHeadlineSource,
   toPublicVideoDetail,
   toPublicVideoListPage,
-} from '../../../src/modules/pipeline/domain/public-video.js'
-import { toPublicSummaryBody } from '../../../src/modules/pipeline/repository/public-video.mapper.js'
+} from '../../../src/modules/catalog/domain/public-video.js'
 
 const summarizedAt = new Date('2026-12-10T00:00:00.000Z')
 
-/** 워커가 보낸 운영 값(model·attempts·createdAtMs)까지 있는 저장된 요약 */
+/** pipeline이 읽어 준 저장된 요약: 워커가 보낸 운영 값(model·attempts·createdAtMs)까지 있다 */
 const storedSummary: NormalizedSummary = {
   model: 'gemma4:12b',
   createdAtMs: summarizedAt.getTime(),
@@ -35,52 +34,56 @@ const storedSummary: NormalizedSummary = {
   generalTech: ['합성 일반 기술'],
 }
 
-const source: PublicVideoSource = {
+const video: CollectedVideoSource = {
   title: '합성 영상 제목',
   channelTitle: '합성 채널',
   publishedAt: new Date('2026-12-01T09:00:00.000Z'),
 }
 
+const detailKeys = [
+  'aiTech',
+  'channelTitle',
+  'details',
+  'generalTech',
+  'keyPoints',
+  'oneLine',
+  'publishedAt',
+  'summarizedAt',
+  'terms',
+  'title',
+  'videoId',
+  'watchPoints',
+]
+
 describe('공개 응답 필드(화이트리스트)', () => {
-  it('요약 본문은 공개 필드만 옮기고 운영 값(model·attempts·createdAtMs)은 싣지 않는다', () => {
-    const body = toPublicSummaryBody(storedSummary)
-    expect(Object.keys(body).sort()).toEqual(
-      ['aiTech', 'details', 'generalTech', 'keyPoints', 'oneLine', 'terms', 'watchPoints'].sort(),
-    )
-    expect(body.details).toEqual([{ startSec: 1, content: '합성 상세' }])
-    expect(body.watchPoints[0]?.scenes).toEqual([{ startSec: 3, description: '합성 장면' }])
+  it('상세는 요약의 운영 값(model·attempts·createdAtMs)을 싣지 않고 계약 필드만 옮긴다(장면 시각 start → startSec)', () => {
+    const detail = toPublicVideoDetail({
+      videoId: 'Public_v-01',
+      createdAt: summarizedAt,
+      summary: storedSummary,
+      video,
+    })
+    expect(Object.keys(detail).sort()).toEqual([...detailKeys].sort())
+    expect(detail.details).toEqual([{ startSec: 1, content: '합성 상세' }])
+    expect(detail.terms).toEqual([{ term: '합성 용어', description: '합성 설명' }])
+    expect(detail.watchPoints).toEqual([
+      {
+        audience: '합성 시청자',
+        reason: '합성 이유',
+        scenes: [{ startSec: 3, description: '합성 장면' }],
+      },
+    ])
   })
 
-  it('상세는 계약 필드 집합만 갖고, 수집하지 않은 영상은 영상 정보가 null이다', () => {
-    const summary = {
-      videoId: 'Public_v-01',
-      summarizedAt,
-      body: toPublicSummaryBody(storedSummary),
-    }
-    const detail = toPublicVideoDetail(summary, source)
-    expect(Object.keys(detail).sort()).toEqual(
-      [
-        'aiTech',
-        'channelTitle',
-        'details',
-        'generalTech',
-        'keyPoints',
-        'oneLine',
-        'publishedAt',
-        'summarizedAt',
-        'terms',
-        'title',
-        'videoId',
-        'watchPoints',
-      ].sort(),
-    )
-    expect(detail).toMatchObject({
+  it('상세의 영상 정보·시각은 ISO 문자열이고, 수집하지 않은 영상은 영상 정보가 null이다', () => {
+    const source = { videoId: 'Public_v-01', createdAt: summarizedAt, summary: storedSummary }
+    expect(toPublicVideoDetail({ ...source, video })).toMatchObject({
       title: '합성 영상 제목',
       channelTitle: '합성 채널',
       publishedAt: '2026-12-01T09:00:00.000Z',
       summarizedAt: '2026-12-10T00:00:00.000Z',
     })
-    expect(toPublicVideoDetail(summary, undefined)).toMatchObject({
+    expect(toPublicVideoDetail({ ...source, video: null })).toMatchObject({
       title: null,
       channelTitle: null,
       publishedAt: null,
@@ -88,28 +91,38 @@ describe('공개 응답 필드(화이트리스트)', () => {
   })
 
   it('목록 항목은 계약 필드 집합만 갖는다(행에 다른 값이 있어도 옮기지 않는다)', () => {
-    const row = { videoId: 'Public_v-01', oneLine: '합성 한 줄', summarizedAt, jobKey: 'x' }
-    const { items } = toPublicVideoListPage([row], new Map([['Public_v-01', source]]))
+    const row = {
+      videoId: 'Public_v-01',
+      oneLine: '합성 한 줄',
+      createdAt: summarizedAt,
+      video,
+      jobKey: 'x',
+    }
+    const { items } = toPublicVideoListPage([row])
     expect(items.map((item) => Object.keys(item).sort())).toEqual([
       ['channelTitle', 'oneLine', 'publishedAt', 'summarizedAt', 'title', 'videoId'],
     ])
+    expect(items[0]).toMatchObject({
+      title: '합성 영상 제목',
+      summarizedAt: summarizedAt.toISOString(),
+    })
   })
 })
 
 describe('공개 목록 쪽 나누기(toPublicVideoListPage)', () => {
   it('한 쪽보다 많이 읽었으면 한 쪽만 싣고 마지막 항목의 정렬 키로 다음 커서를 만든다', () => {
     const rows = makeRows(PUBLIC_VIDEO_PAGE_SIZE + 1)
-    const page = toPublicVideoListPage(rows, new Map())
+    const page = toPublicVideoListPage(rows)
     expect(page.items).toHaveLength(PUBLIC_VIDEO_PAGE_SIZE)
-    const last = rows[PUBLIC_VIDEO_PAGE_SIZE - 1] as PublicSummaryRow
+    const last = rows[PUBLIC_VIDEO_PAGE_SIZE - 1] as SummaryHeadlineSource
     expect(parsePublicFeedCursor(page.nextCursor ?? '', VIDEO_ID_PATTERN)).toEqual({
-      summarizedAt: last.summarizedAt,
+      summarizedAt: last.createdAt,
       videoId: last.videoId,
     })
   })
 
   it('딱 한 쪽이면 다음 커서가 null이다', () => {
-    const page = toPublicVideoListPage(makeRows(PUBLIC_VIDEO_PAGE_SIZE), new Map())
+    const page = toPublicVideoListPage(makeRows(PUBLIC_VIDEO_PAGE_SIZE))
     expect(page.items).toHaveLength(PUBLIC_VIDEO_PAGE_SIZE)
     expect(page.nextCursor).toBeNull()
   })
@@ -137,11 +150,12 @@ describe('공개 목록 커서', () => {
   })
 })
 
-function makeRows(count: number): PublicSummaryRow[] {
+function makeRows(count: number): SummaryHeadlineSource[] {
   return Array.from({ length: count }, (_, index) => ({
     videoId: `Public_v-${String(index).padStart(2, '0')}`,
     oneLine: `합성 한 줄 ${index}`,
-    summarizedAt: new Date(summarizedAt.getTime() - index * 1000),
+    createdAt: new Date(summarizedAt.getTime() - index * 1000),
+    video: null,
   }))
 }
 

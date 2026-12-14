@@ -48,6 +48,9 @@ import {
   YouTubeRawLogRepository,
 } from './repository/youtube-raw-log.repository.js'
 
+/** pipeline 대표 요약 읽기가 붙이는 수집 영상 정보(findCollectedVideos) */
+export type { CollectedVideo }
+
 export type DecisionCounts = Record<Decision, number>
 
 export interface FetchChannelsResult {
@@ -384,7 +387,7 @@ export class DiscoveryService {
   }
 }
 
-/** 다른 기능(pipeline 요약 잡 입력·관리자 잡 목록·공개 피드)에 공개하는 수집 영상 조회(Postgres만) */
+/** 다른 기능(pipeline 요약 잡 입력·관리자 잡 목록·대표 요약 읽기)에 공개하는 수집 영상 조회(Postgres만) */
 @Injectable()
 export class DiscoveryVideoService {
   constructor(private readonly repository: DiscoveryRepository) {}
@@ -399,7 +402,7 @@ export class DiscoveryVideoService {
     return this.repository.findVideoTitles(videoIds)
   }
 
-  /** 수집한 영상들의 제목·채널 이름·게시 시각(영상 ID → 정보, pipeline 공개 피드·상세). 수집하지 않은 영상은 빠진다 */
+  /** 수집한 영상들의 제목·채널 이름·게시 시각(영상 ID → 정보, pipeline 대표 요약 읽기). 수집하지 않은 영상은 빠진다 */
   findCollectedVideos(videoIds: readonly string[]): Promise<Map<string, CollectedVideo>> {
     return this.repository.findCollectedVideos(videoIds)
   }

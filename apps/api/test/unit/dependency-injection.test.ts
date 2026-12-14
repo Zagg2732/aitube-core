@@ -9,6 +9,8 @@ import { AppModule, JobsAppModule } from '../../src/app.module.js'
 import { DatabaseModule } from '../../src/common/database/database.module.js'
 import { AdminAuthController } from '../../src/modules/admin-auth/admin-auth.controller.js'
 import { AdminAuthService } from '../../src/modules/admin-auth/admin-auth.service.js'
+import { CatalogController } from '../../src/modules/catalog/catalog.controller.js'
+import { CatalogService } from '../../src/modules/catalog/catalog.service.js'
 import { DiscoveryController } from '../../src/modules/discovery/discovery.controller.js'
 import {
   DiscoveryService,
@@ -22,7 +24,6 @@ import { WorkerAuthGuard } from '../../src/modules/pipeline/guard/worker-auth.gu
 import {
   PipelineController,
   PipelineInternalController,
-  PublicVideoController,
 } from '../../src/modules/pipeline/pipeline.controller.js'
 import { PipelineSettingsModule } from '../../src/modules/pipeline/pipeline.module.js'
 import {
@@ -33,13 +34,13 @@ import {
   PipelineRelayService,
   PipelineService,
   PipelineSettingsService,
+  PipelineSummaryService,
   PipelineWorkerService,
-  PublicVideoService,
 } from '../../src/modules/pipeline/pipeline.service.js'
 import { JobCompletionRepository } from '../../src/modules/pipeline/repository/job-completion.repository.js'
+import { LatestSummaryRepository } from '../../src/modules/pipeline/repository/latest-summary.repository.js'
 import { PipelineRepository } from '../../src/modules/pipeline/repository/pipeline.repository.js'
 import { PipelineSettingsRepository } from '../../src/modules/pipeline/repository/pipeline-settings.repository.js'
-import { PublicVideoRepository } from '../../src/modules/pipeline/repository/public-video.repository.js'
 import { StatusController } from '../../src/modules/status/status.controller.js'
 import { StatusService } from '../../src/modules/status/status.service.js'
 
@@ -61,9 +62,10 @@ const CLASS_INJECTIONS: readonly ClassInjection[] = [
   [PipelineLeaseService, 0, PipelineRepository],
   [PipelineLeaseService, 1, DiscoveryVideoService],
   [PipelineWorkerService, 0, PipelineRepository],
-  [PublicVideoController, 0, PublicVideoService],
-  [PublicVideoService, 0, PublicVideoRepository],
-  [PublicVideoService, 1, DiscoveryVideoService],
+  [CatalogController, 0, CatalogService],
+  [CatalogService, 0, PipelineSummaryService],
+  [PipelineSummaryService, 0, LatestSummaryRepository],
+  [PipelineSummaryService, 1, DiscoveryVideoService],
   [WorkerAuthGuard, 0, PipelineWorkerService],
   [DiscoveryController, 0, DiscoveryService],
   [DiscoveryService, 0, DiscoveryRepository],

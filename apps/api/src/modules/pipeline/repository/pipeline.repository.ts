@@ -716,7 +716,7 @@ export function requeuedJobValues(at: Date) {
 
 /**
  * 영상마다 그 종류의 마지막 변경 잡 하나(같은 시각이면 job_key 순). 별칭은 잡 종류다.
- * 관리자 잡 목록·결과 상세와 공개 피드·상세(public-video.repository.ts)가 같은 대표 잡을 고르도록 함께 쓴다(videoId를 주면 그 영상만)
+ * 관리자 잡 목록·결과 상세와 대표 요약 읽기(latest-summary.repository.ts, 공개 카탈로그)가 같은 대표 잡을 고르도록 함께 쓴다(videoId를 주면 그 영상만)
  */
 export function selectLatestJobPerVideo(db: Database, kind: JobKind, videoId?: string) {
   return db

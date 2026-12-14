@@ -52,6 +52,12 @@ apps/api/
 
 - `src` 루트에는 `main.ts`, `cli.ts`, `app.module.ts`만 둔다. 루트 폴더는 `common/`과 `modules/`뿐이다.
 - **역할(ROLE)**: 같은 빌드를 `ROLE=api`(기본, HTTP 서버, relay 없음)와 `ROLE=jobs`(HTTP 없이 애플리케이션 컨텍스트, outbox relay·reconciler 실행)로 띄운다. 역할별 루트 모듈은 새 루트 파일 없이 `app.module.ts`에 두고(`AppModule`·`JobsAppModule`), 기능은 역할별 모듈을 `<기능>.module.ts` 안에 나눠 export한다(예: `PipelineModule`(api)·`PipelineRelayModule`(jobs)). 알 수 없는 ROLE은 모듈을 만들기 전에 기동 실패한다.
+- **기능 모듈**(`src/modules/`):
+  - `status`·`health`: 상태·헬스 확인.
+  - `admin-auth`: 관리자 로그인·세션, `AdminAuthGuard`.
+  - `discovery`: 채널·영상 수집과 1차 판정, 관리자 검토.
+  - `pipeline`: 데이터 수집·정제·관리자 제어(전사·요약 잡, 워커 내부 API, outbox relay·reconciler, 관리자 잡·결과 화면 API). 진입점은 관리자·워커용뿐이다.
+  - `catalog`: 일반 사용자에게 보이는 공개 카탈로그(무인증 공개 진입점, [§7.1](#71-공개-카탈로그-api-modulescatalog)). 이후 추천 영상 지정·영상 통계·검색이 여기에 쌓인다.
 - 전역 기술 계층 폴더(`controllers/`, `services/`, `repositories/`, `entities/`, `utils/`, `helpers/`, `shared/` 등)는 만들지 않는다.
 - 기능 폴더 하위에는 `dto/`·`domain/`·`repository/`·`schema/`·`client/`·`guard/`·`pipe/`만 쓴다(모두 단수형). 필요할 때만 만들고 한 단계까지만 둔다(`modules/<기능>/<역할>/x.ts`). 빈 폴더는 두지 않는다.
 - 기능 루트에는 `<기능>.{module,controller,service}.ts`만 둔다. 모듈 파일은 필수이고 Controller·Service는 필요할 때만 둔다. 수집처럼 큰 흐름도 별도 루트 서비스 파일이 아니라 `<기능>.service.ts` 안에 둔다.
@@ -158,11 +164,6 @@ apps/api/
 - **완료(complete)·영수증**: 워커는 결과를 `POST /internal/jobs/:jobKey/complete`로 낸다(`PipelineCompletionService`·`JobCompletionRepository`). 서버는 잠그기 전에 `@aitube/job-contracts`의 `resultDigest`(키 정렬 정규 JSON의 SHA-256)로 digest를 다시 계산해 다르면 422로 끝내고, 잡 행 `FOR UPDATE` 뒤 lease 판정(`listLeaseMismatches`, heartbeat와 같은 조건)을 한다. 승인되면 한 트랜잭션에서 결과 리비전(불변, UPDATE 경로 없음) → 완료 영수증(`(job_key, generation)` 유일) → 잡 `COMPLETED`·lease 정리 → 후속 잡 INSERT를 쓴다. 같은 키의 후속 잡이 이미 있으면 끝난(COMPLETED·FAILED) 잡만 같은 문장(`ON CONFLICT DO UPDATE … WHERE`)에서 `QUEUED`·`attempt = 0`·`generation + 1`·실패 기록 삭제로 다시 대기시키고(재전사 뒤 요약 재생성), 진행 중(QUEUED·RUNNING)이면 그대로 둔다. outbox는 새로 만들었거나 다시 대기시켰을 때만 쓴다. 같은 lease·같은 digest 재전송은 기존 영수증을 200으로 다시 준다(멱등). 후속 summarize 잡의 요약 모델은 DB 설정(`pipeline.pipeline_settings` 단일 행, CLI `settings:summary-model`)에서 읽고, job_key는 `summarize-<videoId 11자>-<whisperModel>--<encodeURIComponent(summaryModel)>`다(`@aitube/job-contracts` `summarizeJobKey`, 콜론 없음, 세 값과 전역 1:1). 키가 같으면 params도 같으므로 이미 있는 잡의 params를 다시 대조하지 않는다(§3.2 G2).
 - **전사 반복 감지**: whisper가 같은 문장·어구를 되풀이한 전사는 저장하되 요약하지 않는다. transcribe complete는 잠그기 전에 정규화 전사 segments로 반복을 판정한다(`domain/transcript-repetition.ts` `findTranscriptRepetition`). 비교는 공백·문장부호를 지우고 대소문자를 무시한 텍스트로 하고(정규화해 빈 구간은 제외), 정규화 텍스트가 같은 구간이 연속 5개 이상(규칙 A)이거나 한 구간 안에서 같은 어구(공백으로 나눈 토큰 1개 이상)가 연속 8회 이상(규칙 B)이면 반복이다. 기준값은 `TRANSCRIPT_REPETITION_THRESHOLDS` 한 곳에 있다. 처음 감지된 구간 `{ startSec, endSec, firstSegmentIndex, repeats }`를 전사 리비전 `repetition`(jsonb, 정상은 NULL)에 싣고, 반복이면 후속 summarize 잡·outbox를 쓰지 않는다(리비전·영수증·잡 COMPLETED·replay·lease 판정은 같다). 승인 로그에는 구간 시각·횟수만 남긴다(전사 문장 없음). 관리자 잡 목록(`AdminVideoJobs.transcriptRepetition`)은 전사 잡의 최신 세대 리비전 값을 준다. 다시 돌리려면 재전사(rerun)로 새 세대를 만들고, 새 세대가 정상이면 위 complete 규칙으로 요약이 따라온다.
 - **관리자 결과 상세**: `GET /admin/pipeline/videos/:videoId/result?transcriptGeneration=&summaryGeneration=`(관리자, 계약 `AdminVideoResultResponse`)는 관리자 잡 목록과 같은 대표 잡(`selectLatestJobPerVideo`, 종류별 마지막 변경 잡)의 전사·요약 리비전(세대를 주지 않으면 최신)과 리비전이 있는 세대 목록을 준다. 리비전이 없으면 null, 전사 잡이 없거나 요청한 세대의 리비전이 없으면 404, 형식 오류는 400이다. 요약 본문은 `@aitube/contracts` 형태로 옮겨 싣는다(`repository/video-result.mapper.ts`).
-- **공개 API(무인증)**: `GET /public/videos?cursor=`(목록)·`GET /public/videos/:videoId`(상세)는 로그인 없는 공개 웹이 읽는 읽기 전용 경로다(계약 `@aitube/contracts` `PublicVideoListResponse`·`PublicVideoDetail`). `modules/pipeline`의 `PublicVideoController`(관리자·워커 가드 없음)·`PublicVideoService`·`PublicVideoRepository`가 맡는다. 데이터 원천이 pipeline 스키마의 잡·요약 리비전이고, 대표 잡 선택(`selectLatestJobPerVideo`)을 관리자 목록·결과 상세와 공유해야 하므로 별도 기능 모듈로 나누지 않는다.
-  - 공개 규칙: 영상마다 관리자 화면과 같은 대표 요약 잡의 **최신 세대 요약 리비전**만 보이고, 요약 리비전이 없는 영상(요약 잡 없음·반복으로 요약을 건너뜀·잡 없음)은 목록에서 빠지고 상세는 404다. 영상 정보(제목·채널 이름·게시 시각)는 discovery가 수집한 영상만 있고(`DiscoveryVideoService.findCollectedVideos`), 없으면 null이다.
-  - 화이트리스트: 응답은 공개 계약 필드만 하나씩 옮겨 만든다(`domain/public-video.ts`, 요약 본문은 `repository/public-video.mapper.ts`). DB 행·관리자 응답 타입을 펼치거나 재사용하지 않는다. 전사 원문·구간, 반복 정보, 잡 상태·실패·세대 목록, 모델명, 워커 ID, digest, lease 등 운영 정보는 싣지 않는다. 공개 필드를 늘릴 때는 계약과 매핑, 키 집합 단위 시험(`test/unit/pipeline/public-video.test.ts`)을 같은 변경에서 고친다.
-  - 목록은 `summarizedAt`(요약 리비전 저장 시각) 내림차순, 같으면 videoId 내림차순으로 20건씩이고, 한 건 더 읽어 다음 쪽이 있으면 `nextCursor`를 준다. 커서는 마지막 항목의 정렬 키 `[summarizedAt, videoId]`(둘 다 응답에 공개된 값) JSON의 base64url이고, 해석할 수 없거나 videoId가 영상 ID 형식(`VIDEO_ID_PATTERN`, Service가 domain 파서에 넘긴다)이 아니면 400이다. videoId 형식 오류·알 수 없는 쿼리도 400(전역 `ValidationPipe`)이다.
-  - 전역 설정: 요청 로그(경로·상태·시간만)와 기본 JSON 본문 파서(GET이라 본문 없음)는 다른 경로와 같이 적용된다. CORS는 켜지 않는다(공개 웹이 서버에서 호출한다). 관리자 가드가 붙이는 `Cache-Control: no-store`는 공개 경로에 없다. 요청 속도 제한은 이 경로에 없다(배포 단계 과제).
 - **실패 종료(FAILED)**: 잡의 실패 종료 상태는 `FAILED`다. 실패 기록은 `jobs.failure_kind`(`@aitube/job-contracts` `JOB_FAILURE_KINDS`)·`failure_stage`(`JOB_FAILURE_STAGES`, 단계 없는 실패는 NULL)·`failed_at`뿐이고 오류 원문·도구 출력은 저장하지 않는다. 불변식은 DB CHECK다: FAILED면 lease(토큰·소유자·만료·기한)를 정리하고 kind·시각이 있으며(`jobs_failed_check`), 그 밖의 상태에는 실패 기록이 없다(`jobs_failure_cleared_check`). epoch·`claimed_at`·attempt는 이력으로 남는다. FAILED가 되는 경로는 셋이다(셋째는 아래 **고아 잡 reconciler**의 세대 상한).
   - **claim 시도 상한**: 잡당 claim 200은 `MAX_JOB_ATTEMPTS`(3)번이다. claim을 이미 3번 받은 잡의 다음 claim(lease가 만료됐거나 QUEUED일 때)은 같은 잠금 트랜잭션에서 잡을 FAILED(`attempts-exhausted`, 단계 없음)로 바꾸고 410 `failed`로 거절한다. lease가 유효한 동안은 423(마지막 시도를 끊지 않는다). 이미 FAILED인 잡(같은 세대)의 claim은 쓰지 않고 410이다. 워커는 410이면 BullMQ 잡을 ACK한다.
   - **fail(영구 실패)**: 워커는 다시 실행해도 결과가 같은 실패(`PERMANENT_FAILURE_KINDS`: yt2script `video-unavailable`·`live-stream`·`invalid-input`, 실행기가 실행하지 않는 잡 `unsupported-job`)를 `POST /internal/jobs/:jobKey/fail`(세대·epoch·lease 토큰 + `{ kind, stage }`, `PipelineFailureService`·`PipelineRepository.failJob`)로 낸다. 잡 행 `FOR UPDATE` 뒤 complete와 같은 lease 판정(`listLeaseMismatches`)을 통과하면 잡을 FAILED로 끝내고 200(잡·세대·epoch·kind·단계·`failedAt`)이다. 같은 세대·epoch·kind·단계로 이미 FAILED면 기존 기록을 200으로 다시 준다(멱등, FAILED는 토큰을 지우므로 epoch로 대조한다). 그 밖은 409 lease-lost, 잡이 없으면 404이고 아무것도 쓰지 않는다. 그 밖의 실패(`tool-missing`·전사·요약 실패 등)는 fail 없이 미뤄 시도 상한에서 끝난다.
@@ -176,6 +177,30 @@ apps/api/
   - 로그: 복구마다 경고 1줄(jobKey, 세대 전→후 또는 FAILED, BullMQ 상태), 복구가 1건 이상인 주기만 요약 1줄. 주기 실패는 정제된 메시지(코드만)만 남긴다(접속 URL·비밀번호 없음).
 - **본문 한도**: JSON 본문은 전역 기본(body-parser 100kb)을 유지하고, complete 경로만 `COMPLETE_BODY_LIMIT_BYTES`(16MB)다. `main.ts`의 `configureBodyParsers`가 Nest `useBodyParser`로 complete 전용 파서(POST·JSON·Bearer 헤더 형식일 때만)를 기본 파서보다 먼저 등록한다. 새 경로의 한도를 넓힐 때도 전역 한도를 올리지 않고 이 함수에 경로를 더한다.
 - 작업 payload에는 식별자와 최소 파라미터만 넣는다. 엔티티 전체 객체, 비밀 값, 개인정보를 넣지 않는다.
+
+## 7.1 공개 카탈로그 API (`modules/catalog`)
+
+`GET /public/videos?cursor=`(목록)와 `GET /public/videos/:videoId`(상세)는 로그인 없는 공개 웹이 읽는 읽기 전용 경로다. 계약은 `@aitube/contracts`의 `PublicVideoListResponse`·`PublicVideoDetail`이다.
+
+- **배치**:
+  - 진입점은 `CatalogController`(관리자·워커 가드 없음)이고, 흐름은 `CatalogService`가 맡는다. 공개 규칙(쪽 나누기·커서·응답 조립)은 `catalog/domain/public-video.ts`에 있다.
+  - 대표 요약 조회는 데이터 원천(pipeline 스키마의 잡·요약 리비전)을 소유한 pipeline에 남긴다. `PipelineSummaryModule`이 export하는 `PipelineSummaryService`(`repository/latest-summary.repository.ts`)가 맡고, 대표 잡 선택은 관리자 목록·결과 상세와 같은 `selectLatestJobPerVideo`다.
+  - 수집 영상 정보(제목·채널 이름·게시 시각, `DiscoveryVideoService.findCollectedVideos`)는 pipeline이 읽기 결과에 붙인다. catalog는 discovery를 import하지 않는다(B-2).
+  - pipeline이 내보내는 값은 pipeline 쪽 읽기 결과 타입(`LatestSummaryHeadline`·`LatestVideoSummary`: 정규화한 요약 전체·리비전 저장 시각·영상 정보)이다. 공개 계약 타입은 catalog만 만든다.
+- **공개 규칙**: 영상마다 관리자 화면과 같은 대표 요약 잡의 **최신 세대 요약 리비전**만 보인다. 요약 리비전이 없는 영상(요약 잡 없음·반복으로 요약을 건너뜀·잡 없음)은 목록에서 빠지고 상세는 404다. 수집하지 않은 영상은 영상 정보가 null이다.
+- **화이트리스트**:
+  - catalog domain이 공개 계약 필드만 하나씩 옮겨 응답을 만든다. 읽기 결과·DB 행·관리자 응답 타입은 펼치거나 재사용하지 않는다.
+  - 다음은 싣지 않는다: 요약의 운영 값(`model`·`attempts`·`createdAtMs`), 전사 원문·구간, 반복 정보, 잡 상태·실패·세대 목록, 워커 ID, digest, lease.
+  - 공개 필드를 늘릴 때는 계약, 매핑, 키 집합 단위 시험(`test/unit/catalog/public-video.test.ts`)을 같은 변경에서 고친다.
+- **목록과 커서**:
+  - 목록은 `summarizedAt`(요약 리비전 저장 시각) 내림차순, 같으면 videoId 내림차순으로 20건씩 준다. 한 건 더 읽어 다음 쪽이 있으면 `nextCursor`를 준다.
+  - 커서는 마지막 항목의 정렬 키 `[summarizedAt, videoId]`(둘 다 응답에 공개된 값) JSON을 base64url로 싼 값이다.
+  - 커서를 해석할 수 없거나 videoId가 영상 ID 형식(`VIDEO_ID_PATTERN`, Service가 domain 파서에 넘긴다)이 아니면 400이다. videoId 형식 오류와 알 수 없는 쿼리도 400(전역 `ValidationPipe`)이다.
+- **전역 설정**:
+  - 요청 로그(경로·상태·시간만)와 기본 JSON 본문 파서(GET이라 본문 없음)는 다른 경로와 같이 적용된다.
+  - CORS는 켜지 않는다(공개 웹이 서버에서 호출한다).
+  - 관리자 가드가 붙이는 `Cache-Control: no-store`는 공개 경로에 없다.
+  - 요청 속도 제한은 이 경로에 없다(배포 단계 과제).
 
 ## 8. 명명
 

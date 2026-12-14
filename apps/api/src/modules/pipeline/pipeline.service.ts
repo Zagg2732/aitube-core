@@ -7,8 +7,6 @@ import type {
   AdminSummaryResult,
   AdminTranscriptResult,
   AdminVideoResultResponse,
-  PublicVideoDetail,
-  PublicVideoListResponse,
   SubmitJobResponse,
   TranscriptRepetition,
 } from '@aitube/contracts'
@@ -42,7 +40,6 @@ import {
   type TranscribeJobParams,
   transcribeJobKey,
   transcriptResultSchema,
-  VIDEO_ID_PATTERN,
 } from '@aitube/job-contracts'
 import {
   BadRequestException,
@@ -62,7 +59,7 @@ import {
   RELAY_CONFIG,
 } from '../../common/config/api-config.module.js'
 import { DbWriteError } from '../../common/database/db-write.js'
-import { DiscoveryVideoService } from '../discovery/discovery.service.js'
+import { type CollectedVideo, DiscoveryVideoService } from '../discovery/discovery.service.js'
 import {
   type DispatchJobState,
   JOB_QUEUE,
@@ -81,12 +78,6 @@ import {
   LEASE_CLOCK,
   WORKER_ID_PATTERN,
 } from './domain/lease.js'
-import {
-  PUBLIC_VIDEO_PAGE_SIZE,
-  parsePublicFeedCursor,
-  toPublicVideoDetail,
-  toPublicVideoListPage,
-} from './domain/public-video.js'
 import { decideOrphan } from './domain/reconcile.js'
 import { findTranscriptRepetition } from './domain/transcript-repetition.js'
 import { chooseRevisionGeneration } from './domain/video-result.js'
@@ -100,12 +91,17 @@ import {
   JobCompletionRepository,
 } from './repository/job-completion.repository.js'
 import {
+  type LatestSummaryHeadlineRow,
+  LatestSummaryRepository,
+  type LatestSummaryRow,
+  type SummaryPosition,
+} from './repository/latest-summary.repository.js'
+import {
   type FailedJobSummary,
   type LockedJob,
   PipelineRepository,
 } from './repository/pipeline.repository.js'
 import { PipelineSettingsRepository } from './repository/pipeline-settings.repository.js'
-import { PublicVideoRepository } from './repository/public-video.repository.js'
 
 type ClaimRejection = Exclude<ClaimDecision, { outcome: 'granted' }>
 type HeartbeatRejection = Exclude<HeartbeatDecision, { outcome: 'extended' }>
@@ -116,6 +112,12 @@ type CompletionRejection =
   | { outcome: 'invalid-result'; issues: string }
 
 type CompletionStep = CompletionDecision<CompletionRejection>
+
+/** 대표 요약 목록 한 행: 한 줄 요약·리비전 저장 시각과 수집 영상 정보(수집하지 않은 영상이면 null) */
+export type LatestSummaryHeadline = LatestSummaryHeadlineRow & { video: CollectedVideo | null }
+
+/** 영상의 대표 요약: 정규화한 요약 전체·리비전 저장 시각과 수집 영상 정보(수집하지 않은 영상이면 null) */
+export type LatestVideoSummary = LatestSummaryRow & { video: CollectedVideo | null }
 
 /** 결과 계약 파싱 오류(zod는 api의 직접 의존성이 아니라 계약 스키마에서 타입을 얻는다) */
 type ResultParseError =
@@ -233,36 +235,33 @@ export class PipelineService {
 }
 
 /**
- * 공개(무인증) 영상 피드·상세. 대표 요약이 있는 영상만 내보내고, 응답은 공개 계약 필드만 옮겨 만든다(domain/public-video.ts).
- * 영상 정보(제목·채널·게시 시각)는 discovery가 수집한 영상만 있다
+ * 영상별 대표 요약 읽기(공개 카탈로그가 PipelineSummaryModule로 받는다). 대표 요약은 관리자 화면과 같은 대표 요약 잡의
+ * 최신 세대 리비전이고, discovery가 수집한 영상이면 영상 정보를 붙인다. 공개 응답 필드 선택(화이트리스트)은 받는 쪽이 한다
  */
 @Injectable()
-export class PublicVideoService {
+export class PipelineSummaryService {
   constructor(
-    private readonly repository: PublicVideoRepository,
+    private readonly repository: LatestSummaryRepository,
     private readonly videos: DiscoveryVideoService,
   ) {}
 
-  /** 공개 목록 한 쪽(요약 시각 최신순 20건). 400 = 해석할 수 없는 cursor */
-  async getVideoList(cursor: string | undefined): Promise<PublicVideoListResponse> {
-    const after = cursor === undefined ? null : parsePublicFeedCursor(cursor, VIDEO_ID_PATTERN)
-    if (cursor !== undefined && after === null) {
-      throw new BadRequestException('cursor를 해석할 수 없습니다.')
-    }
-    // 다음 쪽이 있는지 알려고 한 건 더 읽는다
-    const rows = await this.repository.listPublicSummaries(after, PUBLIC_VIDEO_PAGE_SIZE + 1)
-    const sources = await this.videos.findCollectedVideos(rows.map((row) => row.videoId))
-    return toPublicVideoListPage(rows, sources)
+  /** 대표 요약이 있는 영상을 (리비전 저장 시각, videoId) 내림차순으로 after 다음부터 limit건 */
+  async listLatestSummaries(
+    after: SummaryPosition | null,
+    limit: number,
+  ): Promise<LatestSummaryHeadline[]> {
+    const rows = await this.repository.listLatestSummaryHeadlines(after, limit)
+    const videos = await this.videos.findCollectedVideos(rows.map((row) => row.videoId))
+    return rows.map((row) => ({ ...row, video: videos.get(row.videoId) ?? null }))
   }
 
-  /** 공개 상세. 404 = 대표 요약이 없는 영상(잡·요약 리비전 없음) */
-  async getVideo(videoId: string): Promise<PublicVideoDetail> {
-    const [summary, sources] = await Promise.all([
-      this.repository.findPublicSummary(videoId),
+  /** 영상의 대표 요약. 요약 잡이나 요약 리비전이 없으면 null */
+  async findLatestSummary(videoId: string): Promise<LatestVideoSummary | null> {
+    const [summary, videos] = await Promise.all([
+      this.repository.findLatestSummary(videoId),
       this.videos.findCollectedVideos([videoId]),
     ])
-    if (summary === null) throw new NotFoundException('공개된 요약이 없는 영상입니다.')
-    return toPublicVideoDetail(summary, sources.get(videoId))
+    return summary === null ? null : { ...summary, video: videos.get(videoId) ?? null }
   }
 }
 

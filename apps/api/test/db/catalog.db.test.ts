@@ -1,5 +1,5 @@
-// 공개 영상 피드·상세 DB 통합 테스트(요약 있는 영상만·최신순·쪽 경계와 nextCursor 이어 받기·최신 세대·관리자와 같은 대표 잡·영상 정보).
-// npm run verify:db가 임시 Postgres에 마이그레이션을 적용한 뒤 실행한다. 실제 AppModule을 실제 PG에 붙여 PublicVideoService를 부른다
+// 공개 카탈로그 영상 피드·상세 DB 통합 테스트(요약 있는 영상만·최신순·쪽 경계와 nextCursor 이어 받기·최신 세대·관리자와 같은 대표 잡·영상 정보).
+// npm run verify:db가 임시 Postgres에 마이그레이션을 적용한 뒤 실행한다. 실제 AppModule을 실제 PG에 붙여 CatalogService를 부른다
 // (무인증·400 배선은 test/http). 잡·리비전 행은 세대·시각을 정해 두려고 SQL로 넣는다(모두 정상 흐름으로 생기는 상태다: 재전사 뒤 요약
 // 2세대, 요약 모델 변경 뒤 새 요약 잡, 1세대 반복이라 요약 잡이 없는 전사). 합성 영상 ID·워커·채널·요약만 쓴다.
 import type { INestApplication } from '@nestjs/common'
@@ -7,8 +7,9 @@ import { Test } from '@nestjs/testing'
 import pg from 'pg'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { AppModule } from '../../src/app.module.js'
-import { PUBLIC_VIDEO_PAGE_SIZE } from '../../src/modules/pipeline/domain/public-video.js'
-import { PipelineService, PublicVideoService } from '../../src/modules/pipeline/pipeline.service.js'
+import { CatalogService } from '../../src/modules/catalog/catalog.service.js'
+import { PUBLIC_VIDEO_PAGE_SIZE } from '../../src/modules/catalog/domain/public-video.js'
+import { PipelineService } from '../../src/modules/pipeline/pipeline.service.js'
 
 const testDatabaseUrl = process.env.AITUBE_TEST_DATABASE_URL
 if (!testDatabaseUrl) {
@@ -26,7 +27,7 @@ const channelId = 'UCpublic_synthetic_00001'
 const repetition = { startSec: 1, endSec: 6, firstSegmentIndex: 1, repeats: 5 }
 
 let app: INestApplication
-let service: PublicVideoService
+let service: CatalogService
 let pipelineService: PipelineService
 
 beforeAll(async () => {
@@ -38,7 +39,7 @@ beforeAll(async () => {
     vi.unstubAllEnvs()
   }
   await app.init()
-  service = app.get(PublicVideoService)
+  service = app.get(CatalogService)
   pipelineService = app.get(PipelineService)
 })
 

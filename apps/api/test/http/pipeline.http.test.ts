@@ -221,7 +221,7 @@ describe('POST /admin/pipeline/jobs/:jobKey/retry', () => {
     expect(rejected.status).toBe(409)
     expect(await rejected.json()).toMatchObject({
       statusCode: 409,
-      message: `FAILED 상태의 잡이 아닙니다(없거나 다른 상태): ${jobKey}`,
+      message: `FAILED·CANCELLED 상태의 잡이 아닙니다(없거나 다른 상태): ${jobKey}`,
     })
   })
 })
@@ -246,7 +246,7 @@ describe('POST /admin/pipeline/jobs/:jobKey/rerun', () => {
     expect(rejected.status).toBe(409)
     expect(await rejected.json()).toMatchObject({
       statusCode: 409,
-      message: `완료·실패한 전사만 재전사할 수 있습니다(없거나 진행 중이거나 요약이 진행 중): ${jobKey}`,
+      message: `완료·실패·취소된 전사만 재전사할 수 있습니다(없거나 진행 중이거나 요약이 진행 중): ${jobKey}`,
     })
   })
 })

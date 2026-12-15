@@ -3,6 +3,7 @@ import type {
   AdminJobRerunResponse,
   AdminJobRetryResponse,
   AdminVideoResultResponse,
+  ApprovedChannelListResponse,
   SubmitJobResponse,
 } from '@aitube/contracts'
 import type {
@@ -95,6 +96,22 @@ export class PipelineController {
     @Query() query: VideoResultQuery,
   ): Promise<AdminVideoResultResponse> {
     return this.pipelineService.getVideoResult(params.videoId, query)
+  }
+}
+
+/**
+ * 승인 채널 목록(관리자). 경로는 discovery 관리자 화면 아래지만, 채널에서 수집한 영상의 잡 집계를 붙이므로 pipeline이 맡는다
+ * (pipeline → discovery 방향만 있어 discovery는 잡을 읽을 수 없다). 응답은 @aitube/contracts ApprovedChannelListResponse
+ */
+@Controller('admin/discovery/channels')
+@UseGuards(AdminAuthGuard)
+export class PipelineApprovedChannelController {
+  constructor(private readonly pipelineService: PipelineService) {}
+
+  /** 현재 판정이 승인인 채널(최신 승인순): 승인 당시 사본·현재 채널 정보·수집 예약 상태·잡 진행 집계 */
+  @Get('approved')
+  getApprovedChannelList(): Promise<ApprovedChannelListResponse> {
+    return this.pipelineService.getApprovedChannelList()
   }
 }
 

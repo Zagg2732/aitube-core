@@ -131,7 +131,7 @@ export class JobCompletionRepository {
    * 2. 같은 세대 영수증(+ 리비전의 워커)과 현재 요약 모델 설정을 읽는다(잠금 뒤라 앞선 complete의 커밋을 본다)
    * 3. decide 판정 → reject면 아무것도 쓰지 않음, replay면 기존 영수증
    * 4. write면 리비전 INSERT(전사/요약) → 영수증 INSERT → 잡 COMPLETED·lease 정리 → (후속 잡이 있으면) 후속 잡 INSERT,
-   *    같은 키가 끝난(COMPLETED·FAILED) 잡이면 새 세대·attempt 0으로 다시 대기(재전사 뒤 요약 재생성), 진행 중이면 그대로
+   *    같은 키가 끝난(COMPLETED·FAILED·CANCELLED) 잡이면 새 세대·attempt 0으로 다시 대기(재전사 뒤 요약 재생성), 진행 중이면 그대로
    *    → 새로 만들었거나 다시 대기시켰을 때만 outbox INSERT → 커밋. 후속 잡 키는 파라미터와 1:1이라 이미 있는 잡의 파라미터는 다시 대조하지 않는다.
    * 어느 단계든 실패하면 전부 롤백된다. DB 오류는 DbWriteError(테이블·코드만)로 바꾼다.
    */

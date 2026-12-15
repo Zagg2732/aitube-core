@@ -1,12 +1,19 @@
 // discovery DB 행 ↔ 필터 입력·판정 결과·최근 영상 변환(순수 함수). 쿼리·트랜잭션은 discovery.repository.ts에 둔다.
 import type {
+  ChannelCollectionStatus,
   ChannelEvaluation,
   ChannelProfile,
   HumanReviewVerdict,
   RecentVideo,
 } from '@aitube/contracts'
 import type { ChannelInput } from '../domain/channel-filter.js'
-import type { channelCandidates, channelVideos, humanLabels } from '../schema/discovery.schema.js'
+import type {
+  channelCandidates,
+  channelCollections,
+  channelVideos,
+  collectionSchedules,
+  humanLabels,
+} from '../schema/discovery.schema.js'
 
 /** 저장할 판정 1건: 필터 결과 + 규칙 버전·판정 시각 */
 export interface EvaluatedChannel extends ChannelEvaluation {
@@ -19,6 +26,17 @@ export type VideoRow = typeof channelVideos.$inferSelect
 export type HumanLabelRow = typeof humanLabels.$inferSelect
 /** 현재 판정 행: 최신 기록이 판정 결과(승인·보류·거절)인 행 */
 export type VerdictLabelRow = HumanLabelRow & { status: HumanReviewVerdict }
+/** 승인 아래 마지막 수집 실행의 상태 값 */
+export type CollectionRunRow = Pick<
+  typeof channelCollections.$inferSelect,
+  'state' | 'reason' | 'startedAt' | 'finishedAt' | 'retryCount' | 'failureCode' | 'videoCount'
+>
+
+/** 승인 예약의 상태 값 */
+export type CollectionScheduleRow = Pick<
+  typeof collectionSchedules.$inferSelect,
+  'state' | 'runAt' | 'finishedAt'
+>
 
 /** 판정 1건 → channel_candidates 행 값(channel_id 포함, 관리 컬럼 제외). 게시일 ISO 문자열은 Date로. */
 export function toChannelValues(channel: EvaluatedChannel) {
@@ -99,6 +117,37 @@ export function toVideoValues(video: RecentVideo) {
     description: video.description,
     thumbnailUrl: video.thumbnailUrl,
     publishedAt: toDate(video.publishedAt),
+  }
+}
+
+/**
+ * 승인의 수집 상태: 수집 실행이 있으면 그 실행, 없으면 예약(scheduled, 실행 전에 판정이 바뀌었거나 수집이 시작되지 않은 예약은 skipped).
+ * 둘 다 없으면(수집 기능 도입 전 승인) null
+ */
+export function toCollectionStatus(
+  run: CollectionRunRow | null,
+  schedule: CollectionScheduleRow | null,
+): ChannelCollectionStatus | null {
+  if (run !== null) {
+    return {
+      state: run.state,
+      reason: run.reason,
+      at: (run.finishedAt ?? run.startedAt).toISOString(),
+      retryCount: run.retryCount,
+      failureCode: run.failureCode,
+      videoCount: run.videoCount,
+    }
+  }
+  if (schedule === null) return null
+  // 시각: 실행 전 예약은 실행 예정, 끝난 예약은 끝난 시각(collection_schedules_finished_check가 보장)
+  const isScheduled = schedule.state === 'scheduled'
+  return {
+    state: isScheduled ? 'scheduled' : 'skipped',
+    reason: 'approval_schedule',
+    at: (schedule.finishedAt ?? schedule.runAt).toISOString(),
+    retryCount: 0,
+    failureCode: null,
+    videoCount: null,
   }
 }
 

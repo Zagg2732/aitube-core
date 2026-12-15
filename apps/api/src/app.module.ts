@@ -8,7 +8,11 @@ import { AdminAuthModule } from './modules/admin-auth/admin-auth.module.js'
 import { CatalogModule } from './modules/catalog/catalog.module.js'
 import { DiscoveryModule } from './modules/discovery/discovery.module.js'
 import { HealthModule } from './modules/health/health.module.js'
-import { PipelineModule, PipelineRelayModule } from './modules/pipeline/pipeline.module.js'
+import {
+  PipelineCollectionSchedulerModule,
+  PipelineModule,
+  PipelineRelayModule,
+} from './modules/pipeline/pipeline.module.js'
 import { StatusModule } from './modules/status/status.module.js'
 
 /** ROLE=api(기본) HTTP 앱 조립: 인프라·기능 모듈과 전역 provider만 등록한다(라우트·업무 로직 없음). */
@@ -40,10 +44,11 @@ import { StatusModule } from './modules/status/status.module.js'
 export class AppModule {}
 
 /**
- * ROLE=jobs 조립: HTTP 없이 애플리케이션 컨텍스트로 띄워 outbox relay와 고아 잡 reconciler만 실행한다.
- * HTTP·Mongo·YouTube·관리자 설정을 만들지 않고, DB 풀은 jobs 크기(DATABASE_POOL_MAX_JOBS)를 쓴다.
+ * ROLE=jobs 조립: HTTP 없이 애플리케이션 컨텍스트로 띄워 outbox relay, 고아 잡 reconciler, 승인 5분 예약 실행기(채널 수집 기능 호출)를 실행한다.
+ * HTTP·관리자 설정을 만들지 않는다. 채널 수집의 Mongo(원본 로그)는 실행 때 연결하고 YouTube 키는 실행 때 읽는다.
+ * DB 풀은 jobs 크기(DATABASE_POOL_MAX_JOBS)를 쓴다.
  */
 @Module({
-  imports: [DatabaseModule, PipelineRelayModule],
+  imports: [DatabaseModule, MongoModule, PipelineRelayModule, PipelineCollectionSchedulerModule],
 })
 export class JobsAppModule {}

@@ -134,6 +134,8 @@ export function extractEntityIds(entry: Pick<RawLogEntry, 'resource' | 'ok' | 'b
         return [item?.id]
       case 'playlistItems':
         return [item?.contentDetails?.videoId, item?.snippet?.channelId]
+      case 'videos':
+        return [item?.id]
       default:
         return []
     }

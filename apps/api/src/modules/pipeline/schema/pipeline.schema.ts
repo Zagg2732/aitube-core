@@ -43,9 +43,10 @@ export const pipelineSchema = pgSchema('pipeline')
 
 /**
  * 잡 상태. QUEUED = 실행 대기, RUNNING = 워커가 lease를 받아 실행 중, COMPLETED = complete가 결과·영수증을 기록함(종료),
- * FAILED = 영구 실패(fail)나 claim 시도 상한으로 끝남(종료, 운영자 재시도 CLI jobs:retry만 새 세대 QUEUED로 되돌린다).
+ * FAILED = 영구 실패(fail)나 claim 시도 상한으로 끝남(종료, 운영자 재시도 CLI jobs:retry만 새 세대 QUEUED로 되돌린다),
+ * CANCELLED = 채널 승인 취소로 대기(QUEUED) 중에 취소됨(종료, claim하지 않는다. 재시도·재전사·재승인 수집이 새 세대 QUEUED로 되돌린다).
  */
-export const JOB_STATES = ['QUEUED', 'RUNNING', 'COMPLETED', 'FAILED'] as const
+export const JOB_STATES = ['QUEUED', 'RUNNING', 'COMPLETED', 'FAILED', 'CANCELLED'] as const
 
 /**
  * 등록된 워커(내부 API 인증). 토큰 원문은 저장하지 않고 SHA-256 해시(hex)만 둔다. 원문은 등록 CLI가 한 번만 출력한다.
@@ -134,6 +135,11 @@ export const jobs = pipelineSchema.table(
     check(
       'jobs_failed_check',
       sql`${table.state} <> 'FAILED' OR (${table.leaseTokenHash} IS NULL AND ${table.leaseOwner} IS NULL AND ${table.leaseExpiresAt} IS NULL AND ${table.deadlineAt} IS NULL AND ${table.failureKind} IS NOT NULL AND ${table.failedAt} IS NOT NULL)`,
+    ),
+    // CANCELLED는 대기(QUEUED, lease 없음)에서만 바뀌므로 lease가 없다
+    check(
+      'jobs_cancelled_lease_check',
+      sql`${table.state} <> 'CANCELLED' OR (${table.leaseTokenHash} IS NULL AND ${table.leaseOwner} IS NULL AND ${table.leaseExpiresAt} IS NULL AND ${table.deadlineAt} IS NULL)`,
     ),
     // FAILED가 아니면 실패 기록이 없다(재시도가 지운다)
     check(

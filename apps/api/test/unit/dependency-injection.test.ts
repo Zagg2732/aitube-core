@@ -13,20 +13,25 @@ import { CatalogController } from '../../src/modules/catalog/catalog.controller.
 import { CatalogService } from '../../src/modules/catalog/catalog.service.js'
 import { DiscoveryController } from '../../src/modules/discovery/discovery.controller.js'
 import {
+  DiscoveryCollectionService,
   DiscoveryService,
   DiscoveryVideoService,
 } from '../../src/modules/discovery/discovery.service.js'
+import { ChannelCollectionRepository } from '../../src/modules/discovery/repository/channel-collection.repository.js'
 import { DiscoveryRepository } from '../../src/modules/discovery/repository/discovery.repository.js'
 import { YouTubeRawLogRepository } from '../../src/modules/discovery/repository/youtube-raw-log.repository.js'
 import { HealthController } from '../../src/modules/health/health.controller.js'
 import { HealthService } from '../../src/modules/health/health.service.js'
 import { WorkerAuthGuard } from '../../src/modules/pipeline/guard/worker-auth.guard.js'
 import {
+  PipelineApprovedChannelController,
   PipelineController,
   PipelineInternalController,
 } from '../../src/modules/pipeline/pipeline.controller.js'
 import { PipelineSettingsModule } from '../../src/modules/pipeline/pipeline.module.js'
 import {
+  PipelineChannelCollectionService,
+  PipelineCollectionSchedulerService,
   PipelineCompletionService,
   PipelineFailureService,
   PipelineLeaseService,
@@ -37,6 +42,7 @@ import {
   PipelineSummaryService,
   PipelineWorkerService,
 } from '../../src/modules/pipeline/pipeline.service.js'
+import { CollectionJobRepository } from '../../src/modules/pipeline/repository/collection-job.repository.js'
 import { JobCompletionRepository } from '../../src/modules/pipeline/repository/job-completion.repository.js'
 import { LatestSummaryRepository } from '../../src/modules/pipeline/repository/latest-summary.repository.js'
 import { PipelineRepository } from '../../src/modules/pipeline/repository/pipeline.repository.js'
@@ -67,6 +73,7 @@ const CLASS_INJECTIONS: readonly ClassInjection[] = [
   [PipelineSummaryService, 0, LatestSummaryRepository],
   [PipelineSummaryService, 1, DiscoveryVideoService],
   [WorkerAuthGuard, 0, PipelineWorkerService],
+  [PipelineApprovedChannelController, 0, PipelineService],
   [DiscoveryController, 0, DiscoveryService],
   [DiscoveryService, 0, DiscoveryRepository],
   [DiscoveryService, 1, YouTubeRawLogRepository],
@@ -77,6 +84,14 @@ const CLASS_INJECTIONS: readonly ClassInjection[] = [
 const JOBS_CLASS_INJECTIONS: readonly ClassInjection[] = [
   [PipelineRelayService, 0, PipelineRepository],
   [PipelineReconcilerService, 0, PipelineRepository],
+  [PipelineCollectionSchedulerService, 0, PipelineChannelCollectionService],
+  [PipelineCollectionSchedulerService, 1, CollectionJobRepository],
+  [PipelineCollectionSchedulerService, 2, DiscoveryCollectionService],
+  [PipelineChannelCollectionService, 0, CollectionJobRepository],
+  [PipelineChannelCollectionService, 1, DiscoveryCollectionService],
+  [DiscoveryCollectionService, 0, ChannelCollectionRepository],
+  [DiscoveryCollectionService, 1, DiscoveryRepository],
+  [DiscoveryCollectionService, 2, YouTubeRawLogRepository],
 ]
 
 /** CLI(settings:summary-model)의 PipelineSettingsModule에서만 등록되는 클래스 주입 */

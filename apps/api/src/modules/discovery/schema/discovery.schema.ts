@@ -1,5 +1,7 @@
 // Postgres `discovery` 스키마 테이블 정의(Drizzle). 마이그레이션 SQL은 drizzle-kit generate로 apps/api/drizzle/에 만든다.
 import type {
+  ChannelCollectionFailureCode,
+  ChannelCollectionReason,
   ChannelProfile,
   ChannelSignals,
   Decision,
@@ -21,6 +23,14 @@ import {
   uniqueIndex,
   uuid,
 } from 'drizzle-orm/pg-core'
+import {
+  CHANNEL_COLLECTION_FAILURE_CODES,
+  CHANNEL_COLLECTION_REASONS,
+  COLLECTION_RUN_STATES,
+  COLLECTION_SCHEDULE_STATES,
+  type CollectionRunState,
+  type CollectionScheduleState,
+} from '../domain/channel-collection.js'
 import {
   HUMAN_REVIEW_REASON_CODES,
   HUMAN_REVIEW_REASONS,
@@ -218,6 +228,147 @@ export const humanLabels = discoverySchema.table(
       'human_labels_channel_snapshot_check',
       sql`${table.channelSnapshot} IS NULL OR ${table.status} = 'approved'`,
     ),
+  ],
+)
+
+/**
+ * 2차 승인 뒤 5분 예약(승인 판정 1건 = 1행). 채널 수집 기능(channel_collections)을 시각이 되면 부르는 호출자일 뿐이다.
+ * 승인 판정을 저장하는 트랜잭션이 scheduled로 만들고, 같은 채널의 다음 판정(재승인 포함)이 실행 전이면 skipped로 끝낸다.
+ * ROLE=jobs 예약 실행기가 run_at이 지난 행을 한 번만 집어 fired로 바꾼 뒤 수집 기능을 부르고, 시작된 수집을 collection_id에 쓴다.
+ * 수집 기능이 시작하지 않았으면(승인 상태 아님·같은 채널 수집 중) skipped다.
+ */
+export const collectionSchedules = discoverySchema.table(
+  'collection_schedules',
+  {
+    id: bigint('id', { mode: 'number' }).primaryKey().generatedAlwaysAsIdentity(),
+    channelId: text('channel_id')
+      .notNull()
+      .references(() => channelCandidates.channelId),
+    approvalLabelId: bigint('approval_label_id', { mode: 'number' })
+      .notNull()
+      .references(() => humanLabels.id),
+    state: text('state').$type<CollectionScheduleState>().notNull().default('scheduled'),
+    /** 실행 예정 시각(승인 + COLLECTION_DELAY_MS) */
+    runAt: timestamptz('run_at').notNull(),
+    /** fired·skipped가 된 시각 */
+    finishedAt: timestamptz('finished_at'),
+    /** 이 예약이 시작한 수집 실행 */
+    collectionId: bigint('collection_id', { mode: 'number' }).references(
+      () => channelCollections.id,
+    ),
+    createdAt: timestamptz('created_at').notNull().defaultNow(),
+  },
+  (table) => [
+    uniqueIndex('collection_schedules_approval_label_idx').on(table.approvalLabelId),
+    index('collection_schedules_channel_idx').on(table.channelId),
+    index('collection_schedules_due_idx').on(table.runAt).where(sql`${table.state} = 'scheduled'`),
+    check(
+      'collection_schedules_state_check',
+      sql`${table.state} IN (${inList(COLLECTION_SCHEDULE_STATES)})`,
+    ),
+    check(
+      'collection_schedules_finished_check',
+      sql`(${table.state} = 'scheduled') = (${table.finishedAt} IS NULL)`,
+    ),
+    check(
+      'collection_schedules_collection_check',
+      sql`${table.collectionId} IS NULL OR ${table.state} = 'fired'`,
+    ),
+  ],
+)
+
+/**
+ * 채널 수집 실행(채널 수집 기능 1번 = 1행). 승인 예약·수동 수집이 같은 기능을 부른다(reason).
+ * 시작할 때 채널의 최신 판정이 승인인지 확인해 그 승인을 approval_label_id에 남기고 running으로 넣는다.
+ * 채널당 running은 하나뿐이다(부분 UNIQUE). 영상 목록 조회·선별·저장·잡 생성 뒤 collected, 실패는 코드만 남기고 failed.
+ * revoked_at: 채널의 최신 판정이 승인이 아닌 것으로 바뀐 시각(판정 저장 트랜잭션이 쓴다). 예약 실행기가 수집이 끝난 뒤
+ * 이 채널 수집 영상의 대기(QUEUED) 잡을 취소하고(그사이 재승인됐으면 취소하지 않고) revocation_handled_at을 쓴다.
+ */
+export const channelCollections = discoverySchema.table(
+  'channel_collections',
+  {
+    id: bigint('id', { mode: 'number' }).primaryKey().generatedAlwaysAsIdentity(),
+    channelId: text('channel_id')
+      .notNull()
+      .references(() => channelCandidates.channelId),
+    reason: text('reason').$type<ChannelCollectionReason>().notNull(),
+    /** 시작할 때 채널의 최신 판정(승인) */
+    approvalLabelId: bigint('approval_label_id', { mode: 'number' })
+      .notNull()
+      .references(() => humanLabels.id),
+    state: text('state').$type<CollectionRunState>().notNull().default('running'),
+    startedAt: timestamptz('started_at').notNull(),
+    finishedAt: timestamptz('finished_at'),
+    /** YouTube 호출을 다시 시도한 횟수 */
+    retryCount: integer('retry_count').notNull().default(0),
+    /** 실패 코드(failed만). 원본 오류·키는 저장하지 않는다 */
+    failureCode: text('failure_code').$type<ChannelCollectionFailureCode>(),
+    /** 고른 영상 수(collected만) */
+    videoCount: integer('video_count'),
+    /** 추정 쿼터(units, collected만) */
+    quotaUnits: integer('quota_units'),
+    revokedAt: timestamptz('revoked_at'),
+    revocationHandledAt: timestamptz('revocation_handled_at'),
+  },
+  (table) => [
+    index('channel_collections_channel_idx').on(table.channelId),
+    uniqueIndex('channel_collections_running_idx')
+      .on(table.channelId)
+      .where(sql`${table.state} = 'running'`),
+    check(
+      'channel_collections_reason_check',
+      sql`${table.reason} IN (${inList(CHANNEL_COLLECTION_REASONS)})`,
+    ),
+    check(
+      'channel_collections_state_check',
+      sql`${table.state} IN (${inList(COLLECTION_RUN_STATES)})`,
+    ),
+    check(
+      'channel_collections_failure_code_check',
+      sql`${table.failureCode} IS NULL OR ${table.failureCode} IN (${inList(CHANNEL_COLLECTION_FAILURE_CODES)})`,
+    ),
+    check(
+      'channel_collections_counts_check',
+      sql`${table.retryCount} >= 0 AND ${table.videoCount} >= 0 AND ${table.quotaUnits} >= 0`,
+    ),
+    // 수집 중만 끝난 시각이 없고, 실패만 코드가 있고, 완료만 건수가 있다
+    check(
+      'channel_collections_state_fields_check',
+      sql`(${table.state} = 'running') = (${table.finishedAt} IS NULL)
+        AND (${table.state} = 'failed') = (${table.failureCode} IS NOT NULL)
+        AND (${table.state} = 'collected') = (${table.videoCount} IS NOT NULL AND ${table.quotaUnits} IS NOT NULL)`,
+    ),
+    check(
+      'channel_collections_revocation_check',
+      sql`${table.revocationHandledAt} IS NULL OR ${table.revokedAt} IS NOT NULL`,
+    ),
+  ],
+)
+
+/**
+ * 2차 승인 채널에서 수집한 영상(심사용 최근 10편 channel_videos와 따로 둔다: 심사 화면이 바뀌지 않게).
+ * 키 video_id. 재승인 수집이 같은 영상을 다시 고르면 표시 값과 collection_id를 마지막 수집으로 덮는다.
+ */
+export const collectedVideos = discoverySchema.table(
+  'collected_videos',
+  {
+    videoId: text('video_id').primaryKey(),
+    channelId: text('channel_id')
+      .notNull()
+      .references(() => channelCandidates.channelId),
+    collectionId: bigint('collection_id', { mode: 'number' })
+      .notNull()
+      .references(() => channelCollections.id),
+    title: text('title').notNull(),
+    description: text('description').notNull(),
+    publishedAt: timestamptz('published_at').notNull(),
+    thumbnailUrl: text('thumbnail_url'),
+    durationSeconds: integer('duration_seconds').notNull(),
+    collectedAt: timestamptz('collected_at').notNull(),
+  },
+  (table) => [
+    index('collected_videos_channel_idx').on(table.channelId),
+    check('collected_videos_duration_check', sql`${table.durationSeconds} > 0`),
   ],
 )
 

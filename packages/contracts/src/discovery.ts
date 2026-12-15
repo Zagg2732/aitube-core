@@ -166,6 +166,55 @@ export interface ApprovedChannel {
   snapshot: ChannelProfile | null
   /** 현재 채널 정보(재수집으로 바뀔 수 있음) */
   current: ChannelProfile
+  /** 현재 승인 이후의 마지막 영상 수집 상태(수집 전이면 승인 예약 상태). 수집 기능 도입 전 승인이면 null */
+  collection: ChannelCollectionStatus | null
+  /** 이 채널에서 수집한 영상(모든 승인 회차)의 잡 진행 집계 */
+  progress: ChannelCollectionProgress
+}
+
+/**
+ * 채널 수집 상태. scheduled = 승인 예약 대기(승인 5분 뒤 실행), running = 수집 중, collected = 수집·잡 생성 완료,
+ * failed = 실패(YouTube 호출은 재시도를 다 쓴 뒤), skipped = 예약 실행 전에 판정이 바뀌었거나 실행 때 승인 상태가 아니어서 건너뜀
+ */
+export type ChannelCollectionState = 'scheduled' | 'running' | 'collected' | 'failed' | 'skipped'
+
+/** 수집을 부른 쪽: 승인 뒤 5분 예약, 관리자 수동 수집 */
+export type ChannelCollectionReason = 'approval_schedule' | 'manual'
+
+/** 수집 실패 코드(원본 오류·키는 싣지 않는다). interrupted = 수집 중 프로세스가 끝나 마치지 못함 */
+export type ChannelCollectionFailureCode =
+  | 'api_key_missing'
+  | 'quota_exceeded'
+  | 'youtube_api_error'
+  | 'raw_log_save_failed'
+  | 'db_write_failed'
+  | 'interrupted'
+  | 'unexpected'
+
+export interface ChannelCollectionStatus {
+  state: ChannelCollectionState
+  /** 수집을 부른 쪽. 아직 실행 전인 예약(scheduled·skipped 예약)은 approval_schedule */
+  reason: ChannelCollectionReason
+  /** scheduled: 실행 예정 시각, running: 시작 시각, 그 밖: 끝난 시각(ISO 8601) */
+  at: string
+  /** 그 수집에서 YouTube 호출을 다시 시도한 횟수 */
+  retryCount: number
+  /** 실패 코드. failed가 아니면 null */
+  failureCode: ChannelCollectionFailureCode | null
+  /** 수집해 고른 영상 수. collected가 아니면 null */
+  videoCount: number | null
+}
+
+/**
+ * 수집 영상의 잡 집계(영상 수). 전사·요약 각각 관리자 잡 목록과 같은 대표 잡(종류별 마지막 변경 잡)의 상태로 센다.
+ * failed·cancelled는 전사·요약 중 하나라도 그 상태인 영상이다
+ */
+export interface ChannelCollectionProgress {
+  collectedCount: number
+  transcribedCount: number
+  summarizedCount: number
+  failedCount: number
+  cancelledCount: number
 }
 
 /** GET /admin/discovery/channels/approved 응답: 최신 승인순 */

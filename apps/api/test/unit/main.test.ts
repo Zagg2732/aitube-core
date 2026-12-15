@@ -6,6 +6,7 @@ import { ApiConfigError } from '../../src/common/config/api-config.js'
 import { HTTP_CONFIG } from '../../src/common/config/api-config.module.js'
 import { bootstrap } from '../../src/main.js'
 import {
+  PipelineCollectionSchedulerService,
   PipelineReconcilerService,
   PipelineRelayService,
 } from '../../src/modules/pipeline/pipeline.service.js'
@@ -33,16 +34,18 @@ describe('ROLE별 기동(main.ts bootstrap)', () => {
     expect(server.address()).toMatchObject({ address: '127.0.0.1' })
     expect(() => app?.get(PipelineRelayService, { strict: false })).toThrow()
     expect(() => app?.get(PipelineReconcilerService, { strict: false })).toThrow()
+    expect(() => app?.get(PipelineCollectionSchedulerService, { strict: false })).toThrow()
     expect(relayBoot).not.toHaveBeenCalled()
   })
 
-  it('ROLE=jobs: HTTP 서버 없이 컨텍스트만 띄우고 relay·reconciler 루프가 돈다', async () => {
+  it('ROLE=jobs: HTTP 서버 없이 컨텍스트만 띄우고 relay·reconciler·수집 실행기 루프가 돈다', async () => {
     stubEnv({ ROLE: 'jobs', REDIS_URL: 'redis://127.0.0.1:1' })
     app = await bootstrap({ logger: false })
     expect('getHttpServer' in app).toBe(false)
     expect(() => app?.get(HTTP_CONFIG, { strict: false })).toThrow()
     expect(app.get(PipelineRelayService).running).toBe(true)
     expect(app.get(PipelineReconcilerService).running).toBe(true)
+    expect(app.get(PipelineCollectionSchedulerService).running).toBe(true)
     expect(relayBoot).toHaveBeenCalledOnce()
   })
 

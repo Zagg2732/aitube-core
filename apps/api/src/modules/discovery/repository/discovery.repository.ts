@@ -1,15 +1,38 @@
 // 발굴 가공 데이터(discovery.channel_candidates·channel_videos), 수집 실행 기록(discovery.runs),
 // 관리자 판정 이력(discovery.human_labels, INSERT만) Postgres 리포지토리.
-import type { ChannelProfile, Decision, RecentVideo } from '@aitube/contracts'
+import type {
+  ChannelCollectionStatus,
+  ChannelProfile,
+  Decision,
+  RecentVideo,
+} from '@aitube/contracts'
 import { Inject, Injectable } from '@nestjs/common'
-import { and, count, desc, eq, getTableName, inArray, isNotNull, lte, ne, sql } from 'drizzle-orm'
+import {
+  and,
+  asc,
+  count,
+  desc,
+  eq,
+  getTableName,
+  inArray,
+  isNotNull,
+  isNull,
+  lte,
+  ne,
+  or,
+  sql,
+} from 'drizzle-orm'
 import { type Database, DB } from '../../../common/database/database.module.js'
 import { dbWrite, pgErrorCode } from '../../../common/database/db-write.js'
+import { COLLECTION_DELAY_MS } from '../domain/channel-collection.js'
 import type { ChannelInput } from '../domain/channel-filter.js'
 import type { NormalizedHumanReview } from '../domain/human-review.js'
 import {
   channelCandidates,
+  channelCollections,
   channelVideos,
+  collectedVideos,
+  collectionSchedules,
   humanLabels,
   type RunFailureCode,
   type RunFailureStage,
@@ -22,6 +45,7 @@ import {
   toChannelInput,
   toChannelProfile,
   toChannelValues,
+  toCollectionStatus,
   toCurrentVerdict,
   toVideoValues,
   type VerdictLabelRow,
@@ -39,13 +63,16 @@ export interface DiscoveryPreviewData {
   summary: { total: number; pass: number; review: number; reject: number }
 }
 
-/** 현재 판정이 승인인 채널: 그 승인 기록과 현재 후보 행 */
+/** 현재 판정이 승인인 채널: 그 승인 기록, 현재 후보 행, 그 승인의 수집 예약 상태와 채널에서 수집한 영상 ID */
 export interface ApprovedChannelRow {
   channelId: string
   approvedAt: Date
   approvedBy: string
   snapshot: ChannelProfile | null
   channel: ChannelRow
+  /** 수집 예약 도입 전 승인이면 null */
+  collection: ChannelCollectionStatus | null
+  collectedVideoIds: string[]
 }
 
 /** 수집한 영상의 공개 표시 정보(제목·채널 이름·게시 시각) */
@@ -121,6 +148,8 @@ export interface EvaluationUpdateResult {
 }
 
 type Transaction = Parameters<Parameters<Database['transaction']>[0]>[0]
+
+type CollectedVideoRow = CollectedVideo & { videoId: string }
 
 const RECENT_VIDEO_LIMIT = 10
 
@@ -345,41 +374,61 @@ export class DiscoveryRepository {
     )
   }
 
-  /** 수집한 최근 업로드의 영상 제목. 수집하지 않은 영상이면 null */
+  /** 수집한 영상(승인 채널 수집 또는 심사용 최근 업로드)의 제목. 수집하지 않은 영상이면 null */
   async findVideoTitle(videoId: string): Promise<string | null> {
-    const [video] = await this.#db
-      .select({ title: channelVideos.title })
-      .from(channelVideos)
-      .where(eq(channelVideos.videoId, videoId))
-    return video?.title ?? null
+    const videos = await this.findCollectedVideos([videoId])
+    return videos.get(videoId)?.title ?? null
   }
 
   /** 수집한 영상들의 제목(영상 ID → 제목). 수집하지 않은 영상은 빠진다. 실패는 SQL·영상 ID 없는 DbWriteError(관리자 API 로그로 간다) */
   async findVideoTitles(videoIds: readonly string[]): Promise<Map<string, string>> {
-    const videos = await dbWrite(getTableName(channelVideos), '제목 조회', () =>
-      this.#db
-        .select({ videoId: channelVideos.videoId, title: channelVideos.title })
-        .from(channelVideos)
-        .where(inArray(channelVideos.videoId, videoIds)),
-    )
-    return new Map(videos.map((video) => [video.videoId, video.title]))
+    const videos = await this.#readVideoInfo(videoIds, '제목 조회')
+    return new Map([...videos].map(([videoId, video]) => [videoId, video.title]))
   }
 
-  /** 수집한 영상들의 제목·채널 이름·게시 시각(영상 ID → 정보). 수집하지 않은 영상은 빠진다 */
-  async findCollectedVideos(videoIds: readonly string[]): Promise<Map<string, CollectedVideo>> {
-    const videos = await dbWrite(getTableName(channelVideos), '영상 정보 조회', () =>
-      this.#db
-        .select({
-          videoId: channelVideos.videoId,
-          title: channelVideos.title,
-          channelTitle: channelCandidates.title,
-          publishedAt: channelVideos.publishedAt,
-        })
-        .from(channelVideos)
-        .innerJoin(channelCandidates, eq(channelCandidates.channelId, channelVideos.channelId))
-        .where(inArray(channelVideos.videoId, videoIds)),
+  /**
+   * 수집한 영상들의 제목·채널 이름·게시 시각(영상 ID → 정보). 수집하지 않은 영상은 빠진다.
+   * 승인 채널 수집(collected_videos)과 심사용 최근 업로드(channel_videos)를 모두 보고, 둘 다 있으면 승인 채널 수집 값을 쓴다
+   */
+  findCollectedVideos(videoIds: readonly string[]): Promise<Map<string, CollectedVideo>> {
+    return this.#readVideoInfo(videoIds, '영상 정보 조회')
+  }
+
+  /** 두 영상 테이블에서 영상 정보를 읽는다. action은 실패 메시지의 작업 이름(호출 쪽 구분) */
+  async #readVideoInfo(
+    videoIds: readonly string[],
+    action: string,
+  ): Promise<Map<string, CollectedVideo>> {
+    const [screened, collected] = await dbWrite(getTableName(channelVideos), action, () =>
+      Promise.all([
+        this.#db
+          .select({
+            videoId: channelVideos.videoId,
+            title: channelVideos.title,
+            channelTitle: channelCandidates.title,
+            publishedAt: channelVideos.publishedAt,
+          })
+          .from(channelVideos)
+          .innerJoin(channelCandidates, eq(channelCandidates.channelId, channelVideos.channelId))
+          .where(inArray(channelVideos.videoId, videoIds)),
+        this.#db
+          .select({
+            videoId: collectedVideos.videoId,
+            title: collectedVideos.title,
+            channelTitle: channelCandidates.title,
+            publishedAt: collectedVideos.publishedAt,
+          })
+          .from(collectedVideos)
+          .innerJoin(channelCandidates, eq(channelCandidates.channelId, collectedVideos.channelId))
+          .where(inArray(collectedVideos.videoId, videoIds)),
+      ]),
     )
-    return new Map(videos.map(({ videoId, ...video }) => [videoId, video]))
+    return new Map(
+      [...screened, ...collected].map(({ videoId, ...video }: CollectedVideoRow) => [
+        videoId,
+        video,
+      ]),
+    )
   }
 
   /**
@@ -407,26 +456,81 @@ export class DiscoveryRepository {
 
   /**
    * 현재 판정이 승인인 채널(최신 기록이 approved)을 최신 승인순(created_at desc, id desc)으로 읽는다.
-   * 승인일·승인자·사본은 그 최신 승인 기록의 값이다(재승인이면 마지막 승인).
+   * 승인일·승인자·사본은 그 최신 승인 기록의 값이다(재승인이면 마지막 승인). 수집 상태는 그 승인 아래 마지막 수집 실행
+   * (없으면 그 승인의 예약)이고, 수집 영상 ID는 채널의 모든 수집 영상이다. 조회들은 같은 스냅샷(REPEATABLE READ)에서 읽는다.
    */
-  async listApprovedChannels(): Promise<ApprovedChannelRow[]> {
-    const latest = this.#db
-      .selectDistinctOn([humanLabels.channelId])
-      .from(humanLabels)
-      .orderBy(humanLabels.channelId, desc(humanLabels.createdAt), desc(humanLabels.id))
-      .as('latest')
-    return this.#db
-      .select({
-        channelId: latest.channelId,
-        approvedAt: latest.createdAt,
-        approvedBy: latest.reviewedBy,
-        snapshot: latest.channelSnapshot,
-        channel: channelCandidates,
-      })
-      .from(latest)
-      .innerJoin(channelCandidates, eq(channelCandidates.channelId, latest.channelId))
-      .where(eq(latest.status, 'approved'))
-      .orderBy(desc(latest.createdAt), desc(latest.id))
+  listApprovedChannels(): Promise<ApprovedChannelRow[]> {
+    return this.#db.transaction(
+      async (tx) => {
+        const latest = tx
+          .selectDistinctOn([humanLabels.channelId])
+          .from(humanLabels)
+          .orderBy(humanLabels.channelId, desc(humanLabels.createdAt), desc(humanLabels.id))
+          .as('latest')
+        const rows = await tx
+          .select({
+            channelId: latest.channelId,
+            approvedAt: latest.createdAt,
+            approvedBy: latest.reviewedBy,
+            snapshot: latest.channelSnapshot,
+            channel: channelCandidates,
+            approvalLabelId: latest.id,
+          })
+          .from(latest)
+          .innerJoin(channelCandidates, eq(channelCandidates.channelId, latest.channelId))
+          .where(eq(latest.status, 'approved'))
+          .orderBy(desc(latest.createdAt), desc(latest.id))
+        if (rows.length === 0) return []
+        const channelIds = rows.map((row) => row.channelId)
+        const labelIds = rows.map((row) => row.approvalLabelId)
+        const runs = await tx
+          .selectDistinctOn([channelCollections.approvalLabelId], {
+            approvalLabelId: channelCollections.approvalLabelId,
+            state: channelCollections.state,
+            reason: channelCollections.reason,
+            startedAt: channelCollections.startedAt,
+            finishedAt: channelCollections.finishedAt,
+            retryCount: channelCollections.retryCount,
+            failureCode: channelCollections.failureCode,
+            videoCount: channelCollections.videoCount,
+          })
+          .from(channelCollections)
+          .where(inArray(channelCollections.approvalLabelId, labelIds))
+          .orderBy(channelCollections.approvalLabelId, desc(channelCollections.id))
+        const schedules = await tx
+          .select({
+            approvalLabelId: collectionSchedules.approvalLabelId,
+            state: collectionSchedules.state,
+            runAt: collectionSchedules.runAt,
+            finishedAt: collectionSchedules.finishedAt,
+          })
+          .from(collectionSchedules)
+          .where(inArray(collectionSchedules.approvalLabelId, labelIds))
+        const videos = await tx
+          .select({ channelId: collectedVideos.channelId, videoId: collectedVideos.videoId })
+          .from(collectedVideos)
+          .where(inArray(collectedVideos.channelId, channelIds))
+          .orderBy(asc(collectedVideos.videoId))
+        const videoIdsByChannel = new Map<string, string[]>()
+        for (const video of videos) {
+          const ids = videoIdsByChannel.get(video.channelId) ?? []
+          videoIdsByChannel.set(video.channelId, [...ids, video.videoId])
+        }
+        const runByLabel = new Map(runs.map((run) => [run.approvalLabelId, run]))
+        const scheduleByLabel = new Map(
+          schedules.map((schedule) => [schedule.approvalLabelId, schedule]),
+        )
+        return rows.map(({ approvalLabelId, ...row }) => ({
+          ...row,
+          collection: toCollectionStatus(
+            runByLabel.get(approvalLabelId) ?? null,
+            scheduleByLabel.get(approvalLabelId) ?? null,
+          ),
+          collectedVideoIds: videoIdsByChannel.get(row.channelId) ?? [],
+        }))
+      },
+      { isolationLevel: 'repeatable read', accessMode: 'read only' },
+    )
   }
 
   /**
@@ -434,6 +538,7 @@ export class DiscoveryRepository {
    * 승인은 그 시점 후보 행의 채널 정보를 사본(channel_snapshot)으로 함께 쓴다. 후보 행을 공유 잠금(FOR SHARE)해
    * 사본을 읽은 뒤 기록이 커밋될 때까지 재수집이 그 행을 바꾸지 못하게 한다.
    * 동시 요청은 UNIQUE(request_key)가 정리한다: 늦은 쪽은 ON CONFLICT DO NOTHING 뒤 커밋된 행을 읽는다.
+   * 새 기록은 같은 트랜잭션에서 영상 수집 예약도 바꾼다(recordCollectionChange).
    */
   addHumanLabel(input: HumanLabelInput): Promise<HumanLabelSaveResult> {
     return dbWrite(getTableName(humanLabels), '추가', () =>
@@ -450,7 +555,10 @@ export class DiscoveryRepository {
           .values({ ...input, channelSnapshot })
           .onConflictDoNothing({ target: humanLabels.requestKey })
           .returning()
-        if (inserted) return { kind: 'inserted', row: inserted } as const
+        if (inserted) {
+          await recordCollectionChange(tx, inserted)
+          return { kind: 'inserted', row: inserted } as const
+        }
         const [existing] = await tx
           .select()
           .from(humanLabels)
@@ -550,6 +658,41 @@ export class DiscoveryRepository {
     }
     return counts
   }
+}
+
+/**
+ * 판정 기록에 따른 수집 변경. 어떤 판정이든 채널의 실행 전 승인 예약은 skipped로 끝낸다(최신 승인의 예약만 남는다).
+ * 승인은 판정 시각 + COLLECTION_DELAY_MS에 채널 수집을 부를 예약을 만든다. 승인이 아닌 판정(보류·거절·초기화)은
+ * 채널 수집 실행 중 처리 대기 중인 표시가 없는 것(표시 없음·이미 처리함)에 취소 시각을 새로 쓴다(대기 잡 취소는 ROLE=jobs 예약 실행기가 이 표시를 보고 한다).
+ */
+async function recordCollectionChange(tx: Transaction, label: HumanLabelRow): Promise<void> {
+  await tx
+    .update(collectionSchedules)
+    .set({ state: 'skipped', finishedAt: label.createdAt })
+    .where(
+      and(
+        eq(collectionSchedules.channelId, label.channelId),
+        eq(collectionSchedules.state, 'scheduled'),
+      ),
+    )
+  if (label.status === 'approved') {
+    await tx.insert(collectionSchedules).values({
+      channelId: label.channelId,
+      approvalLabelId: label.id,
+      runAt: new Date(label.createdAt.getTime() + COLLECTION_DELAY_MS),
+    })
+    return
+  }
+  // 이미 처리한 표시(그사이 재승인돼 취소 없이 처리됨)도 다시 표시해야 재거절 때 대기 잡이 취소된다
+  await tx
+    .update(channelCollections)
+    .set({ revokedAt: label.createdAt, revocationHandledAt: null })
+    .where(
+      and(
+        eq(channelCollections.channelId, label.channelId),
+        or(isNull(channelCollections.revokedAt), isNotNull(channelCollections.revocationHandledAt)),
+      ),
+    )
 }
 
 /** 상태 갱신 대상 실행 행이 없거나 이미 끝났음. SQLSTATE no_data_found(P0002)로 DbWriteError 코드에 실린다. */

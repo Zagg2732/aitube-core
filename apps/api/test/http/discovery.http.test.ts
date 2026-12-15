@@ -3,6 +3,7 @@
 // 실제 PG는 test/db.
 import type {
   ApprovedChannelListResponse,
+  ChannelCollectionStatus,
   ChannelProfile,
   DiscoveryPreviewResponse,
   HumanReviewHistoryResponse,
@@ -26,6 +27,7 @@ import type {
   HumanLabelRow,
   VideoRow,
 } from '../../src/modules/discovery/repository/discovery-row.mapper.js'
+import { PipelineRepository } from '../../src/modules/pipeline/repository/pipeline.repository.js'
 
 /** 로그에 실리면 안 되는 비밀·원인 원문 */
 const LOGGED_SECRET_PATTERN = /synthetic-password|원인 원문/
@@ -37,6 +39,7 @@ const addHumanLabel = vi.fn<(input: HumanLabelInput) => Promise<HumanLabelSaveRe
 const listHumanLabels =
   vi.fn<(channelId: string, limit: number) => Promise<HumanLabelRow[] | null>>()
 const listApprovedChannels = vi.fn<() => Promise<ApprovedChannelRow[]>>()
+const listVideoJobStates = vi.fn<PipelineRepository['listVideoJobStates']>()
 const fakeRepository = {
   loadPreview: () => loadPreview(),
   addHumanLabel,
@@ -78,6 +81,8 @@ beforeAll(async () => {
   const moduleRef = await Test.createTestingModule({ imports: [AppModule] })
     .overrideProvider(DiscoveryRepository)
     .useValue(fakeRepository)
+    .overrideProvider(PipelineRepository)
+    .useValue({ listVideoJobStates })
     .overrideProvider(MONGO_CLIENT)
     .useValue(mongoClient)
     .overrideProvider(MONGO_URI)
@@ -338,6 +343,8 @@ describe('GET /admin/discovery/channels/:channelId/reviews', () => {
   })
 })
 
+// 경로는 discovery 아래지만 잡 집계를 붙이는 pipeline(PipelineApprovedChannelController)이 맡는다. 집계 규칙은
+// test/unit/pipeline/collection-progress.test.ts, 수집 예약 상태·수집 영상 읽기는 test/db/channel-collection.db.test.ts
 describe('GET /admin/discovery/channels/approved', () => {
   const snapshot: ChannelProfile = {
     title: '승인 당시 합성 채널',
@@ -352,7 +359,21 @@ describe('GET /admin/discovery/channels/approved', () => {
     lastFetchedAt: '2026-12-04T00:00:00.000Z',
   }
 
-  it('리포지토리 순서(최신 승인순)대로 승인일·승인자·사본·현재 채널 정보만 계약 모양·no-store로 200 반환한다', async () => {
+  const collection: ChannelCollectionStatus = {
+    state: 'collected',
+    reason: 'approval_schedule',
+    at: '2026-12-08T00:05:30.000Z',
+    retryCount: 0,
+    failureCode: null,
+    videoCount: 2,
+  }
+
+  beforeEach(() => {
+    listApprovedChannels.mockReset()
+    listVideoJobStates.mockReset()
+  })
+
+  it('리포지토리 순서(최신 승인순)대로 승인일·승인자·사본·현재 채널 정보·수집 상태·잡 집계만 계약 모양·no-store로 200 반환한다', async () => {
     listApprovedChannels.mockResolvedValue([
       {
         channelId: 'UCpass',
@@ -360,16 +381,23 @@ describe('GET /admin/discovery/channels/approved', () => {
         approvedBy: 'synthetic-admin',
         snapshot,
         channel: channelRow('UCpass', 'pass'),
+        collection,
+        collectedVideoIds: ['Synth_vid-1', 'Synth_vid-2'],
       },
-      // 사본 도입 전 승인 기록
+      // 사본·수집 예약 도입 전 승인 기록
       {
         channelId: 'UCreview',
         approvedAt: new Date('2026-12-07T00:00:00.000Z'),
         approvedBy: 'synthetic-admin-2',
         snapshot: null,
         channel: channelRow('UCreview', 'review'),
+        collection: null,
+        collectedVideoIds: [],
       },
     ])
+    listVideoJobStates.mockResolvedValue(
+      new Map([['Synth_vid-1', { transcribe: 'COMPLETED', summarize: 'QUEUED' }]]),
+    )
     const response = await adminFetch(new URL('/admin/discovery/channels/approved', previewUrl))
     expect(response.status).toBe(200)
     expect(response.headers.get('cache-control')).toBe('no-store')
@@ -396,6 +424,14 @@ describe('GET /admin/discovery/channels/approved', () => {
           approvedBy: 'synthetic-admin',
           snapshot,
           current: current('UCpass'),
+          collection,
+          progress: {
+            collectedCount: 2,
+            transcribedCount: 1,
+            summarizedCount: 0,
+            failedCount: 0,
+            cancelledCount: 0,
+          },
         },
         {
           channelId: 'UCreview',
@@ -403,9 +439,24 @@ describe('GET /admin/discovery/channels/approved', () => {
           approvedBy: 'synthetic-admin-2',
           snapshot: null,
           current: current('UCreview'),
+          collection: null,
+          progress: {
+            collectedCount: 0,
+            transcribedCount: 0,
+            summarizedCount: 0,
+            failedCount: 0,
+            cancelledCount: 0,
+          },
         },
       ],
     })
+    expect(listVideoJobStates).toHaveBeenCalledWith(['Synth_vid-1', 'Synth_vid-2'])
+  })
+
+  it('관리자 세션이 없으면 401이고 조회하지 않는다', async () => {
+    const response = await fetch(new URL('/admin/discovery/channels/approved', previewUrl))
+    expect(response.status).toBe(401)
+    expect(listApprovedChannels).not.toHaveBeenCalled()
   })
 })
 

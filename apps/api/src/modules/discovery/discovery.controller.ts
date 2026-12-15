@@ -1,5 +1,4 @@
 import type {
-  ApprovedChannelListResponse,
   DiscoveryPreviewResponse,
   HumanReviewHistoryResponse,
   HumanReviewResult,
@@ -27,7 +26,9 @@ interface AdminRequest {
   adminId?: string
 }
 
-// 관리자 세션이 없으면 가드가 파라미터 검증·데이터 조회 전에 401로 끝낸다
+// 관리자 세션이 없으면 가드가 파라미터 검증·데이터 조회 전에 401로 끝낸다.
+// 승인 채널 목록(GET admin/discovery/channels/approved)은 잡 집계를 붙이는 pipeline의 PipelineApprovedChannelController가 맡는다
+// (discovery는 pipeline을 import하지 않는다: pipeline → discovery 방향만 있다)
 @Controller('admin/discovery')
 @UseGuards(AdminAuthGuard)
 export class DiscoveryController {
@@ -42,12 +43,6 @@ export class DiscoveryController {
   @Get('raw')
   getRawLogList(@Query() query: RawLogListQuery): Promise<RawLogListResponse> {
     return this.discoveryService.getRawLogList(query.entityId)
-  }
-
-  /** 현재 판정이 승인인 채널 목록(최신 승인순): 승인 당시 사본과 현재 채널 정보 */
-  @Get('channels/approved')
-  getApprovedChannelList(): Promise<ApprovedChannelListResponse> {
-    return this.discoveryService.getApprovedChannelList()
   }
 
   /** 채널의 관리자 판정 이력(최신순, 최대 100건). 형식 오류 400, 후보 없음 404, 이력 없음은 빈 배열 */

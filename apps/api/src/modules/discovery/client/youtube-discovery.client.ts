@@ -1,9 +1,20 @@
 import type { RecentVideo } from '@aitube/contracts'
-import type { YouTubeChannel, YouTubePlaylistItem, YouTubeSearchItem } from './youtube.types.js'
+import {
+  parseIsoDuration,
+  type UploadEntry,
+  type VideoFacts,
+} from '../domain/channel-collection.js'
+import type {
+  YouTubeChannel,
+  YouTubePlaylistItem,
+  YouTubeSearchItem,
+  YouTubeVideo,
+} from './youtube.types.js'
 
-/** list 응답 원형(가공 전 본문 전체). */
+/** list 응답 원형(가공 전 본문 전체). 다음 페이지가 있으면 nextPageToken */
 export interface YouTubeListResponse<T> {
   items: T[]
+  nextPageToken?: string
 }
 
 /**
@@ -40,7 +51,10 @@ export interface RawLogSink {
 export type YouTubeClientFactory = (
   apiKey: string,
   sink: RawLogSink,
-) => Pick<YouTubeDiscoveryClient, 'searchChannels' | 'getChannels' | 'getRecentUploads'>
+) => Pick<
+  YouTubeDiscoveryClient,
+  'searchChannels' | 'getChannels' | 'getRecentUploads' | 'listUploadsPage' | 'getVideos'
+>
 
 type JsonRecord = Record<string, unknown>
 
@@ -51,6 +65,8 @@ const BASE_URL = 'https://www.googleapis.com/youtube/v3'
 const SEARCH_PAGE_SIZE = '50'
 /** 최근 업로드는 1페이지 10편만 본다 */
 const RECENT_UPLOADS_PAGE_SIZE = '10'
+/** 승인 채널 수집: playlistItems.list·videos.list 한 번의 최대 건수 */
+const COLLECTION_PAGE_SIZE = '50'
 /** 헤더 값으로 보낼 수 있는 키 형식(보이는 ASCII). 어긋나면 키 원문 없이 시작 단계에서 거절한다. */
 const API_KEY_FORMAT = /^[\x21-\x7E]+$/
 const REDACTED = '[REDACTED]'
@@ -70,7 +86,7 @@ export class RawLogSaveError extends Error {}
 export class RawLogIncompleteError extends RawLogSaveError {}
 
 /**
- * YouTube Data API v3 live 호출(search.list·channels.list·playlistItems.list). 재시도 없이 실패 즉시 throw한다.
+ * YouTube Data API v3 live 호출(search.list·channels.list·playlistItems.list·videos.list). 재시도 없이 실패 즉시 throw한다.
  * API 키는 X-goog-api-key 헤더로만 보내며 URL·오류 메시지·원본 로그에 싣지 않는다.
  * 모든 응답(성공·실패)을 가공 전에 sink에 저장하고, 저장이 끝난 뒤에만 결과를 돌려준다.
  */
@@ -115,6 +131,28 @@ export class YouTubeDiscoveryClient {
       part: 'id,snippet,contentDetails,status',
       playlistId,
       maxResults: RECENT_UPLOADS_PAGE_SIZE,
+    })
+  }
+
+  /** 승인 채널 수집: 업로드 재생목록 한 페이지(최대 50편, 최신순). 다음 페이지는 pageToken으로 */
+  listUploadsPage(
+    playlistId: string,
+    pageToken?: string,
+  ): Promise<FetchedList<YouTubePlaylistItem>> {
+    return this.#get('playlistItems', {
+      part: 'snippet,contentDetails',
+      playlistId,
+      maxResults: COLLECTION_PAGE_SIZE,
+      ...(pageToken === undefined ? {} : { pageToken }),
+    })
+  }
+
+  /** 승인 채널 수집: 영상 상세(길이·방송 상태) 최대 50편을 1회 호출로. 삭제·비공개 영상은 응답에 없다 */
+  getVideos(ids: readonly string[]): Promise<FetchedList<YouTubeVideo>> {
+    return this.#get('videos', {
+      part: 'snippet,contentDetails',
+      id: ids.join(','),
+      maxResults: COLLECTION_PAGE_SIZE,
     })
   }
 
@@ -219,6 +257,38 @@ export function toRecentVideo(item: YouTubePlaylistItem): RecentVideo | null {
     publishedAt: item.contentDetails?.videoPublishedAt ?? snippet?.publishedAt ?? null,
     thumbnailUrl: snippet?.thumbnails?.medium?.url ?? snippet?.thumbnails?.default?.url ?? null,
   }
+}
+
+/**
+ * 승인 채널 수집: playlistItems 항목 1개 → 후보 영상. 영상 ID나 영상 게시 시각(videoPublishedAt)이 없으면 null
+ * (비공개·삭제 영상은 게시 시각이 오지 않는다). 썸네일은 medium ?? default
+ */
+export function toUploadEntry(item: YouTubePlaylistItem): UploadEntry | null {
+  const videoId = item.contentDetails?.videoId
+  const publishedAt = item.contentDetails?.videoPublishedAt
+  if (!videoId || !publishedAt) return null
+  const snippet = item.snippet
+  return {
+    videoId,
+    publishedAt: new Date(publishedAt),
+    title: snippet?.title || UNTITLED_VIDEO,
+    description: snippet?.description ?? '',
+    thumbnailUrl: snippet?.thumbnails?.medium?.url ?? snippet?.thumbnails?.default?.url ?? null,
+  }
+}
+
+/** 승인 채널 수집: videos.list 항목 → 영상 ID별 길이(초, 형식이 다르면 null)·방송 상태 */
+export function toVideoFacts(items: readonly YouTubeVideo[]): Map<string, VideoFacts> {
+  const facts = new Map<string, VideoFacts>()
+  for (const item of items) {
+    if (!item.id) continue
+    const duration = item.contentDetails?.duration
+    facts.set(item.id, {
+      durationSeconds: duration === undefined ? null : parseIsoDuration(duration),
+      liveBroadcastContent: item.snippet?.liveBroadcastContent ?? null,
+    })
+  }
+  return facts
 }
 
 /**

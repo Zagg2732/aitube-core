@@ -5,8 +5,9 @@ const JOB_STATE_LABELS: Record<AdminJobState, string> = {
   RUNNING: '실행 중',
   COMPLETED: '완료',
   FAILED: '실패',
+  CANCELLED: '취소됨',
 }
-const FINISHED_STATES: readonly AdminJobState[] = ['COMPLETED', 'FAILED']
+const FINISHED_STATES: readonly AdminJobState[] = ['COMPLETED', 'FAILED', 'CANCELLED']
 
 /** 상태·세대·시도 횟수를 한 줄로. 1세대는 세대를 생략한다(예: "완료 · 시도 1회", "완료 · 2차 · 시도 1회") */
 export function formatJobState(job: AdminJob): string {

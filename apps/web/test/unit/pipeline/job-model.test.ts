@@ -73,6 +73,8 @@ describe('재전사 버튼 표시(canRerunTranscribe)', () => {
   it.each<[AdminJobState, AdminJobState | null, boolean]>([
     ['COMPLETED', null, true],
     ['FAILED', null, true],
+    // 취소된 전사는 서버가 실패와 같게 재전사를 허용한다
+    ['CANCELLED', null, true],
     ['COMPLETED', 'COMPLETED', true],
     ['COMPLETED', 'FAILED', true],
     ['QUEUED', null, false],

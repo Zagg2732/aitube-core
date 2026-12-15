@@ -1,5 +1,7 @@
 import type {
-  ApprovedChannelListResponse,
+  ApprovedChannel,
+  ChannelCollectionFailureCode,
+  ChannelCollectionReason,
   Decision,
   DiscoveryPreviewResponse,
   HumanReview,
@@ -27,16 +29,36 @@ import {
   type FetchedList,
   RawLogSaveError,
   toRecentVideo,
+  toUploadEntry,
+  toVideoFacts,
   YOUTUBE_CLIENT_FACTORY,
   type YouTubeClientFactory,
   YouTubeQuotaExceededError,
 } from './client/youtube-discovery.client.js'
+import {
+  COLLECTION_MAX_VIDEOS,
+  COLLECTION_STALE_RUNNING_MS,
+  computeWindowStart,
+  nextRetryDelayMs,
+  pickNewest,
+  type SelectedVideo,
+  selectCollectable,
+  splitByWindow,
+} from './domain/channel-collection.js'
 import { evaluateChannel, RULE_VERSION } from './domain/channel-filter.js'
 import {
   type HumanReviewInput,
   isSameHumanReview,
   normalizeHumanReview,
 } from './domain/human-review.js'
+import {
+  ChannelCollectionRepository,
+  type CollectionStart,
+  type CollectionStartRejection,
+  type FiredSchedule,
+  type RevokedCollection,
+  type StartedCollection,
+} from './repository/channel-collection.repository.js'
 import {
   type CollectedVideo,
   DiscoveryRepository,
@@ -55,7 +77,44 @@ import {
 } from './repository/youtube-raw-log.repository.js'
 
 /** pipeline 대표 요약 읽기가 붙이는 수집 영상 정보(findCollectedVideos) */
-export type { CollectedVideo }
+/** pipeline 채널 수집 기능·예약 실행기가 다루는 값(DiscoveryCollectionService) */
+export type {
+  CollectedVideo,
+  CollectionStart,
+  CollectionStartRejection,
+  FiredSchedule,
+  RevokedCollection,
+  StartedCollection,
+}
+
+/** pipeline이 잡 집계를 붙여 응답을 만드는 승인 채널 1개: 응답 필드(집계 제외)와 채널에서 수집한 영상 ID */
+export type ApprovedChannelSource = Omit<ApprovedChannel, 'progress'> & {
+  collectedVideoIds: string[]
+}
+
+/** 성공한 YouTube 단계: 고른 영상 ID(최신순), 쓴 쿼터 추정, YouTube 호출을 다시 시도한 횟수 */
+export interface CollectionResult {
+  videoIds: string[]
+  quotaUnits: number
+  retryCount: number
+}
+
+/** 재시도 사이 기다리기(테스트는 바로 돌아오는 함수로 바꾼다) */
+export type CollectionSleep = (ms: number) => Promise<void>
+export const COLLECTION_SLEEP = Symbol('COLLECTION_SLEEP')
+
+/** 고른 영상(최신순, 최대 COLLECTION_MAX_VIDEOS편)과 쓴 쿼터 추정 */
+interface CollectableVideos {
+  videos: SelectedVideo[]
+  quotaUnits: number
+}
+
+type YouTubeClient = ReturnType<YouTubeClientFactory>
+
+/** YouTube 단계 안에서 다시 시도한 횟수(호출마다 센다) */
+interface RetryState {
+  count: number
+}
 
 export type DecisionCounts = Record<Decision, number>
 
@@ -113,9 +172,10 @@ export const HUMAN_REVIEW_HISTORY_LIMIT = 100
 
 const QUERY =
   '"AI 개발"|"LLM 개발"|"인공지능"|"랭체인"|"AI 에이전트"|"클로드" -부업 -수익화 -음악 -Tamil -Hindi'
-/** 쿼터 단가(units): search.list 100, channels.list 1 */
+/** 쿼터 단가(units): search.list 100, channels.list·playlistItems.list·videos.list 1 */
 const SEARCH_QUOTA_UNITS = 100
 const CHANNELS_QUOTA_UNITS = 1
+const LIST_QUOTA_UNITS = 1
 const MS_PER_SECOND = 1000
 
 /**
@@ -194,20 +254,6 @@ export class DiscoveryService {
     const rows = await this.repository.listHumanLabels(channelId, HUMAN_REVIEW_HISTORY_LIMIT)
     if (rows === null) throw new NotFoundException('발굴 후보 채널을 찾을 수 없습니다.')
     return { channelId, items: rows.map(toHumanReview) }
-  }
-
-  /** 현재 판정이 승인인 채널(최신 승인순): 승인일·승인자·승인 당시 사본(없으면 null)·현재 채널 정보 */
-  async getApprovedChannelList(): Promise<ApprovedChannelListResponse> {
-    const rows = await this.repository.listApprovedChannels()
-    return {
-      items: rows.map((row) => ({
-        channelId: row.channelId,
-        approvedAt: row.approvedAt.toISOString(),
-        approvedBy: row.approvedBy,
-        snapshot: row.snapshot,
-        current: toChannelProfile(row.channel),
-      })),
-    }
   }
 
   /**
@@ -407,10 +453,27 @@ export class DiscoveryService {
   }
 }
 
-/** 다른 기능(pipeline 요약 잡 입력·관리자 잡 목록·대표 요약 읽기)에 공개하는 수집 영상 조회(Postgres만) */
+/** 다른 기능(pipeline 요약 잡 입력·관리자 잡 목록·대표 요약 읽기·승인 채널 목록)에 공개하는 discovery 조회(Postgres만) */
 @Injectable()
 export class DiscoveryVideoService {
   constructor(private readonly repository: DiscoveryRepository) {}
+
+  /**
+   * 현재 판정이 승인인 채널(최신 승인순): 승인일·승인자·승인 당시 사본(없으면 null)·현재 채널 정보(표시 필드만)·
+   * 그 승인의 수집 예약 상태와 채널에서 수집한 영상 ID
+   */
+  async listApprovedChannels(): Promise<ApprovedChannelSource[]> {
+    const rows = await this.repository.listApprovedChannels()
+    return rows.map((row) => ({
+      channelId: row.channelId,
+      approvedAt: row.approvedAt.toISOString(),
+      approvedBy: row.approvedBy,
+      snapshot: row.snapshot,
+      current: toChannelProfile(row.channel),
+      collection: row.collection,
+      collectedVideoIds: row.collectedVideoIds,
+    }))
+  }
 
   /** 수집한 영상의 제목. 수집하지 않은 영상(수동 제출 등)이면 null */
   findVideoTitle(videoId: string): Promise<string | null> {
@@ -426,6 +489,219 @@ export class DiscoveryVideoService {
   findCollectedVideos(videoIds: readonly string[]): Promise<Map<string, CollectedVideo>> {
     return this.repository.findCollectedVideos(videoIds)
   }
+}
+
+/**
+ * 채널 수집 기능의 discovery 단계(pipeline PipelineChannelCollectionService가 부른다). 수집 시작(승인 상태 확인·채널당 하나),
+ * YouTube 단계(사전 점검 키 → Postgres → Mongo → 업로드 재생목록·영상 상세, 원본은 가공 전에 Mongo 저장, fail-closed → 고른 영상 저장),
+ * 결과 기록을 맡는다. 승인 예약 집기·결과와 승인 취소 처리 기록도 여기 있다. 잡 생성·취소는 pipeline이 한다.
+ */
+@Injectable()
+export class DiscoveryCollectionService {
+  constructor(
+    private readonly collections: ChannelCollectionRepository,
+    private readonly repository: DiscoveryRepository,
+    private readonly rawLog: YouTubeRawLogRepository,
+    @Inject(YOUTUBE_CLIENT_FACTORY) private readonly createClient: YouTubeClientFactory,
+    @Inject(YOUTUBE_CONFIG) private readonly youtube: YouTubeConfig,
+    @Inject(COLLECTION_SLEEP) private readonly sleep: CollectionSleep,
+  ) {}
+
+  /**
+   * 채널 수집을 시작한다: 최신 판정이 승인이고 같은 채널 수집이 진행 중이 아닐 때만 running 행을 넣는다.
+   * 그 채널에서 COLLECTION_STALE_RUNNING_MS 넘게 끝나지 않은 수집은 먼저 interrupted로 끝낸다
+   */
+  startCollection(
+    channelId: string,
+    reason: ChannelCollectionReason,
+    now: Date,
+  ): Promise<CollectionStart> {
+    return this.collections.startCollection(channelId, reason, now, staleBefore(now))
+  }
+
+  /**
+   * 채널 업로드 재생목록에서 최근 기간의 영상을 최신순으로 읽어 쇼츠·생방송·예정을 빼고 최대 COLLECTION_MAX_VIDEOS편을 저장한다.
+   * YouTube 일시 오류는 COLLECTION_RETRY_DELAYS_MS 간격으로 다시 부른다. 실패는 코드·재시도 횟수만 담은 오류로 던진다
+   */
+  async collectChannelVideos(collection: StartedCollection, now: Date): Promise<CollectionResult> {
+    const retries: RetryState = { count: 0 }
+    try {
+      const { apiKey } = this.youtube
+      if (!apiKey) throw new CollectionKeyMissingError()
+      await this.repository.checkReady()
+      await this.rawLog.ensureIndexes()
+      const client = this.createClient(apiKey, this.rawLog)
+      // 업로드 재생목록이 없는 채널은 YouTube를 부르지 않고 0편으로 끝낸다
+      const listed =
+        collection.playlistId === null
+          ? { videos: [], quotaUnits: 0 }
+          : await listCollectableVideos(client, collection.playlistId, now, (call) =>
+              this.#callYouTube(call, retries),
+            )
+      await this.collections.saveCollectedVideos(collection, listed.videos, now)
+      return {
+        videoIds: listed.videos.map((video) => video.videoId),
+        quotaUnits: listed.quotaUnits,
+        retryCount: retries.count,
+      }
+    } catch (error) {
+      throw createCollectionError(toCollectionFailureCode(error), retries.count)
+    }
+  }
+
+  completeCollection(
+    collection: StartedCollection,
+    result: CollectionResult,
+    at: Date,
+  ): Promise<void> {
+    return this.collections.completeCollection(
+      collection.id,
+      {
+        videoCount: result.videoIds.length,
+        quotaUnits: result.quotaUnits,
+        retryCount: result.retryCount,
+      },
+      at,
+    )
+  }
+
+  /** 수집을 실패로 끝내고 안전한 코드만 남긴다(원본 메시지·예외는 저장하지 않는다). 남긴 코드 */
+  async failCollection(
+    collection: StartedCollection,
+    error: unknown,
+    at: Date,
+  ): Promise<ChannelCollectionFailureCode> {
+    const failure =
+      error instanceof ChannelCollectionError
+        ? error
+        : createCollectionError(toCollectionFailureCode(error), 0)
+    await this.collections.failCollection(collection.id, failure.code, failure.retryCount, at)
+    return failure.code
+  }
+
+  /** COLLECTION_STALE_RUNNING_MS 넘게 끝나지 않은 모든 수집을 interrupted로 끝낸다. 끝낸 수 */
+  failStaleCollections(now: Date): Promise<number> {
+    return this.collections.failStaleCollections(staleBefore(now), now)
+  }
+
+  /** 실행 시각이 지난 승인 예약 하나를 집는다(한 번만 집힌다). 없으면 null */
+  fireDueSchedule(now: Date): Promise<FiredSchedule | null> {
+    return this.collections.fireDueSchedule(now)
+  }
+
+  /** 집은 예약이 시작한 수집(시작하지 않았으면 null → 건너뜀)을 기록한다 */
+  recordScheduleOutcome(scheduleId: number, collectionId: number | null): Promise<void> {
+    return this.collections.recordScheduleOutcome(scheduleId, collectionId)
+  }
+
+  /** 승인 취소 표시가 있고 아직 처리하지 않은 수집 */
+  listRevokedCollections(): Promise<RevokedCollection[]> {
+    return this.collections.listRevokedCollections()
+  }
+
+  /** 채널에서 수집한 영상 ID(모든 수집) */
+  listCollectedVideoIds(channelId: string): Promise<string[]> {
+    return this.collections.listCollectedVideoIds(channelId)
+  }
+
+  markRevocationHandled(collection: RevokedCollection, at: Date): Promise<void> {
+    return this.collections.markRevocationHandled(collection, at)
+  }
+
+  /** YouTube 호출 1번. 일시 오류면 재시도 규칙(domain nextRetryDelayMs)대로 기다렸다 다시 부르고 retries를 센다 */
+  async #callYouTube<T>(call: () => Promise<T>, retries: RetryState): Promise<T> {
+    for (;;) {
+      const outcome = await attemptYouTubeCall(call)
+      if ('value' in outcome) return outcome.value
+      const delayMs = nextRetryDelayMs(toCollectionFailureCode(outcome.failure), retries.count)
+      if (delayMs === null) throw outcome.failure
+      retries.count += 1
+      await this.sleep(delayMs)
+    }
+  }
+}
+
+/** 수집에 API 키가 없음(설정 누락) */
+class CollectionKeyMissingError extends Error {}
+
+/** YouTube 호출의 API 오류(원본 저장·쿼터 초과 외). 기록에는 코드만 남긴다 */
+class YouTubeCallError extends Error {}
+
+/** YouTube 단계 실패: 저장할 코드와 그때까지 다시 시도한 횟수 */
+class ChannelCollectionError extends Error {
+  code: ChannelCollectionFailureCode = 'unexpected'
+  retryCount = 0
+}
+
+/**
+ * 업로드 재생목록을 최신순 페이지로 읽어 수집할 영상을 고른다. 페이지(50편)마다 playlistItems.list 1번과
+ * 기간 안 영상의 videos.list 1번을 부르고, 기간 경계를 넘었거나 다음 페이지가 없거나 다 채우면 멈춘다
+ */
+async function listCollectableVideos(
+  client: YouTubeClient,
+  playlistId: string,
+  now: Date,
+  callYouTube: <T>(call: () => Promise<T>) => Promise<T>,
+): Promise<CollectableVideos> {
+  const windowStart = computeWindowStart(now)
+  const selected: SelectedVideo[] = []
+  let quotaUnits = 0
+  let pageToken: string | undefined
+  let isDone = false
+  while (!isDone) {
+    const page = (await callYouTube(() => client.listUploadsPage(playlistId, pageToken))).data
+    quotaUnits += LIST_QUOTA_UNITS
+    const entries = page.items.map(toUploadEntry).filter((entry) => entry !== null)
+    const { inWindow, isBoundaryCrossed } = splitByWindow(entries, windowStart)
+    if (inWindow.length > 0) {
+      const ids = inWindow.map((entry) => entry.videoId)
+      const details = (await callYouTube(() => client.getVideos(ids))).data
+      quotaUnits += LIST_QUOTA_UNITS
+      selected.push(...selectCollectable(inWindow, toVideoFacts(details.items)))
+    }
+    pageToken = page.nextPageToken
+    isDone =
+      isBoundaryCrossed || pageToken === undefined || selected.length >= COLLECTION_MAX_VIDEOS
+  }
+  return { videos: pickNewest(selected), quotaUnits }
+}
+
+/** YouTube 호출 1번의 결과 또는 구분한 실패 */
+async function attemptYouTubeCall<T>(
+  call: () => Promise<T>,
+): Promise<{ value: T } | { failure: Error }> {
+  try {
+    return { value: await call() }
+  } catch (error) {
+    return { failure: toYouTubeCallFailure(error) }
+  }
+}
+
+/** 클라이언트 호출 오류 → 원본 저장 실패·쿼터 초과는 그대로, 그 밖은 YouTube API 오류(일시 오류로 보고 다시 부른다) */
+function toYouTubeCallFailure(error: unknown): Error {
+  if (error instanceof RawLogSaveError || error instanceof YouTubeQuotaExceededError) return error
+  return new YouTubeCallError((error as Error).message)
+}
+
+function createCollectionError(
+  code: ChannelCollectionFailureCode,
+  retryCount: number,
+): ChannelCollectionError {
+  return Object.assign(new ChannelCollectionError(`채널 수집 실패: ${code}`), { code, retryCount })
+}
+
+function staleBefore(now: Date): Date {
+  return new Date(now.getTime() - COLLECTION_STALE_RUNNING_MS)
+}
+
+/** 수집 실패 → 저장해도 안전한 코드(원본 메시지·예외는 저장하지 않는다) */
+function toCollectionFailureCode(error: unknown): ChannelCollectionFailureCode {
+  if (error instanceof CollectionKeyMissingError) return 'api_key_missing'
+  if (error instanceof RawLogSaveError) return 'raw_log_save_failed'
+  if (error instanceof YouTubeQuotaExceededError) return 'quota_exceeded'
+  if (error instanceof YouTubeCallError) return 'youtube_api_error'
+  if (error instanceof DbWriteError) return 'db_write_failed'
+  return 'unexpected'
 }
 
 /** 업로드 목록 한 채널 조회. 원본 저장 실패는 전체 중단이라 다시 던지고, 쿼터 초과·그 밖의 API 오류는 결과로 돌려준다 */

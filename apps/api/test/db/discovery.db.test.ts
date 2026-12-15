@@ -23,13 +23,16 @@ afterAll(async () => {
 })
 
 describe('discovery 스키마', () => {
-  it('discovery 스키마에 네 테이블(후보·영상·실행 기록·관리자 판정)과 최근 영상 인덱스가 있다', async () => {
+  it('discovery 스키마에 일곱 테이블(후보·영상·실행 기록·관리자 판정·채널 수집·수집 예약·수집 영상)과 최근 영상 인덱스가 있다', async () => {
     const tables = await pool.query(
       "SELECT table_name FROM information_schema.tables WHERE table_schema = 'discovery' ORDER BY table_name",
     )
     expect(tables.rows.map((row) => row.table_name)).toEqual([
       'channel_candidates',
+      'channel_collections',
       'channel_videos',
+      'collected_videos',
+      'collection_schedules',
       'human_labels',
       'runs',
     ])

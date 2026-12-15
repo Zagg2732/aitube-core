@@ -82,7 +82,7 @@ export const DEFAULT_DATABASE_URL = 'postgres://aitube:aitube_local@127.0.0.1:54
 export const DEFAULT_MONGODB_URI =
   'mongodb://aitube:aitube_local@127.0.0.1:27017/aitube?authSource=admin'
 
-/** 역할별 DB 풀 기본 크기. jobs는 relay 한 배치와 reconciler 한 쿼리·트랜잭션이 각각 연결 1개를 쓴다 */
+/** 역할별 DB 풀 기본 크기. jobs는 relay 한 배치·reconciler·수집 예약 실행기가 연결을 나눠 쓴다(모자라면 풀이 차례로 기다리게 한다) */
 const DEFAULT_DATABASE_POOL_MAX: Readonly<Record<Role, number>> = { api: 10, jobs: 2 }
 const DATABASE_POOL_MAX_RANGE: IntRange = [1, 100]
 

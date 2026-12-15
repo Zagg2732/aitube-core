@@ -23,6 +23,7 @@ import {
 } from 'drizzle-orm'
 import { type Database, DB } from '../../../common/database/database.module.js'
 import { DbWriteError, dbWrite, pgErrorCode } from '../../../common/database/db-write.js'
+import type { VideoJobStateEntry } from '../domain/collection-progress.js'
 import type { FailureState } from '../domain/failure.js'
 import type { VideoJobListRow } from '../domain/job-list.js'
 import type { ClaimState } from '../domain/lease.js'
@@ -84,13 +85,13 @@ export type FailedJobSummary = Pick<JobRow, 'jobKey' | 'kind' | 'generation' | '
   failedAt: Date
 }
 
-/** claim 성공 때 쓰는 값(시각은 판정에 쓴 서버 시계 값) */
 /** 영상의 대표 잡 키(관리자 잡 목록과 같은 선택). 요약 잡이 없으면 summarize가 null */
 export interface VideoJobKeys {
   transcribe: string
   summarize: string | null
 }
 
+/** claim 성공 때 쓰는 값(시각은 판정에 쓴 서버 시계 값) */
 export interface ClaimWrite {
   leaseTokenHash: string
   leaseOwner: string
@@ -122,8 +123,14 @@ type Publish = (payload: DispatchPayload) => Promise<void>
 
 /** 끝나지 않은(비종료) 상태: reconciler 후보와 복구 조건, 재전사를 막는 요약 상태 */
 const ACTIVE_JOB_STATES = ['QUEUED', 'RUNNING'] as const satisfies readonly JobState[]
-/** 끝난 상태: 재전사할 수 있는 전사 상태, 전사 완료가 새 세대로 다시 만드는 요약 상태 */
-export const FINISHED_JOB_STATES = ['COMPLETED', 'FAILED'] as const satisfies readonly JobState[]
+/** 끝난 상태: 재전사할 수 있는 전사 상태, 전사 완료가 새 세대로 다시 만드는 요약 상태(취소는 실패와 같게 본다) */
+export const FINISHED_JOB_STATES = [
+  'COMPLETED',
+  'FAILED',
+  'CANCELLED',
+] as const satisfies readonly JobState[]
+/** 운영자 재시도(jobs:retry·관리자 재시도)로 새 세대 QUEUED로 되돌릴 수 있는 상태 */
+const RETRYABLE_JOB_STATES = ['FAILED', 'CANCELLED'] as const satisfies readonly JobState[]
 
 /** LockedJob 열(claim·heartbeat·complete 공용) */
 export const lockedJobColumns = {
@@ -166,6 +173,29 @@ export class PipelineRepository {
         return true
       }),
     )
+  }
+
+  /** 영상들의 대표 잡 상태(종류별 마지막 변경 잡, selectLatestJobPerVideo와 같은 선택). 잡이 없는 영상은 빠진다 */
+  async listVideoJobStates(videoIds: readonly string[]): Promise<Map<string, VideoJobStateEntry>> {
+    const states = new Map<string, VideoJobStateEntry>()
+    if (videoIds.length === 0) return states
+    const rows = await dbWrite(getTableName(jobs), '영상 잡 상태 조회', () =>
+      this.#db
+        .selectDistinctOn([jobs.videoId, jobs.kind], {
+          videoId: jobs.videoId,
+          kind: jobs.kind,
+          state: jobs.state,
+        })
+        .from(jobs)
+        .where(inArray(jobs.videoId, videoIds))
+        .orderBy(jobs.videoId, jobs.kind, desc(jobs.updatedAt), asc(jobs.jobKey)),
+    )
+    for (const row of rows) {
+      const entry = states.get(row.videoId) ?? { transcribe: null, summarize: null }
+      entry[row.kind] = row.state
+      states.set(row.videoId, entry)
+    }
+    return states
   }
 
   /**
@@ -329,9 +359,9 @@ export class PipelineRepository {
   }
 
   /**
-   * FAILED 잡을 새 세대로 다시 대기시킨다(운영자 CLI jobs:retry). 한 트랜잭션에서
+   * FAILED·CANCELLED 잡을 새 세대로 다시 대기시킨다(운영자 CLI jobs:retry·관리자 재시도). 한 트랜잭션에서
    * `state = QUEUED, attempt = 0, generation += 1`, 실패 기록 삭제와 새 세대의 outbox 1행을 쓴다.
-   * 조건부 UPDATE(`WHERE state = 'FAILED'`)가 행을 잠그므로 동시 재시도는 한 번만 성공한다. FAILED가 아니면(없음 포함) null
+   * 조건부 UPDATE(`WHERE state IN (FAILED, CANCELLED)`)가 행을 잠그므로 동시 재시도는 한 번만 성공한다. 그 밖이면(없음 포함) null
    */
   retryFailedJob(jobKey: string, at: Date): Promise<DispatchPayload | null> {
     return dbWrite(getTableName(jobs), '재시도', () =>
@@ -339,7 +369,7 @@ export class PipelineRepository {
         const [retried] = await tx
           .update(jobs)
           .set(requeuedJobValues(at))
-          .where(and(eq(jobs.jobKey, jobKey), eq(jobs.state, 'FAILED')))
+          .where(and(eq(jobs.jobKey, jobKey), inArray(jobs.state, RETRYABLE_JOB_STATES)))
           .returning({ jobKey: jobs.jobKey, generation: jobs.generation })
         if (!retried) return null
         await tx.insert(dispatchOutbox).values(retried)
@@ -699,8 +729,8 @@ export class PipelineRepository {
 }
 
 /**
- * 끝난 잡을 새 세대·attempt 0으로 다시 대기시키는 열 값(운영자 재시도·재전사, 후속 요약 재생성 공용).
- * 실패 기록은 지운다(jobs_failure_cleared_check). lease는 COMPLETED·FAILED 행에서 이미 비어 있다(jobs_completed_lease_check·jobs_failed_check)
+ * 끝난 잡을 새 세대·attempt 0으로 다시 대기시키는 열 값(운영자 재시도·재전사, 후속 요약 재생성, 재승인 수집 공용).
+ * 실패 기록은 지운다(jobs_failure_cleared_check). lease는 끝난 행에서 이미 비어 있다(jobs_completed_lease_check·jobs_failed_check·jobs_cancelled_lease_check)
  */
 export function requeuedJobValues(at: Date) {
   return {

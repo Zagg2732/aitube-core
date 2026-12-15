@@ -21,8 +21,11 @@ export interface SubmitJobResponse {
  */
 export type AdminJobFilter = 'all' | 'active' | 'failed'
 
-/** 잡 상태(QUEUED 대기 · RUNNING 실행 중 · COMPLETED 완료 · FAILED 실패 종료) */
-export type AdminJobState = 'QUEUED' | 'RUNNING' | 'COMPLETED' | 'FAILED'
+/**
+ * 잡 상태(QUEUED 대기 · RUNNING 실행 중 · COMPLETED 완료 · FAILED 실패 종료 ·
+ * CANCELLED 승인 취소로 대기 중에 취소됨(종료, 재시도·재전사는 FAILED와 같다))
+ */
+export type AdminJobState = 'QUEUED' | 'RUNNING' | 'COMPLETED' | 'FAILED' | 'CANCELLED'
 
 /** 영상의 잡 하나(종류별 마지막 변경 잡) */
 export interface AdminJob {
@@ -68,14 +71,14 @@ export interface AdminJobListResponse {
   items: AdminVideoJobs[]
 }
 
-/** 재시도 응답(200): 새 세대로 다시 대기한 잡 */
+/** 재시도 응답(200): FAILED·CANCELLED 잡을 새 세대로 다시 대기시켰다 */
 export interface AdminJobRetryResponse {
   jobKey: string
   generation: number
 }
 
 /**
- * 재전사 응답(200, POST /admin/pipeline/jobs/:jobKey/rerun): 끝난(COMPLETED·FAILED) 전사 잡을 새 세대로 다시 대기시켰다.
+ * 재전사 응답(200, POST /admin/pipeline/jobs/:jobKey/rerun): 끝난(COMPLETED·FAILED·CANCELLED) 전사 잡을 새 세대로 다시 대기시켰다.
  * 이전 세대 리비전은 남고, 새 전사가 완료되면 요약도 새 세대로 다시 만든다. 409 = 재전사할 수 없음(없음·진행 중·요약 잡 키·요약 진행 중)
  */
 export interface AdminJobRerunResponse {

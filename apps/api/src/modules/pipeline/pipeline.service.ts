@@ -7,6 +7,9 @@ import type {
   AdminSummaryResult,
   AdminTranscriptResult,
   AdminVideoResultResponse,
+  ApprovedChannelListResponse,
+  ChannelCollectionFailureCode,
+  ChannelCollectionReason,
   SubmitJobResponse,
   TranscriptRepetition,
 } from '@aitube/contracts'
@@ -59,13 +62,19 @@ import {
   RELAY_CONFIG,
 } from '../../common/config/api-config.module.js'
 import { DbWriteError } from '../../common/database/db-write.js'
-import { type CollectedVideo, DiscoveryVideoService } from '../discovery/discovery.service.js'
+import {
+  type CollectedVideo,
+  type CollectionStartRejection,
+  DiscoveryCollectionService,
+  DiscoveryVideoService,
+} from '../discovery/discovery.service.js'
 import {
   type DispatchJobState,
   JOB_QUEUE,
   JobQueueError,
   type JobQueuePort,
 } from './client/job-queue.client.js'
+import { COLLECTION_WHISPER_MODEL, countCollectionProgress } from './domain/collection-progress.js'
 import { type CompleteDecision, decideComplete } from './domain/completion.js'
 import { decideFail, type FailDecision } from './domain/failure.js'
 import { ADMIN_JOB_FILTER_STATES, toAdminVideoJobs } from './domain/job-list.js'
@@ -86,6 +95,10 @@ import type { FailJobBody } from './dto/fail.dto.js'
 import type { ClaimJobBody, HeartbeatBody } from './dto/lease.dto.js'
 import type { SubmitJobBody } from './dto/submit-job.dto.js'
 import type { VideoResultQuery } from './dto/video-result.dto.js'
+import {
+  type CollectedJobCounts,
+  CollectionJobRepository,
+} from './repository/collection-job.repository.js'
 import {
   type CompletionDecision,
   JobCompletionRepository,
@@ -152,6 +165,9 @@ const SUMMARIZE_JOB_KEY_PREFIX = 'summarize-'
 /** 관리자 잡 목록의 최대 영상 수 */
 const ADMIN_JOB_LIST_LIMIT = 50
 
+/** 승인 채널 수집 실행기 주기(ROLE=jobs): 수집 예약 실행과 승인 취소된 채널의 대기 잡 취소를 이 간격으로 본다 */
+const COLLECTION_INTERVAL_MS = 30_000
+
 @Injectable()
 export class PipelineService {
   constructor(
@@ -183,6 +199,28 @@ export class PipelineService {
     )
     const titles = await this.videos.findVideoTitles(rows.map((row) => row.videoId))
     return { items: rows.map((row) => toAdminVideoJobs(row, titles.get(row.videoId) ?? null)) }
+  }
+
+  /**
+   * 승인 채널 목록(GET admin/discovery/channels/approved, 최신 승인순): discovery의 승인 채널(사본·현재 값·수집 예약 상태)에
+   * 채널에서 수집한 영상의 잡 집계(관리자 잡 목록과 같은 대표 잡 기준)를 붙인다. 응답 필드는 하나씩 옮긴다
+   */
+  async getApprovedChannelList(): Promise<ApprovedChannelListResponse> {
+    const channels = await this.videos.listApprovedChannels()
+    const states = await this.repository.listVideoJobStates(
+      channels.flatMap((channel) => channel.collectedVideoIds),
+    )
+    return {
+      items: channels.map((channel) => ({
+        channelId: channel.channelId,
+        approvedAt: channel.approvedAt,
+        approvedBy: channel.approvedBy,
+        snapshot: channel.snapshot,
+        current: channel.current,
+        collection: channel.collection,
+        progress: countCollectionProgress(channel.collectedVideoIds, states),
+      })),
+    }
   }
 
   /**
@@ -448,6 +486,179 @@ export class PipelineReconcilerService
     } catch (error) {
       this.#logger.error(
         `reconciler 주기 건너뜀: ${formatRelayFailure(error)}. 다음 주기에 다시 시도합니다.`,
+      )
+    }
+  }
+}
+
+/**
+ * 채널 수집 기능 1번의 결과. collected·failed는 수집 실행(collectionId)이 남고, 그 밖은 시작하지 않았다:
+ * channel_missing = 후보에 없는 채널, not_approved = 최신 판정이 승인 아님, busy = 같은 채널 수집이 진행 중
+ */
+export type ChannelCollectionOutcome =
+  | { status: 'collected'; collectionId: number; videoCount: number; jobs: CollectedJobCounts }
+  | { status: 'failed'; collectionId: number; code: ChannelCollectionFailureCode }
+  | { status: CollectionStartRejection }
+
+/**
+ * 채널 수집 기능: 채널 ID와 수집 사유(승인 예약·수동)를 받아 승인 상태 확인 → 업로드 목록 조회·선별 → 저장 → 전사 잡 생성 →
+ * 결과 기록을 한 번에 한다. 승인 5분 예약(PipelineCollectionSchedulerService)과 관리자 수동 수집이 같은 메서드를 부른다.
+ * 같은 채널은 동시에 하나만 수집한다(시작 때 discovery가 채널 행을 잠그고 running을 확인, 부분 UNIQUE). 잡은 outbox 행만 쓴다(발행은 relay).
+ * 실패는 discovery가 코드만 기록하고 결과로 돌려준다(기록 자체가 실패하면 던진다).
+ */
+@Injectable()
+export class PipelineChannelCollectionService {
+  readonly #logger = new Logger('ChannelCollection')
+
+  constructor(
+    private readonly repository: CollectionJobRepository,
+    private readonly collections: DiscoveryCollectionService,
+    @Inject(LEASE_CLOCK) private readonly clock: Clock,
+  ) {}
+
+  async collectChannel(
+    channelId: string,
+    reason: ChannelCollectionReason,
+  ): Promise<ChannelCollectionOutcome> {
+    const start = await this.collections.startCollection(channelId, reason, this.clock.now())
+    if ('rejected' in start) return { status: start.rejected }
+    const collection = start.started
+    const context = `채널 수집 ${collection.id}(${reason}) 채널 ${channelId}`
+    try {
+      const at = this.clock.now()
+      const result = await this.collections.collectChannelVideos(collection, at)
+      const jobs = await this.repository.insertCollectedJobs(
+        result.videoIds,
+        COLLECTION_WHISPER_MODEL,
+        at,
+      )
+      await this.collections.completeCollection(collection, result, this.clock.now())
+      this.#logger.log(
+        `${context}: 영상 ${result.videoIds.length}편, 잡 생성 ${jobs.created}·재대기 ${jobs.requeued}·건너뜀 ${jobs.skipped}, 쿼터 ${result.quotaUnits}, 재시도 ${result.retryCount}`,
+      )
+      return {
+        status: 'collected',
+        collectionId: collection.id,
+        videoCount: result.videoIds.length,
+        jobs,
+      }
+    } catch (error) {
+      const code = await this.collections.failCollection(collection, error, this.clock.now())
+      this.#logger.warn(`${context} 실패(${code})`)
+      return { status: 'failed', collectionId: collection.id, code }
+    }
+  }
+}
+
+/** 예약 실행기 한 주기의 결과 수 */
+interface CollectionCycleCount {
+  collected: number
+  failed: number
+  skipped: number
+  interrupted: number
+  cancelledJobs: number
+}
+
+/**
+ * 승인 5분 예약 실행기(jobs 역할에서만 PipelineCollectionSchedulerModule이 등록한다). 수명주기는 relay·reconciler와 같다.
+ * 채널 수집 자체는 하지 않고 시각이 된 예약으로 채널 수집 기능(PipelineChannelCollectionService)을 부르기만 한다. 한 주기(COLLECTION_INTERVAL_MS):
+ * 1. 오래 끝나지 않은 수집(프로세스 종료)을 interrupted 실패로 끝낸다(채널 수집이 다시 시작될 수 있게).
+ * 2. 실행 시각이 지난 예약을 하나씩 집어(discovery가 한 번만 집히게 잠근다) 채널 수집을 부르고, 시작한 수집을 예약에 잇는다.
+ *    시작하지 않았으면(승인 아님·같은 채널 수집 중) 예약은 건너뜀이다.
+ * 3. 승인이 취소된 수집마다 그 채널 수집 영상의 대기(QUEUED) 잡을 CANCELLED로 바꾸고(그사이 재승인됐으면 바꾸지 않고) 처리를 기록한다.
+ *    판정 저장(ROLE=api)은 pipeline을 부르지 않고 수집 실행에 취소 표시만 하므로(discovery → pipeline 의존 없음) 취소는 이 주기 안에 반영된다.
+ * 주기 실패(DB 장애)는 로그만 남기고 다음 주기에 다시 한다.
+ */
+@Injectable()
+export class PipelineCollectionSchedulerService
+  implements OnApplicationBootstrap, BeforeApplicationShutdown
+{
+  readonly #logger = new Logger('CollectionScheduler')
+  #timer: NodeJS.Timeout | undefined
+  #inFlight: Promise<void> | undefined
+  #stopped = false
+
+  constructor(
+    private readonly channelCollection: PipelineChannelCollectionService,
+    private readonly repository: CollectionJobRepository,
+    private readonly collections: DiscoveryCollectionService,
+    @Inject(LEASE_CLOCK) private readonly clock: Clock,
+  ) {}
+
+  onApplicationBootstrap(): void {
+    this.#schedule(0)
+  }
+
+  async beforeApplicationShutdown(): Promise<void> {
+    this.#stopped = true
+    clearTimeout(this.#timer)
+    await this.#inFlight
+    this.#logger.log('예약 실행기 중지')
+  }
+
+  /** 루프가 돌고 있는지(종료 전이고 시작됨) */
+  get running(): boolean {
+    return !this.#stopped && (this.#timer !== undefined || this.#inFlight !== undefined)
+  }
+
+  /** 한 주기를 돈다(DB 실패면 던진다). 한 건이라도 처리했으면 요약 1줄을 남긴다 */
+  async runCollectionCycle(): Promise<CollectionCycleCount> {
+    const count: CollectionCycleCount = {
+      collected: 0,
+      failed: 0,
+      skipped: 0,
+      interrupted: await this.collections.failStaleCollections(this.clock.now()),
+      cancelledJobs: 0,
+    }
+    for (;;) {
+      const schedule = await this.collections.fireDueSchedule(this.clock.now())
+      if (schedule === null) break
+      const outcome = await this.channelCollection.collectChannel(
+        schedule.channelId,
+        'approval_schedule',
+      )
+      if (outcome.status === 'collected' || outcome.status === 'failed') {
+        await this.collections.recordScheduleOutcome(schedule.id, outcome.collectionId)
+        count[outcome.status] += 1
+      } else {
+        await this.collections.recordScheduleOutcome(schedule.id, null)
+        count.skipped += 1
+      }
+    }
+    for (const revoked of await this.collections.listRevokedCollections()) {
+      const at = this.clock.now()
+      if (!revoked.isApprovedAgain) {
+        const videoIds = await this.collections.listCollectedVideoIds(revoked.channelId)
+        count.cancelledJobs += await this.repository.cancelQueuedJobs(videoIds, at)
+      }
+      await this.collections.markRevocationHandled(revoked, at)
+    }
+    if (Object.values(count).some((value) => value > 0)) {
+      this.#logger.log(
+        `예약 주기: 완료 ${count.collected}건, 실패 ${count.failed}건, 건너뜀 ${count.skipped}건, 중단 처리 ${count.interrupted}건, 취소한 대기 잡 ${count.cancelledJobs}건`,
+      )
+    }
+    return count
+  }
+
+  #schedule(delayMs: number): void {
+    if (this.#stopped) return
+    this.#timer = setTimeout(() => {
+      this.#timer = undefined
+      this.#inFlight = this.#runOnce().then(() => {
+        this.#inFlight = undefined
+        this.#schedule(COLLECTION_INTERVAL_MS)
+      })
+    }, delayMs)
+  }
+
+  /** 한 주기. throw하지 않는다 */
+  async #runOnce(): Promise<void> {
+    try {
+      await this.runCollectionCycle()
+    } catch (error) {
+      this.#logger.error(
+        `예약 주기 건너뜀: ${formatRelayFailure(error)}. 다음 주기에 다시 시도합니다.`,
       )
     }
   }
@@ -772,26 +983,26 @@ export class PipelineFailureService {
     return this.repository.listFailedJobs()
   }
 
-  /** FAILED 잡을 새 세대(attempt 0)로 다시 대기시키고 그 세대를 돌려준다. FAILED가 아니면 거절 */
+  /** FAILED·CANCELLED 잡을 새 세대(attempt 0)로 다시 대기시키고 그 세대를 돌려준다. 그 밖의 상태면 거절 */
   async retryFailedJob(jobKey: string): Promise<number> {
     const retried = await this.repository.retryFailedJob(jobKey, this.clock.now())
     if (retried === null) {
-      throw new JobRetryError(`FAILED 상태의 잡이 아닙니다(없거나 다른 상태): ${jobKey}`)
+      throw new JobRetryError(`FAILED·CANCELLED 상태의 잡이 아닙니다(없거나 다른 상태): ${jobKey}`)
     }
     return retried.generation
   }
 
-  /** 관리자 재시도: retryFailedJob(CLI jobs:retry와 같은 로직)의 결과를 응답 형태로 준다. FAILED가 아니면 409 */
+  /** 관리자 재시도: retryFailedJob(CLI jobs:retry와 같은 로직)의 결과를 응답 형태로 준다. FAILED·CANCELLED가 아니면 409 */
   async retryJob(jobKey: string): Promise<AdminJobRetryResponse> {
     return { jobKey, generation: await this.retryFailedJob(jobKey) }
   }
 
-  /** 끝난(COMPLETED·FAILED) 전사 잡을 새 세대(attempt 0)로 다시 실행하고 그 세대를 돌려준다. 조건이 맞지 않으면 거절 */
+  /** 끝난(COMPLETED·FAILED·CANCELLED) 전사 잡을 새 세대(attempt 0)로 다시 실행하고 그 세대를 돌려준다. 조건이 맞지 않으면 거절 */
   async rerunTranscribeJob(jobKey: string): Promise<number> {
     const rerun = await this.repository.rerunTranscribeJob(jobKey, this.clock.now())
     if (rerun === null) {
       throw new JobRetryError(
-        `완료·실패한 전사만 재전사할 수 있습니다(없거나 진행 중이거나 요약이 진행 중): ${jobKey}`,
+        `완료·실패·취소된 전사만 재전사할 수 있습니다(없거나 진행 중이거나 요약이 진행 중): ${jobKey}`,
       )
     }
     return rerun.generation

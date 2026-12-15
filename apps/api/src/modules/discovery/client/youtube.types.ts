@@ -49,3 +49,10 @@ export interface YouTubeChannel {
     viewCount?: string
   }
 }
+
+/** videos.list 항목(승인 채널 수집의 길이·방송 상태 판정) */
+export interface YouTubeVideo {
+  id?: string
+  snippet?: { liveBroadcastContent?: string }
+  contentDetails?: { duration?: string }
+}

@@ -333,7 +333,7 @@ describe('CLI 잡 실패·재실행 명령(jobs:failed·jobs:retry·jobs:rerun)'
     ])
 
     const failed = output()
-    const message = 'FAILED 상태의 잡이 아닙니다(없거나 다른 상태): job-b'
+    const message = 'FAILED·CANCELLED 상태의 잡이 아닙니다(없거나 다른 상태): job-b'
     const { create } = fakeContext({
       retryFailedJob: async () => {
         throw new JobRetryError(message)
@@ -356,7 +356,7 @@ describe('CLI 잡 실패·재실행 명령(jobs:failed·jobs:retry·jobs:rerun)'
 
     const rejected = output()
     const message =
-      '완료·실패한 전사만 재전사할 수 있습니다(없거나 진행 중이거나 요약이 진행 중): job-b'
+      '완료·실패·취소된 전사만 재전사할 수 있습니다(없거나 진행 중이거나 요약이 진행 중): job-b'
     const { create } = fakeContext({
       rerunTranscribeJob: async () => {
         throw new JobRetryError(message)

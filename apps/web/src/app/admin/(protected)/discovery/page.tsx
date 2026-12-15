@@ -17,7 +17,7 @@ export default async function DiscoveryPage({ searchParams }: PageProps<'/admin/
   if (!result.ok && result.failure === 'unauthorized') redirect(ADMIN_LOGIN_PATH)
 
   return (
-    <div className="flex max-w-3xl flex-col gap-6">
+    <div className="flex max-w-3xl flex-col gap-6 2xl:max-w-none">
       <StageTabs
         current="first"
         counts={result.ok ? countJudgmentStages(result.body) : undefined}

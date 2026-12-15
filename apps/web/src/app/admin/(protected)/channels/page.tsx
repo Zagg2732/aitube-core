@@ -11,7 +11,7 @@ export default async function ApprovedChannelsPage() {
   if (!result.ok && result.failure === 'unauthorized') redirect(ADMIN_LOGIN_PATH)
 
   return (
-    <div className="flex max-w-4xl flex-col gap-6">
+    <div className="flex max-w-4xl flex-col gap-6 2xl:max-w-none">
       <h1 className="text-2xl font-semibold tracking-tight">승인 채널</h1>
       <ApprovedChannelList result={result} reviewAction={reviewChannelAction} />
     </div>

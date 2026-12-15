@@ -18,7 +18,7 @@ export default async function ReviewPage({ searchParams }: PageProps<'/admin/rev
   if (!result.ok && result.failure === 'unauthorized') redirect(ADMIN_LOGIN_PATH)
 
   return (
-    <div className="flex max-w-3xl flex-col gap-6">
+    <div className="flex max-w-3xl flex-col gap-6 2xl:max-w-none">
       <StageTabs
         current="second"
         counts={result.ok ? countJudgmentStages(result.body) : undefined}

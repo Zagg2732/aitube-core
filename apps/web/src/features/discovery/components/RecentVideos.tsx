@@ -19,14 +19,14 @@ const YOUTUBE_WATCH_URL = 'https://www.youtube.com/watch?v='
 const ISO_DATE_LENGTH = 10
 
 /**
- * 채널의 최근 영상 줄. 썸네일을 누른 칸만 YouTube 플레이어(iframe)로 바꾼다(facade, 카드당 1개 재생).
+ * 썸네일을 누른 칸만 YouTube 플레이어(iframe)로 바꾼다(facade, 카드당 1개 재생).
  * 설명은 일반 텍스트로만 보여준다(링크 변환·HTML 삽입 없음).
  */
 export function RecentVideos({ videos }: RecentVideosProps) {
   const [playingId, setPlayingId] = useState<string | null>(null)
 
   return (
-    <ul className="flex gap-3 overflow-x-auto pb-2">
+    <ul className="flex gap-3 overflow-x-auto pb-2 2xl:grid 2xl:grid-cols-2 2xl:overflow-visible 2xl:@min-[72rem]:grid-cols-3">
       {videos.map((video) => (
         <RecentVideoItem
           key={video.videoId}
@@ -42,8 +42,10 @@ export function RecentVideos({ videos }: RecentVideosProps) {
 function RecentVideoItem({ video, isPlaying, onPlay }: RecentVideoItemProps) {
   const encodedVideoId = encodeURIComponent(video.videoId)
   return (
-    // 재생 중인 칸만 키운다(YouTube 임베드 최소 뷰포트 200x200 이상)
-    <li className={`flex shrink-0 flex-col gap-1 ${isPlaying ? 'w-96' : 'w-56'}`}>
+    // 가로 스크롤 모드에서는 재생 칸을 키워 YouTube 임베드 최소 크기(200x200)를 확보한다
+    <li
+      className={`flex shrink-0 flex-col gap-1 ${isPlaying ? 'w-96' : 'w-56'} 2xl:w-auto 2xl:wrap-anywhere`}
+    >
       <div className="aspect-video overflow-hidden rounded bg-zinc-200 dark:bg-zinc-800">
         {isPlaying ? (
           <iframe

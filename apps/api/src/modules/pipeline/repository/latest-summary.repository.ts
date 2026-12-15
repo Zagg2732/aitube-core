@@ -1,12 +1,16 @@
 // 영상별 대표 요약 조회(공개 카탈로그가 PipelineSummaryService로 읽는다). 대표 요약은 관리자 화면과 같은 대표 요약 잡
 // (selectLatestJobPerVideo)의 최신 세대 요약 리비전이고, 요약 리비전이 없는 영상은 나오지 않는다. 리비전은 불변이라 잠그지 않는다.
+// 호출자가 준 영상 조건(공개 피드의 현재 승인 채널)은 같은 SQL 안에서 정렬·LIMIT 전에 건다(쪽이 비거나 누락되지 않게).
 import type { NormalizedSummary } from '@aitube/job-contracts'
 import { Inject, Injectable } from '@nestjs/common'
-import { and, desc, eq, getTableName, lt, or, sql } from 'drizzle-orm'
+import { type AnyColumn, and, desc, eq, getTableName, lt, or, type SQL, sql } from 'drizzle-orm'
 import { type Database, DB } from '../../../common/database/database.module.js'
 import { dbWrite } from '../../../common/database/db-write.js'
 import { summaryRevisions } from '../schema/pipeline.schema.js'
 import { selectLatestJobPerVideo } from './pipeline.repository.js'
+
+/** 영상 ID 열을 받아 그 영상을 남길 조건을 만든다 */
+export type VideoCondition = (videoId: AnyColumn) => SQL
 
 /** 목록의 이어 읽기 위치: 이전 쪽 마지막 행의 정렬 키(리비전 저장 시각, videoId) */
 export interface SummaryPosition {
@@ -36,10 +40,11 @@ export class LatestSummaryRepository {
     this.#db = db
   }
 
-  /** 대표 요약이 있는 영상을 (리비전 저장 시각, videoId) 내림차순으로 after 다음부터 limit건 준다 */
+  /** 대표 요약이 있고 videoCondition을 만족하는 영상을 (리비전 저장 시각, videoId) 내림차순으로 after 다음부터 limit건 준다 */
   async listLatestSummaryHeadlines(
     after: SummaryPosition | null,
     limit: number,
+    videoCondition: VideoCondition,
   ): Promise<LatestSummaryHeadlineRow[]> {
     const latest = selectLatestSummaryPerVideo(this.#db)
     return dbWrite(getTableName(summaryRevisions), '대표 요약 목록 조회', () =>
@@ -51,25 +56,32 @@ export class LatestSummaryRepository {
         })
         .from(latest)
         .where(
-          after === null
-            ? undefined
-            : or(
-                lt(latest.createdAt, after.createdAt),
-                and(eq(latest.createdAt, after.createdAt), lt(latest.videoId, after.videoId)),
-              ),
+          and(
+            videoCondition(latest.videoId),
+            after === null
+              ? undefined
+              : or(
+                  lt(latest.createdAt, after.createdAt),
+                  and(eq(latest.createdAt, after.createdAt), lt(latest.videoId, after.videoId)),
+                ),
+          ),
         )
         .orderBy(desc(latest.createdAt), desc(latest.videoId))
         .limit(limit),
     )
   }
 
-  /** 영상의 대표 요약. 요약 잡이나 요약 리비전이 없으면 null */
-  async findLatestSummary(videoId: string): Promise<LatestSummaryRow | null> {
+  /** 영상의 대표 요약. 요약 잡이나 요약 리비전이 없거나 videoCondition을 만족하지 않으면 null */
+  async findLatestSummary(
+    videoId: string,
+    videoCondition: VideoCondition,
+  ): Promise<LatestSummaryRow | null> {
     const latest = selectLatestSummaryPerVideo(this.#db, videoId)
     const [row] = await dbWrite(getTableName(summaryRevisions), '대표 요약 조회', () =>
       this.#db
         .select({ videoId: latest.videoId, createdAt: latest.createdAt, summary: latest.summary })
-        .from(latest),
+        .from(latest)
+        .where(videoCondition(latest.videoId)),
     )
     return row ?? null
   }

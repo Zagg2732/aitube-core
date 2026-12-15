@@ -188,9 +188,10 @@ apps/api/
 - **배치**:
   - 진입점은 `CatalogController`(관리자·워커 가드 없음)이고, 흐름은 `CatalogService`가 맡는다. 공개 규칙(쪽 나누기·커서·응답 조립)은 `catalog/domain/public-video.ts`에 있다.
   - 대표 요약 조회는 데이터 원천(pipeline 스키마의 잡·요약 리비전)을 소유한 pipeline에 남긴다. `PipelineSummaryModule`이 export하는 `PipelineSummaryService`(`repository/latest-summary.repository.ts`)가 맡고, 대표 잡 선택은 관리자 목록·결과 상세와 같은 `selectLatestJobPerVideo`다.
-  - 수집 영상 정보(제목·채널 이름·게시 시각, `DiscoveryVideoService.findCollectedVideos`)는 pipeline이 읽기 결과에 붙인다. catalog는 discovery를 import하지 않는다(B-2).
+  - 수집 영상 정보(제목·채널 이름·게시 시각, `DiscoveryVideoService.findCollectedVideos`)와 현재 승인 채널 조건은 pipeline이 읽기에 붙인다. catalog는 discovery를 import하지 않는다(B-2).
   - pipeline이 내보내는 값은 pipeline 쪽 읽기 결과 타입(`LatestSummaryHeadline`·`LatestVideoSummary`: 정규화한 요약 전체·리비전 저장 시각·영상 정보)이다. 공개 계약 타입은 catalog만 만든다.
-- **공개 규칙**: 영상마다 관리자 화면과 같은 대표 요약 잡의 **최신 세대 요약 리비전**만 보인다. 요약 리비전이 없는 영상(요약 잡 없음·반복으로 요약을 건너뜀·잡 없음)은 목록에서 빠지고 상세는 404다. 수집하지 않은 영상은 영상 정보가 null이다.
+- **공개 규칙**: 영상마다 관리자 화면과 같은 대표 요약 잡의 **최신 세대 요약 리비전**만 보인다. 요약 리비전이 없는 영상(요약 잡 없음·반복으로 요약을 건너뜀·잡 없음)은 목록에서 빠지고 상세는 404다.
+- **현재 승인 채널만**: 영상의 채널(승인 채널 수집 `collected_videos` 우선, 없으면 심사용 최근 업로드 `channel_videos`)의 최신 관리자 판정이 승인인 영상만 보인다. 최신이 보류·거절·심사 초기화인 채널의 영상과 채널을 모르는 영상(수동 제출 등)은 목록에서 빠지고 상세는 404다(데이터는 지우지 않고, 재승인하면 다시 보인다). 조건은 discovery가 만든다(`DiscoveryVideoService.buildApprovedChannelVideoCondition`, 최신 판정 = `(created_at desc, id desc)` 첫 행을 읽는 SQL은 `discovery.repository.ts`의 `selectLatestLabelStatus`로 최근 업로드 대상 조회와 공유). pipeline 대표 요약 조회가 같은 SQL 안에서 정렬·LIMIT 전에 걸어 쪽이 비거나 누락되지 않는다. 관리자 화면은 이 조건 없이 모든 영상을 본다.
 - **화이트리스트**:
   - catalog domain이 공개 계약 필드만 하나씩 옮겨 응답을 만든다. 읽기 결과·DB 행·관리자 응답 타입은 펼치거나 재사용하지 않는다.
   - 다음은 싣지 않는다: 요약의 운영 값(`model`·`attempts`·`createdAtMs`), 전사 원문·구간, 반복 정보, 잡 상태·실패·세대 목록, 워커 ID, digest, lease.

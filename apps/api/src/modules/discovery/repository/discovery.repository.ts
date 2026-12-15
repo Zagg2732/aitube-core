@@ -8,6 +8,7 @@ import type {
 } from '@aitube/contracts'
 import { Inject, Injectable } from '@nestjs/common'
 import {
+  type AnyColumn,
   and,
   asc,
   count,
@@ -20,6 +21,7 @@ import {
   lte,
   ne,
   or,
+  type SQL,
   sql,
 } from 'drizzle-orm'
 import { type Database, DB } from '../../../common/database/database.module.js'
@@ -283,12 +285,7 @@ export class DiscoveryRepository {
           ne(channelCandidates.decision, 'reject'),
           isNotNull(channelCandidates.uploadsPlaylistId),
           // 관리자 판정이 승인·거절이면 판정이 끝나 최근 영상이 더 필요 없다.
-          sql`COALESCE((
-            SELECT ${humanLabels.status} FROM ${humanLabels}
-            WHERE ${humanLabels.channelId} = ${channelCandidates.channelId}
-            ORDER BY ${humanLabels.createdAt} DESC, ${humanLabels.id} DESC
-            LIMIT 1
-          ), 'none') NOT IN ('approved', 'rejected')`,
+          sql`COALESCE(${selectLatestLabelStatus(channelCandidates.channelId)}, 'none') NOT IN ('approved', 'rejected')`,
         ),
       )
       .orderBy(channelCandidates.channelId)
@@ -372,6 +369,18 @@ export class DiscoveryRepository {
       },
       { isolationLevel: 'repeatable read', accessMode: 'read only' },
     )
+  }
+
+  /**
+   * 영상 ID 열(videoId)의 채널 최신 판정이 승인일 때만 참인 조건. 채널은 승인 채널 수집 영상의 채널이 먼저이고, 없으면 심사용
+   * 최근 업로드의 채널이다. 채널을 모르는 영상(수동 제출 등)과 최신이 보류·거절·심사 초기화인 채널은 참이 아니다
+   */
+  buildApprovedChannelVideoCondition(videoId: AnyColumn): SQL {
+    const channelId = sql`COALESCE(
+      (SELECT ${collectedVideos.channelId} FROM ${collectedVideos} WHERE ${collectedVideos.videoId} = ${videoId}),
+      (SELECT ${channelVideos.channelId} FROM ${channelVideos} WHERE ${channelVideos.videoId} = ${videoId})
+    )`
+    return sql`${selectLatestLabelStatus(channelId)} = 'approved'`
   }
 
   /** 수집한 영상(승인 채널 수집 또는 심사용 최근 업로드)의 제목. 수집하지 않은 영상이면 null */
@@ -693,6 +702,19 @@ async function recordCollectionChange(tx: Transaction, label: HumanLabelRow): Pr
         or(isNull(channelCollections.revokedAt), isNotNull(channelCollections.revocationHandledAt)),
       ),
     )
+}
+
+/**
+ * 채널 ID 식의 최신 관리자 판정 상태(기록이 없으면 NULL). 최신 판정 = (created_at desc, id desc) 첫 행이라
+ * human_labels_channel_latest_idx로 한 행만 읽는다
+ */
+function selectLatestLabelStatus(channelId: AnyColumn | SQL): SQL {
+  return sql`(
+    SELECT ${humanLabels.status} FROM ${humanLabels}
+    WHERE ${humanLabels.channelId} = ${channelId}
+    ORDER BY ${humanLabels.createdAt} DESC, ${humanLabels.id} DESC
+    LIMIT 1
+  )`
 }
 
 /** 상태 갱신 대상 실행 행이 없거나 이미 끝났음. SQLSTATE no_data_found(P0002)로 DbWriteError 코드에 실린다. */

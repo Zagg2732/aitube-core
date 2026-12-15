@@ -21,6 +21,7 @@ import {
   NotFoundException,
   ServiceUnavailableException,
 } from '@nestjs/common'
+import type { AnyColumn, SQL } from 'drizzle-orm'
 import type { YouTubeConfig } from '../../common/config/api-config.js'
 import { YOUTUBE_CONFIG } from '../../common/config/api-config.module.js'
 import { DbWriteError } from '../../common/database/db-write.js'
@@ -453,7 +454,10 @@ export class DiscoveryService {
   }
 }
 
-/** 다른 기능(pipeline 요약 잡 입력·관리자 잡 목록·대표 요약 읽기·승인 채널 목록)에 공개하는 discovery 조회(Postgres만) */
+/**
+ * 다른 기능(pipeline 요약 잡 입력·관리자 잡 목록·대표 요약 읽기·공개 피드의 승인 채널 조건·승인 채널 목록)에 공개하는
+ * discovery 조회(Postgres만)
+ */
 @Injectable()
 export class DiscoveryVideoService {
   constructor(private readonly repository: DiscoveryRepository) {}
@@ -473,6 +477,14 @@ export class DiscoveryVideoService {
       collection: row.collection,
       collectedVideoIds: row.collectedVideoIds,
     }))
+  }
+
+  /**
+   * 영상 ID 열(videoId)의 채널(승인 채널 수집 영상 우선, 없으면 심사용 최근 업로드)의 최신 판정이 승인일 때만 참인 SQL 조건
+   * (pipeline 대표 요약 읽기가 쪽 나누기 전에 건다). 채널을 모르는 영상과 최신이 보류·거절·심사 초기화인 채널의 영상은 참이 아니다
+   */
+  buildApprovedChannelVideoCondition(videoId: AnyColumn): SQL {
+    return this.repository.buildApprovedChannelVideoCondition(videoId)
   }
 
   /** 수집한 영상의 제목. 수집하지 않은 영상(수동 제출 등)이면 null */

@@ -108,6 +108,7 @@ import {
   LatestSummaryRepository,
   type LatestSummaryRow,
   type SummaryPosition,
+  type VideoCondition,
 } from './repository/latest-summary.repository.js'
 import {
   type FailedJobSummary,
@@ -274,7 +275,8 @@ export class PipelineService {
 
 /**
  * 영상별 대표 요약 읽기(공개 카탈로그가 PipelineSummaryModule로 받는다). 대표 요약은 관리자 화면과 같은 대표 요약 잡의
- * 최신 세대 리비전이고, discovery가 수집한 영상이면 영상 정보를 붙인다. 공개 응답 필드 선택(화이트리스트)은 받는 쪽이 한다
+ * 최신 세대 리비전이고, 공개 피드는 현재 승인된 채널의 영상만 보이므로 discovery의 승인 채널 조건을 같은 SQL에 건다
+ * (채널을 모르는 영상은 빠진다. 데이터는 남는다). 영상 정보를 붙이고, 공개 응답 필드 선택(화이트리스트)은 받는 쪽이 한다
  */
 @Injectable()
 export class PipelineSummaryService {
@@ -283,23 +285,31 @@ export class PipelineSummaryService {
     private readonly videos: DiscoveryVideoService,
   ) {}
 
-  /** 대표 요약이 있는 영상을 (리비전 저장 시각, videoId) 내림차순으로 after 다음부터 limit건 */
+  /** 현재 승인 채널의 대표 요약 영상을 (리비전 저장 시각, videoId) 내림차순으로 after 다음부터 limit건 */
   async listLatestSummaries(
     after: SummaryPosition | null,
     limit: number,
   ): Promise<LatestSummaryHeadline[]> {
-    const rows = await this.repository.listLatestSummaryHeadlines(after, limit)
+    const rows = await this.repository.listLatestSummaryHeadlines(
+      after,
+      limit,
+      this.#buildApprovedChannelCondition(),
+    )
     const videos = await this.videos.findCollectedVideos(rows.map((row) => row.videoId))
     return rows.map((row) => ({ ...row, video: videos.get(row.videoId) ?? null }))
   }
 
-  /** 영상의 대표 요약. 요약 잡이나 요약 리비전이 없으면 null */
+  /** 현재 승인 채널 영상의 대표 요약. 요약 잡·요약 리비전이 없거나 현재 승인 채널의 영상이 아니면 null */
   async findLatestSummary(videoId: string): Promise<LatestVideoSummary | null> {
     const [summary, videos] = await Promise.all([
-      this.repository.findLatestSummary(videoId),
+      this.repository.findLatestSummary(videoId, this.#buildApprovedChannelCondition()),
       this.videos.findCollectedVideos([videoId]),
     ])
     return summary === null ? null : { ...summary, video: videos.get(videoId) ?? null }
+  }
+
+  #buildApprovedChannelCondition(): VideoCondition {
+    return (videoId) => this.videos.buildApprovedChannelVideoCondition(videoId)
   }
 }
 

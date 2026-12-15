@@ -1,7 +1,9 @@
-// 공개 카탈로그 영상 피드·상세 DB 통합 테스트(요약 있는 영상만·최신순·쪽 경계와 nextCursor 이어 받기·최신 세대·관리자와 같은 대표 잡·영상 정보).
-// npm run verify:db가 임시 Postgres에 마이그레이션을 적용한 뒤 실행한다. 실제 AppModule을 실제 PG에 붙여 CatalogService를 부른다
-// (무인증·400 배선은 test/http). 잡·리비전 행은 세대·시각을 정해 두려고 SQL로 넣는다(모두 정상 흐름으로 생기는 상태다: 재전사 뒤 요약
-// 2세대, 요약 모델 변경 뒤 새 요약 잡, 1세대 반복이라 요약 잡이 없는 전사). 합성 영상 ID·워커·채널·요약만 쓴다.
+// 공개 카탈로그 영상 피드·상세 DB 통합 테스트(현재 승인 채널의 요약 있는 영상만·최신순·쪽 경계와 nextCursor 이어 받기·최신 세대·
+// 관리자와 같은 대표 잡·영상 정보). npm run verify:db가 임시 Postgres에 마이그레이션을 적용한 뒤 실행한다. 실제 AppModule을 실제 PG에
+// 붙여 CatalogService를 부른다(무인증·400 배선은 test/http). 관리자 판정은 DiscoveryService로 저장한다. 잡·리비전·영상 행은 세대·시각을
+// 정해 두려고 SQL로 넣는다(모두 정상 흐름으로 생기는 상태다: 재전사 뒤 요약 2세대, 요약 모델 변경 뒤 새 요약 잡, 1세대 반복이라 요약 잡이
+// 없는 전사, 수동 제출 영상). 합성 영상 ID·워커·채널·요약만 쓴다.
+import { randomUUID } from 'node:crypto'
 import type { INestApplication } from '@nestjs/common'
 import { Test } from '@nestjs/testing'
 import pg from 'pg'
@@ -9,6 +11,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import { AppModule } from '../../src/app.module.js'
 import { CatalogService } from '../../src/modules/catalog/catalog.service.js'
 import { PUBLIC_VIDEO_PAGE_SIZE } from '../../src/modules/catalog/domain/public-video.js'
+import { DiscoveryService } from '../../src/modules/discovery/discovery.service.js'
 import { PipelineService } from '../../src/modules/pipeline/pipeline.service.js'
 
 const testDatabaseUrl = process.env.AITUBE_TEST_DATABASE_URL
@@ -24,11 +27,21 @@ const MINUTE = 60_000
 const oldModel = 'gemma4:12b'
 const newModel = 'qwen3:14b'
 const channelId = 'UCpublic_synthetic_00001'
+const otherChannelId = 'UCpublic_synthetic_00002'
+const reasonCodes = {
+  approved: 'TOPIC_FIT',
+  on_hold: 'NEEDS_MORE_CHECK',
+  rejected: 'TOPIC_MISMATCH',
+  reset: 'NEEDS_RE_REVIEW',
+} as const
+
+type ReviewStatus = keyof typeof reasonCodes
 const repetition = { startSec: 1, endSec: 6, firstSegmentIndex: 1, repeats: 5 }
 
 let app: INestApplication
 let service: CatalogService
 let pipelineService: PipelineService
+let discoveryService: DiscoveryService
 
 beforeAll(async () => {
   vi.stubEnv('DATABASE_URL', testDatabaseUrl)
@@ -41,6 +54,7 @@ beforeAll(async () => {
   await app.init()
   service = app.get(CatalogService)
   pipelineService = app.get(PipelineService)
+  discoveryService = app.get(DiscoveryService)
 })
 
 beforeEach(async () => {
@@ -50,6 +64,9 @@ beforeEach(async () => {
     "INSERT INTO pipeline.workers (worker_id, token_hash) VALUES ('worker-public', $1)",
     ['d'.repeat(64)],
   )
+  await insertChannel(channelId, '합성 채널')
+  await insertChannel(otherChannelId, '합성 다른 채널')
+  await review(channelId, 'approved')
 })
 
 afterAll(async () => {
@@ -58,11 +75,22 @@ afterAll(async () => {
 })
 
 describe('공개 목록(getVideoList)', () => {
-  it('요약 있는 영상만 요약 시각 최신순(같으면 videoId 역순)으로 20건씩 주고, nextCursor로 중복·누락 없이 이어 받는다', async () => {
+  it('현재 승인 채널의 요약 있는 영상만 요약 시각 최신순(같으면 videoId 역순)으로 20건씩 주고, 빠지는 영상이 섞여도 nextCursor로 중복·누락 없이 이어 받는다', async () => {
     // 23편: 0~18번은 1분 간격, 19~22번은 같은 요약 시각이라 videoId 역순(22·21·20·19)이고 첫 쪽 경계가 그 사이에 걸린다
     const tiedFrom = PUBLIC_VIDEO_PAGE_SIZE - 1
     for (let index = 0; index < PUBLIC_VIDEO_PAGE_SIZE + 3; index += 1) {
       await insertSummarizedVideo(feedVideoId(index), oldModel, [at(-Math.min(index, tiedFrom))])
+    }
+    // 빠지는 영상을 정렬 사이사이와 첫 쪽 경계의 같은 요약 시각(19번)에 섞는다: 보류 채널의 영상과 채널을 모르는 수동 제출 영상.
+    // 같은 시각이면 videoId 역순이라 이들이 승인 영상보다 앞에 온다(필터가 LIMIT 뒤에 걸리면 첫 쪽이 모자란다)
+    await review(otherChannelId, 'on_hold')
+    for (let index = 1; index <= tiedFrom; index += 2) {
+      await insertSummarizedVideo(hiddenVideoId('Hold', index), oldModel, [at(-index)], undefined, {
+        channel: otherChannelId,
+      })
+      await insertSummarizedVideo(hiddenVideoId('Manu', index), oldModel, [at(-index)], undefined, {
+        channel: null,
+      })
     }
     const expected = [
       ...Array.from({ length: tiedFrom }, (_, index) => feedVideoId(index)),
@@ -79,6 +107,44 @@ describe('공개 목록(getVideoList)', () => {
     expect(second.nextCursor).toBeNull()
 
     expect([...first.items, ...second.items].map((item) => item.videoId)).toEqual(expected)
+  })
+})
+
+describe('현재 승인 채널', () => {
+  it('승인 채널의 심사용 최근 업로드·승인 수집 영상은 보이고, 판정 없는 채널과 채널을 모르는 영상은 목록에서 빠지고 상세가 404다', async () => {
+    await insertSummarizedVideo('Scr_vid-001', oldModel, [at(3)])
+    await insertSummarizedVideo('Col_vid-001', oldModel, [at(2)], undefined, { channel: null })
+    await insertCollectedVideo('Col_vid-001', channelId)
+    await insertSummarizedVideo('New_chn-001', oldModel, [at(1)], undefined, {
+      channel: otherChannelId,
+    })
+    await insertSummarizedVideo('Man_vid-001', oldModel, [at(0)], undefined, { channel: null })
+
+    const { items } = await service.getVideoList(undefined)
+    expect(items.map((item) => item.videoId)).toEqual(['Scr_vid-001', 'Col_vid-001'])
+    await expect(service.getVideo('Col_vid-001')).resolves.toMatchObject({
+      videoId: 'Col_vid-001',
+    })
+    await expect(service.getVideo('New_chn-001')).rejects.toMatchObject({ status: 404 })
+    await expect(service.getVideo('Man_vid-001')).rejects.toMatchObject({ status: 404 })
+  })
+
+  it('최신 판정이 보류·거절·심사 초기화면 목록·상세에서 사라지고, 다시 승인하면 다시 보인다', async () => {
+    await insertSummarizedVideo('Rev_vid-001', oldModel, [at(1)])
+
+    for (const status of ['on_hold', 'rejected', 'reset'] as const) {
+      await review(channelId, status)
+      expect((await service.getVideoList(undefined)).items).toEqual([])
+      await expect(service.getVideo('Rev_vid-001')).rejects.toMatchObject({ status: 404 })
+
+      await review(channelId, 'approved')
+      expect((await service.getVideoList(undefined)).items.map((item) => item.videoId)).toEqual([
+        'Rev_vid-001',
+      ])
+      await expect(service.getVideo('Rev_vid-001')).resolves.toMatchObject({
+        videoId: 'Rev_vid-001',
+      })
+    }
   })
 })
 
@@ -118,10 +184,8 @@ describe('대표 요약', () => {
 })
 
 describe('영상 정보', () => {
-  it('수집한 영상은 제목·채널 이름·게시 시각을, 수집하지 않은 영상은 null을 싣는다', async () => {
+  it('영상의 제목·채널 이름·게시 시각을 목록과 상세에 싣는다', async () => {
     await insertSummarizedVideo('Info_vid-01', oldModel, [at(2)])
-    await insertSummarizedVideo('Info_vid-02', oldModel, [at(1)])
-    await insertCollectedVideo('Info_vid-01', at(-60))
 
     const { items } = await service.getVideoList(undefined)
     expect(items).toEqual([
@@ -133,12 +197,6 @@ describe('영상 정보', () => {
         oneLine: '합성 요약 1세대',
         summarizedAt: at(2).toISOString(),
       },
-      expect.objectContaining({
-        videoId: 'Info_vid-02',
-        title: null,
-        channelTitle: null,
-        publishedAt: null,
-      }),
     ])
     expect(await service.getVideo('Info_vid-01')).toMatchObject({
       title: '합성 영상 제목',
@@ -156,6 +214,10 @@ function feedVideoId(index: number): string {
   return `Feed_vid-${String(index).padStart(2, '0')}`
 }
 
+function hiddenVideoId(prefix: string, index: number): string {
+  return `${prefix}_vid-${String(index).padStart(2, '0')}`
+}
+
 function transcribeKey(videoId: string): string {
   return `transcribe-${videoId}-large-v3`
 }
@@ -166,16 +228,21 @@ function summarizeKey(videoId: string, summaryModel: string): string {
 
 /**
  * 전사 잡(완료·리비전)과 요약 잡 하나, 요약 리비전을 세대 순서대로 넣는다(revisionTimes[i] = i+1세대 저장 시각).
- * 요약 잡의 마지막 변경 시각은 jobUpdatedAt(기본: 마지막 리비전 시각)이다
+ * 요약 잡의 마지막 변경 시각은 jobUpdatedAt(기본: 마지막 리비전 시각)이다. 전사 잡을 넣을 때 channel(기본: 승인 채널)의
+ * 심사용 최근 업로드로 영상을 넣는다(null이면 채널을 모르는 수동 제출 영상)
  */
 async function insertSummarizedVideo(
   videoId: string,
   summaryModel: string,
   revisionTimes: readonly Date[],
   jobUpdatedAt: Date = revisionTimes.at(-1) as Date,
-  { withTranscribe = true }: { withTranscribe?: boolean } = {},
+  {
+    withTranscribe = true,
+    channel = channelId,
+  }: { withTranscribe?: boolean; channel?: string | null } = {},
 ): Promise<void> {
   if (withTranscribe) {
+    if (channel !== null) await insertScreenedVideo(videoId, channel)
     await insertJob(videoId, 'transcribe', 'large-v3', 1, at(-120))
     await insertTranscriptRevision(videoId, null)
   }
@@ -261,14 +328,42 @@ async function insertSummaryRevision(
   )
 }
 
-async function insertCollectedVideo(videoId: string, publishedAt: Date): Promise<void> {
+async function insertChannel(channel: string, title: string): Promise<void> {
   await pool.query(
     `INSERT INTO discovery.channel_candidates (channel_id, title, description, hidden_subscriber_count, decision, reasons, signals, rule_version, evaluated_at)
-     VALUES ($1, '합성 채널', '', FALSE, 'pass', '[]', '{}', 'synthetic', NOW())`,
-    [channelId],
+     VALUES ($1, $2, '', FALSE, 'pass', '[]', '{}', 'synthetic', NOW())`,
+    [channel, title],
   )
+}
+
+/** 관리자 판정을 저장한다(최신 판정이 된다) */
+async function review(channel: string, status: ReviewStatus): Promise<void> {
+  await discoveryService.saveChannelReview(
+    channel,
+    randomUUID(),
+    { status, reasonCode: reasonCodes[status] },
+    'synthetic-admin',
+  )
+}
+
+async function insertScreenedVideo(videoId: string, channel: string): Promise<void> {
   await pool.query(
     "INSERT INTO discovery.channel_videos (video_id, channel_id, title, description, published_at) VALUES ($1, $2, '합성 영상 제목', '', $3)",
-    [videoId, channelId, publishedAt],
+    [videoId, channel, at(-60)],
+  )
+}
+
+/** 채널의 최신 승인 아래 수집 실행 하나와 그 수집 영상을 넣는다 */
+async function insertCollectedVideo(videoId: string, channel: string): Promise<void> {
+  const { rows } = await pool.query(
+    `INSERT INTO discovery.channel_collections (channel_id, reason, approval_label_id, started_at)
+     SELECT $1, 'manual', MAX(id), $2 FROM discovery.human_labels WHERE channel_id = $1
+     RETURNING id`,
+    [channel, at(-30)],
+  )
+  await pool.query(
+    `INSERT INTO discovery.collected_videos (video_id, channel_id, collection_id, title, description, published_at, duration_seconds, collected_at)
+     VALUES ($1, $2, $3, '합성 수집 영상 제목', '', $4, 600, $5)`,
+    [videoId, channel, rows[0].id, at(-50), at(-30)],
   )
 }

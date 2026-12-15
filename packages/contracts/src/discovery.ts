@@ -76,17 +76,30 @@ export interface DiscoveryPreviewChannel extends ChannelEvaluation {
   /** channels.list로 채널 정보를 마지막으로 받은 시각 */
   lastFetchedAt: string
   recentVideos: RecentVideo[]
-  /** 최신 관리자 판정. 기록이 없으면 null(미검토). 자동 1차 필터 결과(decision)와 별개다 */
-  humanReview: HumanReview | null
+  /**
+   * 현재 관리자 판정(최신 판정). 기록이 없거나 최신 기록이 심사 초기화(reset)면 null(미검토).
+   * 자동 1차 필터 결과(decision)와 별개다
+   */
+  humanReview: HumanVerdictReview | null
   /** 이 채널의 관리자 판정 이력 건수(0이면 이력 없음) */
   humanReviewCount: number
 }
 
-/** 관리자 판정: 승인·보류·거절. 승인은 판정 기록일 뿐 카탈로그 등록이 아니다 */
-export type HumanReviewStatus = 'approved' | 'on_hold' | 'rejected'
+/** 관리자 판정 결과: 승인·보류·거절 */
+export type HumanReviewVerdict = 'approved' | 'on_hold' | 'rejected'
 
-/** 사전 정의 사유(상태별): 승인 주제 적합, 보류 추가 확인 필요, 거절 주제 불일치 */
-export type HumanReviewReason = 'TOPIC_FIT' | 'NEEDS_MORE_CHECK' | 'TOPIC_MISMATCH'
+/**
+ * 관리자 판정 기록 상태: 판정 결과 + 심사 초기화(reset). reset이 최신이면 판정이 없는 채널과 같다(2차 심사 대기).
+ * 기록은 append-only라 reset도 이력에 남는다
+ */
+export type HumanReviewStatus = HumanReviewVerdict | 'reset'
+
+/** 사전 정의 사유(상태별): 승인 주제 적합, 보류 추가 확인 필요, 거절 주제 불일치, 초기화 재심사 필요 */
+export type HumanReviewReason =
+  | 'TOPIC_FIT'
+  | 'NEEDS_MORE_CHECK'
+  | 'TOPIC_MISMATCH'
+  | 'NEEDS_RE_REVIEW'
 
 /** 관리자 판정 1건(이력의 한 행). 시각은 ISO 문자열 */
 export interface HumanReview {
@@ -97,6 +110,11 @@ export interface HumanReview {
   /** 저장한 관리자(서버 인증 정보에서 얻은 값) */
   reviewedBy: string
   reviewedAt: string
+}
+
+/** 현재 판정(최신 기록이 판정 결과일 때). 프리뷰의 humanReview */
+export interface HumanVerdictReview extends HumanReview {
+  status: HumanReviewVerdict
 }
 
 /** POST /admin/discovery/channels/:channelId/review 본문. 사유 코드·직접 작성 사유 중 하나 이상 필요 */
@@ -118,6 +136,41 @@ export interface HumanReviewHistoryResponse {
 export interface HumanReviewResult extends HumanReview {
   channelId: string
   requestKey: string
+}
+
+/**
+ * 채널 정보(승인 당시 사본과 현재 값의 공통 형태). channel_candidates의 표시 필드.
+ * lastFetchedAt = channels.list로 이 채널 정보를 받은 시각(ISO)
+ */
+export interface ChannelProfile {
+  title: string
+  customUrl: string | null
+  thumbnailUrl: string | null
+  subscriberCount: number | null
+  hiddenSubscriberCount: boolean
+  videoCount: number | null
+  viewCount: number | null
+  country: string | null
+  description: string
+  lastFetchedAt: string
+}
+
+/** 승인 채널 1개: 현재 판정이 승인인 채널 */
+export interface ApprovedChannel {
+  channelId: string
+  /** 현재 승인 판정 시각(재승인이면 마지막 승인) */
+  approvedAt: string
+  /** 승인한 관리자 */
+  approvedBy: string
+  /** 승인 당시 채널 정보 사본(이후 바뀌지 않음). 사본 저장 전 승인 기록이면 null */
+  snapshot: ChannelProfile | null
+  /** 현재 채널 정보(재수집으로 바뀔 수 있음) */
+  current: ChannelProfile
+}
+
+/** GET /admin/discovery/channels/approved 응답: 최신 승인순 */
+export interface ApprovedChannelListResponse {
+  items: ApprovedChannel[]
 }
 
 /** 저장된 발굴 후보 전체(DB). 실행 단위 통계는 담지 않는다. */

@@ -28,6 +28,7 @@ export const REVIEW_STATUS_LABELS: Record<HumanReviewStatus, string> = {
   approved: '승인',
   on_hold: '보류',
   rejected: '거절',
+  reset: '심사 초기화',
 }
 
 /** 상태별 사전 정의 사유(API domain/human-review.ts와 같은 짝. 계약은 타입만 공유한다) */
@@ -35,12 +36,14 @@ export const REVIEW_STATUS_REASON: Record<HumanReviewStatus, HumanReviewReason> 
   approved: 'TOPIC_FIT',
   on_hold: 'NEEDS_MORE_CHECK',
   rejected: 'TOPIC_MISMATCH',
+  reset: 'NEEDS_RE_REVIEW',
 }
 
 export const REVIEW_REASON_LABELS: Record<HumanReviewReason, string> = {
   TOPIC_FIT: '주제 적합',
   NEEDS_MORE_CHECK: '추가 확인 필요',
   TOPIC_MISMATCH: '주제 불일치',
+  NEEDS_RE_REVIEW: '재심사 필요',
 }
 
 /**

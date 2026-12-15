@@ -23,6 +23,7 @@ export const HUMAN_REVIEW_REASONS = {
   approved: ['TOPIC_FIT'],
   on_hold: ['NEEDS_MORE_CHECK'],
   rejected: ['TOPIC_MISMATCH'],
+  reset: ['NEEDS_RE_REVIEW'],
 } as const satisfies Record<HumanReviewStatus, readonly HumanReviewReason[]>
 
 export const HUMAN_REVIEW_STATUSES = Object.keys(HUMAN_REVIEW_REASONS) as HumanReviewStatus[]

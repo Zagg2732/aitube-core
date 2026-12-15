@@ -1,5 +1,6 @@
 // Postgres `discovery` 스키마 테이블 정의(Drizzle). 마이그레이션 SQL은 drizzle-kit generate로 apps/api/drizzle/에 만든다.
 import type {
+  ChannelProfile,
   ChannelSignals,
   Decision,
   HumanReviewReason,
@@ -62,7 +63,7 @@ export const channelCandidates = discoverySchema.table(
   (table) => [
     check(
       'channel_candidates_decision_check',
-      sql`${table.decision} in ('pass', 'review', 'reject')`,
+      sql`${table.decision} IN ('pass', 'review', 'reject')`,
     ),
   ],
 )
@@ -131,48 +132,48 @@ export const runs = discoverySchema.table(
     failureCode: text('failure_code').$type<RunFailureCode>(),
   },
   (table) => [
-    check('runs_status_check', sql`${table.status} in (${inList(RUN_STATUSES)})`),
+    check('runs_status_check', sql`${table.status} IN (${inList(RUN_STATUSES)})`),
     check(
       'runs_failure_stage_check',
-      sql`${table.failureStage} is null or ${table.failureStage} in (${inList(RUN_FAILURE_STAGES)})`,
+      sql`${table.failureStage} IS NULL OR ${table.failureStage} IN (${inList(RUN_FAILURE_STAGES)})`,
     ),
     check(
       'runs_failure_code_check',
-      sql`${table.failureCode} is null or ${table.failureCode} in (${inList(RUN_FAILURE_CODES)})`,
+      sql`${table.failureCode} IS NULL OR ${table.failureCode} IN (${inList(RUN_FAILURE_CODES)})`,
     ),
     check(
       'runs_counts_check',
-      sql`${table.searchCount} >= 0 and ${table.uniqueChannelCount} >= 0 and ${table.evaluatedCount} >= 0
-        and ${table.insertedCount} >= 0 and ${table.updatedCount} >= 0 and ${table.skippedCount} >= 0
-        and ${table.estimatedQuotaUnits} >= 0`,
+      sql`${table.searchCount} >= 0 AND ${table.uniqueChannelCount} >= 0 AND ${table.evaluatedCount} >= 0
+        AND ${table.insertedCount} >= 0 AND ${table.updatedCount} >= 0 AND ${table.skippedCount} >= 0
+        AND ${table.estimatedQuotaUnits} >= 0`,
     ),
     // 상태별 필수·금지 필드: 시작은 종료 정보 없음, 성공은 모든 건수 확인·실패 정보 없음, 실패는 단계·코드 필수
     check(
       'runs_state_check',
-      sql`(${table.status} = 'started' and ${table.finishedAt} is null
-          and ${table.failureStage} is null and ${table.failureCode} is null)
-        or (${table.status} = 'succeeded' and ${table.finishedAt} is not null
-          and ${table.failureStage} is null and ${table.failureCode} is null
-          and ${table.searchCount} is not null and ${table.uniqueChannelCount} is not null
-          and ${table.evaluatedCount} is not null and ${table.insertedCount} is not null
-          and ${table.updatedCount} is not null and ${table.skippedCount} is not null
-          and ${table.estimatedQuotaUnits} is not null)
-        or (${table.status} = 'failed' and ${table.finishedAt} is not null
-          and ${table.failureStage} is not null and ${table.failureCode} is not null
-          and ${table.insertedCount} is null and ${table.updatedCount} is null
-          and ${table.skippedCount} is null and ${table.estimatedQuotaUnits} is null)`,
+      sql`(${table.status} = 'started' AND ${table.finishedAt} IS NULL
+          AND ${table.failureStage} IS NULL AND ${table.failureCode} IS NULL)
+        OR (${table.status} = 'succeeded' AND ${table.finishedAt} IS NOT NULL
+          AND ${table.failureStage} IS NULL AND ${table.failureCode} IS NULL
+          AND ${table.searchCount} IS NOT NULL AND ${table.uniqueChannelCount} IS NOT NULL
+          AND ${table.evaluatedCount} IS NOT NULL AND ${table.insertedCount} IS NOT NULL
+          AND ${table.updatedCount} IS NOT NULL AND ${table.skippedCount} IS NOT NULL
+          AND ${table.estimatedQuotaUnits} IS NOT NULL)
+        OR (${table.status} = 'failed' AND ${table.finishedAt} IS NOT NULL
+          AND ${table.failureStage} IS NOT NULL AND ${table.failureCode} IS NOT NULL
+          AND ${table.insertedCount} IS NULL AND ${table.updatedCount} IS NULL
+          AND ${table.skippedCount} IS NULL AND ${table.estimatedQuotaUnits} IS NULL)`,
     ),
   ],
 )
 
-/** 상태별 허용 사유 SQL 조건: (status = 'approved' and reason_code in ('TOPIC_FIT')) or ... */
+/** 상태별 허용 사유 SQL 조건: (status = 'approved' AND reason_code IN ('TOPIC_FIT')) OR ... */
 const reasonMatchesStatus = sql.raw(
   Object.entries(HUMAN_REVIEW_REASONS)
     .map(
       ([status, codes]) =>
-        `(status = '${status}' and reason_code in (${codes.map((c) => `'${c}'`).join(', ')}))`,
+        `(status = '${status}' AND reason_code IN (${codes.map((c) => `'${c}'`).join(', ')}))`,
     )
-    .join(' or '),
+    .join(' OR '),
 )
 
 /**
@@ -191,6 +192,8 @@ export const humanLabels = discoverySchema.table(
     reasonText: text('reason_text'),
     reviewedBy: text('reviewed_by').notNull(),
     requestKey: uuid('request_key').notNull(),
+    /** 승인 당시 채널 정보 사본(approved 판정만, 이후 고치지 않음). 사본 도입 전 승인 기록은 NULL */
+    channelSnapshot: jsonb('channel_snapshot').$type<ChannelProfile>(),
     createdAt: timestamptz('created_at').notNull().defaultNow(),
   },
   (table) => [
@@ -200,16 +203,20 @@ export const humanLabels = discoverySchema.table(
       table.createdAt.desc(),
       table.id.desc(),
     ),
-    check('human_labels_status_check', sql`${table.status} in (${inList(HUMAN_REVIEW_STATUSES)})`),
+    check('human_labels_status_check', sql`${table.status} IN (${inList(HUMAN_REVIEW_STATUSES)})`),
     check(
       'human_labels_reason_code_check',
-      sql`${table.reasonCode} is null or ${table.reasonCode} in (${inList(HUMAN_REVIEW_REASON_CODES)})`,
+      sql`${table.reasonCode} IS NULL OR ${table.reasonCode} IN (${inList(HUMAN_REVIEW_REASON_CODES)})`,
     ),
     check(
       'human_labels_reason_check',
-      sql`(${table.reasonCode} is not null or ${table.reasonText} is not null)
-        and (${table.reasonText} is null or btrim(${table.reasonText}) <> '')
-        and (${table.reasonCode} is null or ${reasonMatchesStatus})`,
+      sql`(${table.reasonCode} IS NOT NULL OR ${table.reasonText} IS NOT NULL)
+        AND (${table.reasonText} IS NULL OR BTRIM(${table.reasonText}) <> '')
+        AND (${table.reasonCode} IS NULL OR ${reasonMatchesStatus})`,
+    ),
+    check(
+      'human_labels_channel_snapshot_check',
+      sql`${table.channelSnapshot} IS NULL OR ${table.status} = 'approved'`,
     ),
   ],
 )

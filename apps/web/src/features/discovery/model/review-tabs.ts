@@ -1,7 +1,7 @@
-import type { DiscoveryPreviewChannel, HumanReviewStatus } from '@aitube/contracts'
+import type { DiscoveryPreviewChannel, HumanReviewVerdict } from '@aitube/contracts'
 
-/** 2차 판정 상태 탭. 미검토 = 관리자 판정 기록 없음 */
-export type ReviewTab = 'unreviewed' | HumanReviewStatus
+/** 2차 판정 상태 탭. 미검토 = 현재 관리자 판정 없음(기록 없음·최신 기록이 심사 초기화) */
+export type ReviewTab = 'unreviewed' | HumanReviewVerdict
 
 type CompareChannels = (a: DiscoveryPreviewChannel, b: DiscoveryPreviewChannel) => number
 

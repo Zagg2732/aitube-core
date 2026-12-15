@@ -1,6 +1,6 @@
 'use client'
 
-import type { HumanReviewStatus } from '@aitube/contracts'
+import type { HumanReviewStatus, HumanReviewVerdict } from '@aitube/contracts'
 import { useActionState, useEffect, useState } from 'react'
 import {
   REVIEW_REASON_LABELS,
@@ -18,7 +18,8 @@ interface ChannelReviewFormProps {
   action: ReviewAction
 }
 
-const STATUSES = Object.keys(REVIEW_STATUS_LABELS) as HumanReviewStatus[]
+/** 폼이 고르는 판정 결과(심사 초기화는 승인 채널 관리 화면에서 한다) */
+const STATUSES: readonly HumanReviewVerdict[] = ['approved', 'on_hold', 'rejected']
 /** API 직접 작성 사유 최대 길이와 같다 */
 const REASON_TEXT_MAX_LENGTH = 1000
 

@@ -1,4 +1,4 @@
-import type { DiscoveryPreviewChannel, HumanReview } from '@aitube/contracts'
+import type { DiscoveryPreviewChannel, HumanVerdictReview } from '@aitube/contracts'
 import { describe, expect, it } from 'vitest'
 import {
   countReviewTabs,
@@ -86,7 +86,10 @@ describe('2차 판정 대상·상태 탭(review-tabs)', () => {
   })
 })
 
-function createReview(status: HumanReview['status'], reviewedAt: string): HumanReview {
+function createReview(
+  status: HumanVerdictReview['status'],
+  reviewedAt: string,
+): HumanVerdictReview {
   return {
     status,
     reasonCode: null,
@@ -100,7 +103,7 @@ function createChannel(
   channelId: string,
   decision: DiscoveryPreviewChannel['decision'],
   evaluatedAt: string,
-  humanReview: HumanReview | null = null,
+  humanReview: HumanVerdictReview | null = null,
 ): DiscoveryPreviewChannel {
   return {
     channelId,

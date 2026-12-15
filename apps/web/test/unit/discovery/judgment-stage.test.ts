@@ -1,7 +1,7 @@
 import type {
   DiscoveryPreviewChannel,
   DiscoveryPreviewResponse,
-  HumanReview,
+  HumanVerdictReview,
 } from '@aitube/contracts'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
@@ -92,7 +92,10 @@ describe('채널 판정 단계(judgment-stage)', () => {
   })
 })
 
-function createReview(status: HumanReview['status'], reviewedAt: string): HumanReview {
+function createReview(
+  status: HumanVerdictReview['status'],
+  reviewedAt: string,
+): HumanVerdictReview {
   return {
     status,
     reasonCode: null,
@@ -106,7 +109,7 @@ function createChannel(
   channelId: string,
   decision: DiscoveryPreviewChannel['decision'],
   evaluatedAt: string,
-  humanReview: HumanReview | null = null,
+  humanReview: HumanVerdictReview | null = null,
 ): DiscoveryPreviewChannel {
   return {
     channelId,

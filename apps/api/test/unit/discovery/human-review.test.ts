@@ -24,6 +24,11 @@ describe('판정 정규화(normalizeHumanReview)', () => {
       { status: 'rejected', reasonCode: 'TOPIC_MISMATCH', reasonText: '합성 사유' },
       { status: 'rejected', reasonCode: 'TOPIC_MISMATCH', reasonText: '합성 사유' },
     ],
+    [
+      '심사 초기화의 사전 사유',
+      { status: 'reset', reasonCode: 'NEEDS_RE_REVIEW' },
+      { status: 'reset', reasonCode: 'NEEDS_RE_REVIEW', reasonText: null },
+    ],
   ])('%s는 정규화된 판정이다', (_name, input, expected) => {
     expect(normalizeHumanReview(input)).toEqual({ ok: true, value: expected })
   })
@@ -45,6 +50,12 @@ describe('판정 정규화(normalizeHumanReview)', () => {
       { status: 'approved', reasonCode: 'TOPIC_MISMATCH' },
       '판정에 맞지 않는 사유입니다.',
     ],
+    [
+      '심사 초기화에 판정 결과의 사유',
+      { status: 'reset', reasonCode: 'TOPIC_FIT' },
+      '판정에 맞지 않는 사유입니다.',
+    ],
+    ['심사 초기화의 사유 누락', { status: 'reset' }, '사유를 선택하거나 직접 작성해 주세요.'],
   ])('%s는 거절한다', (_name, input, message) => {
     expect(normalizeHumanReview(input)).toEqual({ ok: false, message })
   })

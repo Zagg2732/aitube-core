@@ -1,8 +1,8 @@
 import type {
   DiscoveryPreviewChannel,
-  HumanReview,
   HumanReviewRequest,
   HumanReviewResult,
+  HumanVerdictReview,
 } from '@aitube/contracts'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
@@ -43,7 +43,7 @@ const APPROVED_REVIEW: HumanReviewRequest = {
   status: 'approved',
   reasonCode: 'TOPIC_FIT',
 }
-const SAVED: HumanReviewResult = {
+const SAVED: HumanReviewResult & HumanVerdictReview = {
   channelId: CHANNEL_ID,
   requestKey: REQUEST_KEY,
   status: 'approved',
@@ -377,7 +377,7 @@ function createKeySequence(): () => string {
   }
 }
 
-function createChannel(humanReview: HumanReview | null): DiscoveryPreviewChannel {
+function createChannel(humanReview: HumanVerdictReview | null): DiscoveryPreviewChannel {
   return {
     channelId: CHANNEL_ID,
     title: '합성 채널',

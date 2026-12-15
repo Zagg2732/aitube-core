@@ -1,9 +1,11 @@
 import type {
+  ApprovedChannelListResponse,
   Decision,
   DiscoveryPreviewResponse,
   HumanReview,
   HumanReviewHistoryResponse,
   HumanReviewResult,
+  HumanVerdictReview,
   RawLogDetail,
   RawLogListResponse,
   RawLogSummary,
@@ -40,7 +42,11 @@ import {
   DiscoveryRepository,
   type RunFailure,
 } from './repository/discovery.repository.js'
-import type { HumanLabelRow } from './repository/discovery-row.mapper.js'
+import {
+  type HumanLabelRow,
+  toChannelProfile,
+  type VerdictLabelRow,
+} from './repository/discovery-row.mapper.js'
 import {
   RAW_LOG_TTL_SECONDS,
   type RawLogMetadata,
@@ -177,7 +183,7 @@ export class DiscoveryService {
                 publishedAt: toIsoOrNull(video.publishedAt),
                 thumbnailUrl: video.thumbnailUrl,
               })),
-        humanReview: channel.humanReview ? toHumanReview(channel.humanReview) : null,
+        humanReview: channel.humanReview ? toVerdictReview(channel.humanReview) : null,
         humanReviewCount: channel.humanReviewCount,
       })),
     }
@@ -188,6 +194,20 @@ export class DiscoveryService {
     const rows = await this.repository.listHumanLabels(channelId, HUMAN_REVIEW_HISTORY_LIMIT)
     if (rows === null) throw new NotFoundException('발굴 후보 채널을 찾을 수 없습니다.')
     return { channelId, items: rows.map(toHumanReview) }
+  }
+
+  /** 현재 판정이 승인인 채널(최신 승인순): 승인일·승인자·승인 당시 사본(없으면 null)·현재 채널 정보 */
+  async getApprovedChannelList(): Promise<ApprovedChannelListResponse> {
+    const rows = await this.repository.listApprovedChannels()
+    return {
+      items: rows.map((row) => ({
+        channelId: row.channelId,
+        approvedAt: row.approvedAt.toISOString(),
+        approvedBy: row.approvedBy,
+        snapshot: row.snapshot,
+        current: toChannelProfile(row.channel),
+      })),
+    }
   }
 
   /**
@@ -430,6 +450,10 @@ function toHumanReview(row: HumanLabelRow): HumanReview {
     reviewedBy: row.reviewedBy,
     reviewedAt: row.createdAt.toISOString(),
   }
+}
+
+function toVerdictReview(row: VerdictLabelRow): HumanVerdictReview {
+  return { ...toHumanReview(row), status: row.status }
 }
 
 function countDecisions(decisions: readonly Decision[]): DecisionCounts {

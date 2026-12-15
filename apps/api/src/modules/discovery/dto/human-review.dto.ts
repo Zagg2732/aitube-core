@@ -21,7 +21,9 @@ export class HumanReviewBody implements HumanReviewRequest {
   @IsUUID('all', { message: 'requestKey는 UUID여야 합니다.' })
   requestKey!: string
 
-  @IsIn(HUMAN_REVIEW_STATUSES, { message: '판정은 approved·on_hold·rejected 중 하나여야 합니다.' })
+  @IsIn(HUMAN_REVIEW_STATUSES, {
+    message: '판정은 approved·on_hold·rejected·reset 중 하나여야 합니다.',
+  })
   status!: HumanReviewStatus
 
   @IsOptional()

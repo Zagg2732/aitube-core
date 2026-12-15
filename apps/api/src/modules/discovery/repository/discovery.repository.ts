@@ -1,6 +1,6 @@
 // 발굴 가공 데이터(discovery.channel_candidates·channel_videos), 수집 실행 기록(discovery.runs),
 // 관리자 판정 이력(discovery.human_labels, INSERT만) Postgres 리포지토리.
-import type { Decision, RecentVideo } from '@aitube/contracts'
+import type { ChannelProfile, Decision, RecentVideo } from '@aitube/contracts'
 import { Inject, Injectable } from '@nestjs/common'
 import { and, count, desc, eq, getTableName, inArray, isNotNull, lte, ne, sql } from 'drizzle-orm'
 import { type Database, DB } from '../../../common/database/database.module.js'
@@ -20,8 +20,11 @@ import {
   type EvaluatedChannel,
   type HumanLabelRow,
   toChannelInput,
+  toChannelProfile,
   toChannelValues,
+  toCurrentVerdict,
   toVideoValues,
+  type VerdictLabelRow,
   type VideoRow,
 } from './discovery-row.mapper.js'
 
@@ -29,10 +32,20 @@ export interface DiscoveryPreviewData {
   /** 전체 채널. REJECT 채널의 recentVideos는 조회하지 않아 항상 빈 배열 */
   channels: (ChannelRow & {
     recentVideos: VideoRow[]
-    humanReview: HumanLabelRow | null
+    /** 현재 판정. 기록이 없거나 최신이 심사 초기화면 null */
+    humanReview: VerdictLabelRow | null
     humanReviewCount: number
   })[]
   summary: { total: number; pass: number; review: number; reject: number }
+}
+
+/** 현재 판정이 승인인 채널: 그 승인 기록과 현재 후보 행 */
+export interface ApprovedChannelRow {
+  channelId: string
+  approvedAt: Date
+  approvedBy: string
+  snapshot: ChannelProfile | null
+  channel: ChannelRow
 }
 
 /** 수집한 영상의 공개 표시 정보(제목·채널 이름·게시 시각) */
@@ -78,7 +91,7 @@ export interface HumanLabelInput extends NormalizedHumanReview {
 
 /**
  * 판정 추가 결과. inserted = 이번에 새로 쓴 행, existing = 같은 requestKey로 이미 있던 행(내용 비교는 서비스가 한다),
- * candidate_missing = 후보 채널이 없음(FK 위반).
+ * candidate_missing = 후보 채널이 없음.
  */
 export type HumanLabelSaveResult =
   | { kind: 'inserted' | 'existing'; row: HumanLabelRow }
@@ -227,6 +240,7 @@ export class DiscoveryRepository {
 
   /**
    * 최근 업로드를 수집할 채널: 1차 REJECT가 아니고 업로드 재생목록이 있으며, 최신 관리자 판정이 승인·거절이 아닌 채널
+   * (미검토·보류·심사 초기화)
    */
   async listUploadTargets(): Promise<UploadTarget[]> {
     const rows = await this.#db
@@ -321,7 +335,7 @@ export class DiscoveryRepository {
           channels: channels.map((channel) => ({
             ...channel,
             recentVideos: byChannel.get(channel.channelId) ?? [],
-            humanReview: reviewByChannel.get(channel.channelId) ?? null,
+            humanReview: toCurrentVerdict(reviewByChannel.get(channel.channelId)),
             humanReviewCount: reviewCountByChannel.get(channel.channelId) ?? 0,
           })),
           summary,
@@ -392,30 +406,59 @@ export class DiscoveryRepository {
   }
 
   /**
+   * 현재 판정이 승인인 채널(최신 기록이 approved)을 최신 승인순(created_at desc, id desc)으로 읽는다.
+   * 승인일·승인자·사본은 그 최신 승인 기록의 값이다(재승인이면 마지막 승인).
+   */
+  async listApprovedChannels(): Promise<ApprovedChannelRow[]> {
+    const latest = this.#db
+      .selectDistinctOn([humanLabels.channelId])
+      .from(humanLabels)
+      .orderBy(humanLabels.channelId, desc(humanLabels.createdAt), desc(humanLabels.id))
+      .as('latest')
+    return this.#db
+      .select({
+        channelId: latest.channelId,
+        approvedAt: latest.createdAt,
+        approvedBy: latest.reviewedBy,
+        snapshot: latest.channelSnapshot,
+        channel: channelCandidates,
+      })
+      .from(latest)
+      .innerJoin(channelCandidates, eq(channelCandidates.channelId, latest.channelId))
+      .where(eq(latest.status, 'approved'))
+      .orderBy(desc(latest.createdAt), desc(latest.id))
+  }
+
+  /**
    * 관리자 판정 1건을 이력에 추가한다(기존 행은 고치지 않음). requestKey가 이미 있으면 새 행 없이 그 행을 돌려준다.
+   * 승인은 그 시점 후보 행의 채널 정보를 사본(channel_snapshot)으로 함께 쓴다. 후보 행을 공유 잠금(FOR SHARE)해
+   * 사본을 읽은 뒤 기록이 커밋될 때까지 재수집이 그 행을 바꾸지 못하게 한다.
    * 동시 요청은 UNIQUE(request_key)가 정리한다: 늦은 쪽은 ON CONFLICT DO NOTHING 뒤 커밋된 행을 읽는다.
    */
-  async addHumanLabel(input: HumanLabelInput): Promise<HumanLabelSaveResult> {
-    return dbWrite(getTableName(humanLabels), '추가', async () => {
-      let inserted: HumanLabelRow | undefined
-      try {
-        ;[inserted] = await this.#db
+  addHumanLabel(input: HumanLabelInput): Promise<HumanLabelSaveResult> {
+    return dbWrite(getTableName(humanLabels), '추가', () =>
+      this.#db.transaction(async (tx) => {
+        const [candidate] = await tx
+          .select()
+          .from(channelCandidates)
+          .where(eq(channelCandidates.channelId, input.channelId))
+          .for('share')
+        if (!candidate) return { kind: 'candidate_missing' } as const
+        const channelSnapshot = input.status === 'approved' ? toChannelProfile(candidate) : null
+        const [inserted] = await tx
           .insert(humanLabels)
-          .values(input)
+          .values({ ...input, channelSnapshot })
           .onConflictDoNothing({ target: humanLabels.requestKey })
           .returning()
-      } catch (error) {
-        if (pgErrorCode(error) === '23503') return { kind: 'candidate_missing' }
-        throw error
-      }
-      if (inserted) return { kind: 'inserted', row: inserted }
-      const [existing] = await this.#db
-        .select()
-        .from(humanLabels)
-        .where(eq(humanLabels.requestKey, input.requestKey))
-      if (!existing) throw new Error('충돌한 requestKey 행을 읽지 못함')
-      return { kind: 'existing', row: existing }
-    })
+        if (inserted) return { kind: 'inserted', row: inserted } as const
+        const [existing] = await tx
+          .select()
+          .from(humanLabels)
+          .where(eq(humanLabels.requestKey, input.requestKey))
+        if (!existing) throw new Error('충돌한 requestKey 행을 읽지 못함')
+        return { kind: 'existing', row: existing } as const
+      }),
+    )
   }
 
   /** 재평가용: 저장된 입력값을 필터 입력(ChannelInput) 모양으로 되돌려 현재 판정·버전과 함께 돌려준다. */

@@ -641,6 +641,13 @@ describe('관리자 판정 이력(discovery.human_labels)', () => {
       { status: 'on_hold', reasonCode: 'TOPIC_FIT' },
       { status: 'pass' },
       { reasonCode: 'OTHER' },
+      { status: 'reset', reasonCode: 'TOPIC_FIT' },
+      // 승인 당시 사본은 승인 기록에만 있다
+      {
+        status: 'on_hold',
+        reasonCode: 'NEEDS_MORE_CHECK',
+        channelSnapshot: { title: '합성' },
+      },
     ] as Partial<typeof humanLabels.$inferInsert>[]
     for (const values of invalid) {
       await expect(insert(values)).rejects.toMatchObject({ cause: { code: '23514' } })
@@ -780,6 +787,101 @@ describe('관리자 판정 이력(discovery.human_labels)', () => {
       (await repository.loadPreview()).channels.map((c) => [c.channelId, c.humanReviewCount]),
     )
     expect(counts).toEqual({ [channelId]: 3, UC_fake_two: 2, UC_fake_zero: 0 })
+  })
+
+  it('승인은 그 시점 채널 정보를 사본으로 남기고 이후 재수집에도 바뀌지 않으며, 승인 외 판정은 사본이 없다', async () => {
+    const approved = await repository.addHumanLabel(label())
+    await repository.addHumanLabel(label({ status: 'on_hold', reasonCode: 'NEEDS_MORE_CHECK' }))
+    const approvedAgain = await repository.addHumanLabel(label())
+    // 승인 뒤 재수집으로 후보 행이 바뀐다
+    await seedChannels(
+      [evaluated({ id: channelId, title: '바뀐 합성 채널', subscriberCount: '7000' }, T2)],
+      T2,
+    )
+
+    const then = {
+      title: '합성 AI 개발 채널',
+      customUrl: null,
+      thumbnailUrl: null,
+      subscriberCount: 5000,
+      hiddenSubscriberCount: false,
+      videoCount: 50,
+      viewCount: null,
+      country: 'KR',
+      description: '생성형 AI와 코딩 자동화를 다루는 합성 채널입니다.',
+      lastFetchedAt: T1.toISOString(),
+    }
+    expect('row' in approved && approved.row.channelSnapshot).toEqual(then)
+    const rows = await labelRows()
+    expect(rows.map((row) => [row.status, row.channelSnapshot])).toEqual([
+      ['approved', then],
+      ['on_hold', null],
+      ['approved', then],
+    ])
+    expect('row' in approvedAgain && approvedAgain.row.id).toBe(rows[2].id)
+    const [listed] = await repository.listApprovedChannels()
+    expect(listed.snapshot).toEqual(then)
+    expect(listed.channel).toMatchObject({ title: '바뀐 합성 채널', subscriberCount: 7000 })
+  })
+
+  it('심사 초기화가 최신이면 판정 없는 채널처럼 대기 목록(프리뷰 현재 판정 null·업로드 대상)에 다시 나오고 승인 목록에서 빠지며, 이력에는 모두 남는다', async () => {
+    await repository.addHumanLabel(label())
+    expect((await repository.listApprovedChannels()).map((row) => row.channelId)).toEqual([
+      channelId,
+    ])
+    expect(await latestOf(channelId)).toMatchObject({ status: 'approved' })
+    expect((await repository.listUploadTargets()).map((t) => t.channelId)).toEqual([])
+
+    await repository.addHumanLabel(
+      label({ status: 'reset', reasonCode: 'NEEDS_RE_REVIEW', reasonText: '합성 재심사' }),
+    )
+    expect(await latestOf(channelId)).toBeNull()
+    expect((await repository.listUploadTargets()).map((t) => t.channelId)).toEqual([channelId])
+    expect(await repository.listApprovedChannels()).toEqual([])
+    expect(
+      (await repository.listHumanLabels(channelId, 100))?.map((row) => [
+        row.status,
+        row.reasonText,
+      ]),
+    ).toEqual([
+      ['reset', '합성 재심사'],
+      ['approved', null],
+    ])
+    const { channels } = await repository.loadPreview()
+    expect(channels.find((channel) => channel.channelId === channelId)?.humanReviewCount).toBe(2)
+  })
+
+  it('승인 목록은 현재 판정이 승인인 채널만 최신 승인순으로 주고, 승인 → 보류 → 재승인이면 승인일은 마지막 승인이다', async () => {
+    await seedChannels(
+      ['UC_a_older', 'UC_a_rejected'].map((id) => evaluated({ id })),
+      T1,
+    )
+    function at(day: number) {
+      return new Date(`2026-12-1${day}T00:00:00.000Z`)
+    }
+    const history: [string, 'approved' | 'on_hold' | 'rejected', Date][] = [
+      [channelId, 'approved', at(1)],
+      [channelId, 'on_hold', at(2)],
+      ['UC_a_older', 'approved', at(3)],
+      [channelId, 'approved', at(4)],
+      ['UC_a_rejected', 'approved', at(1)],
+      ['UC_a_rejected', 'rejected', at(5)],
+    ]
+    for (const [id, status, createdAt] of history) {
+      await db.insert(humanLabels).values({
+        ...label({ channelId: id, status, reasonCode: null, reasonText: `합성 ${status}` }),
+        reviewedBy: `admin-${id}-${createdAt.getUTCDate()}`,
+        createdAt,
+      })
+    }
+
+    const listed = await repository.listApprovedChannels()
+    expect(listed.map((row) => [row.channelId, row.approvedAt, row.approvedBy])).toEqual([
+      [channelId, at(4), `admin-${channelId}-14`],
+      ['UC_a_older', at(3), 'admin-UC_a_older-13'],
+    ])
+    expect(listed[0].channel.channelId).toBe(channelId)
+    expect(await repository.listHumanLabels(channelId, 100)).toHaveLength(3)
   })
 
   it('후보 재수집·재평가는 관리자 판정을 바꾸지 않는다', async () => {

@@ -1,5 +1,10 @@
 // discovery DB 행 ↔ 필터 입력·판정 결과·최근 영상 변환(순수 함수). 쿼리·트랜잭션은 discovery.repository.ts에 둔다.
-import type { ChannelEvaluation, RecentVideo } from '@aitube/contracts'
+import type {
+  ChannelEvaluation,
+  ChannelProfile,
+  HumanReviewVerdict,
+  RecentVideo,
+} from '@aitube/contracts'
 import type { ChannelInput } from '../domain/channel-filter.js'
 import type { channelCandidates, channelVideos, humanLabels } from '../schema/discovery.schema.js'
 
@@ -12,6 +17,8 @@ export interface EvaluatedChannel extends ChannelEvaluation {
 export type ChannelRow = typeof channelCandidates.$inferSelect
 export type VideoRow = typeof channelVideos.$inferSelect
 export type HumanLabelRow = typeof humanLabels.$inferSelect
+/** 현재 판정 행: 최신 기록이 판정 결과(승인·보류·거절)인 행 */
+export type VerdictLabelRow = HumanLabelRow & { status: HumanReviewVerdict }
 
 /** 판정 1건 → channel_candidates 행 값(channel_id 포함, 관리 컬럼 제외). 게시일 ISO 문자열은 Date로. */
 export function toChannelValues(channel: EvaluatedChannel) {
@@ -61,6 +68,28 @@ export function toChannelInput(row: ChannelRow): ChannelInput {
       viewCount: row.viewCount?.toString(),
     },
   }
+}
+
+/** channel_candidates 행 → 채널 정보(승인 당시 사본·현재 값 공통 형태). 표시 필드만 옮긴다 */
+export function toChannelProfile(row: ChannelRow): ChannelProfile {
+  return {
+    title: row.title,
+    customUrl: row.customUrl,
+    thumbnailUrl: row.thumbnailUrl,
+    subscriberCount: row.subscriberCount,
+    hiddenSubscriberCount: row.hiddenSubscriberCount,
+    videoCount: row.videoCount,
+    viewCount: row.viewCount,
+    country: row.country,
+    description: row.description,
+    lastFetchedAt: row.lastFetchedAt.toISOString(),
+  }
+}
+
+/** 채널의 최신 판정 기록 → 현재 판정. 기록이 없거나 최신이 심사 초기화(reset)면 판정 없음(null)과 같다 */
+export function toCurrentVerdict(latest: HumanLabelRow | undefined): VerdictLabelRow | null {
+  if (latest === undefined || latest.status === 'reset') return null
+  return { ...latest, status: latest.status }
 }
 
 /** 최근 영상 1편 → channel_videos 갱신 값(video_id·channel_id·last_fetched_at 제외) */

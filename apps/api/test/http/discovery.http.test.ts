@@ -2,6 +2,8 @@
 // 관리자 API라 합성 관리자 자격증명으로 실제 로그인해 받은 세션 토큰을 보낸다(인증 자체는 admin-auth.http.test.ts).
 // 실제 PG는 test/db.
 import type {
+  ApprovedChannelListResponse,
+  ChannelProfile,
   DiscoveryPreviewResponse,
   HumanReviewHistoryResponse,
   HumanReviewResult,
@@ -13,6 +15,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import { AppModule } from '../../src/app.module.js'
 import { MONGO_CLIENT, MONGO_URI } from '../../src/common/mongo/mongo.module.js'
 import {
+  type ApprovedChannelRow,
   type DiscoveryPreviewData,
   DiscoveryRepository,
   type HumanLabelInput,
@@ -33,7 +36,13 @@ let loadPreview: () => Promise<DiscoveryPreviewData>
 const addHumanLabel = vi.fn<(input: HumanLabelInput) => Promise<HumanLabelSaveResult>>()
 const listHumanLabels =
   vi.fn<(channelId: string, limit: number) => Promise<HumanLabelRow[] | null>>()
-const fakeRepository = { loadPreview: () => loadPreview(), addHumanLabel, listHumanLabels }
+const listApprovedChannels = vi.fn<() => Promise<ApprovedChannelRow[]>>()
+const fakeRepository = {
+  loadPreview: () => loadPreview(),
+  addHumanLabel,
+  listHumanLabels,
+  listApprovedChannels,
+}
 
 const entityId = `UC${'a'.repeat(22)}`
 const videoId = 'synthetic01'
@@ -104,7 +113,7 @@ beforeEach(() => {
       {
         ...channelRow('UCpass', 'pass'),
         recentVideos: [videoRow('UCpass', 'v1')],
-        humanReview: humanLabelRow({ reasonText: '합성 직접 사유' }),
+        humanReview: { ...humanLabelRow({ reasonText: '합성 직접 사유' }), status: 'approved' },
         humanReviewCount: 3,
       },
       // REJECT인데 영상이 섞여 와도 응답에서는 빈 배열이어야 한다
@@ -329,6 +338,77 @@ describe('GET /admin/discovery/channels/:channelId/reviews', () => {
   })
 })
 
+describe('GET /admin/discovery/channels/approved', () => {
+  const snapshot: ChannelProfile = {
+    title: '승인 당시 합성 채널',
+    customUrl: '@synthetic-then',
+    thumbnailUrl: null,
+    subscriberCount: 1200,
+    hiddenSubscriberCount: false,
+    videoCount: 30,
+    viewCount: 45000,
+    country: 'KR',
+    description: '승인 당시 설명',
+    lastFetchedAt: '2026-12-04T00:00:00.000Z',
+  }
+
+  it('리포지토리 순서(최신 승인순)대로 승인일·승인자·사본·현재 채널 정보만 계약 모양·no-store로 200 반환한다', async () => {
+    listApprovedChannels.mockResolvedValue([
+      {
+        channelId: 'UCpass',
+        approvedAt: new Date('2026-12-08T00:00:00.000Z'),
+        approvedBy: 'synthetic-admin',
+        snapshot,
+        channel: channelRow('UCpass', 'pass'),
+      },
+      // 사본 도입 전 승인 기록
+      {
+        channelId: 'UCreview',
+        approvedAt: new Date('2026-12-07T00:00:00.000Z'),
+        approvedBy: 'synthetic-admin-2',
+        snapshot: null,
+        channel: channelRow('UCreview', 'review'),
+      },
+    ])
+    const response = await adminFetch(new URL('/admin/discovery/channels/approved', previewUrl))
+    expect(response.status).toBe(200)
+    expect(response.headers.get('cache-control')).toBe('no-store')
+    // 현재 값은 후보 행의 표시 필드만(판정·신호·재생목록·관리 시각 없음)
+    function current(channelId: string): ChannelProfile {
+      return {
+        title: `합성 채널 ${channelId}`,
+        customUrl: null,
+        thumbnailUrl: null,
+        subscriberCount: 5000,
+        hiddenSubscriberCount: false,
+        videoCount: 50,
+        viewCount: null,
+        country: 'KR',
+        description: '합성 설명',
+        lastFetchedAt: '2026-12-05T00:59:00.000Z',
+      }
+    }
+    expect((await response.json()) as ApprovedChannelListResponse).toEqual({
+      items: [
+        {
+          channelId: 'UCpass',
+          approvedAt: '2026-12-08T00:00:00.000Z',
+          approvedBy: 'synthetic-admin',
+          snapshot,
+          current: current('UCpass'),
+        },
+        {
+          channelId: 'UCreview',
+          approvedAt: '2026-12-07T00:00:00.000Z',
+          approvedBy: 'synthetic-admin-2',
+          snapshot: null,
+          current: current('UCreview'),
+        },
+      ],
+    })
+  })
+})
+
 describe('POST /admin/discovery/channels/:channelId/review', () => {
   const channelId = `UC${'p'.repeat(22)}`
   const requestKey = '11111111-1111-4111-8111-111111111111'
@@ -479,6 +559,7 @@ function humanLabelRow(overrides: Partial<HumanLabelRow> = {}): HumanLabelRow {
     reasonText: null,
     reviewedBy: 'synthetic-admin',
     requestKey: '00000000-0000-4000-8000-000000000001',
+    channelSnapshot: null,
     createdAt: new Date('2026-12-06T00:00:00.000Z'),
     ...overrides,
   }

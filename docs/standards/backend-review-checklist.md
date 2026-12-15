@@ -129,8 +129,8 @@ grep -nE "fetch\(|function (sanitize|redact)" apps/api/src/modules/*/repository/
 grep -rn "process\.env" apps/api/src | grep -v "^apps/api/src/common/config/"
 # C5 any
 grep -rnE ": any\b|as any\b|<any>" apps/api/src
-# C9 소문자 SQL 키워드가 있는 sql 템플릿 줄(검토용, 정확한 판정은 아키텍처 테스트: 리터럴·보간 제외). 허용 목록 파일은 제외
-grep -rnE 'sql(<[^>]*>)?`' apps/api/src | grep -v 'modules/discovery/schema/discovery.schema.ts' | grep -E '\b(select|from|where|and|or|not|in|is|null|order|group|by|desc|asc|nulls|first|last|limit|true|false|coalesce|count|now|btrim)\b'
+# C9 소문자 SQL 키워드가 있는 sql 템플릿 줄(검토용, 정확한 판정은 아키텍처 테스트: 리터럴·보간 제외). 허용 목록은 현재 비어 있다
+grep -rnE 'sql(<[^>]*>)?`' apps/api/src | grep -E '\b(select|from|where|and|or|not|in|is|null|order|group|by|desc|asc|nulls|first|last|limit|true|false|coalesce|count|now|btrim)\b'
 # C10 sql.raw 위치(출력 = Fail)
 grep -rn 'sql\.raw' apps/api/src | grep -vE '^apps/api/src/modules/[a-z0-9-]+/schema/[^/]+\.schema\.ts:'
 # C10 검토용: 스키마의 sql.raw 줄(인자가 코드 상수뿐인지 확인)

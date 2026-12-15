@@ -81,10 +81,10 @@ const SQL_KEYWORDS = [
 const SQL_KEYWORD_PATTERN = new RegExp(`\\b(?:${SQL_KEYWORDS.join('|')})\\b`, 'gi')
 
 /**
- * 대문자 규칙 예외(명시적 허용 목록). 기존 CHECK 식은 drizzle-kit 스냅샷과 같아야 해서
- * 대문자로 바꾸면 마이그레이션이 생긴다. 다음 스키마 변경 때 함께 대문자화하고 목록에서 뺀다.
+ * 대문자 규칙 예외(명시적 허용 목록). 현재 없다(discovery CHECK 식은 0013 마이그레이션에서 대문자화).
+ * CHECK 식은 drizzle-kit 스냅샷과 같아야 하므로 예외를 더하면 그 파일의 다음 스키마 변경 때 대문자화하고 뺀다.
  */
-const SQL_KEYWORD_CASE_EXCEPTIONS = ['modules/discovery/schema/discovery.schema.ts']
+const SQL_KEYWORD_CASE_EXCEPTIONS: readonly string[] = []
 
 /** sql.raw를 쓸 수 있는 파일: 기능 schema/*.schema.ts(코드 상수만) */
 const SQL_RAW_ALLOWED = /^modules\/[a-z0-9-]+\/schema\/[^/]+\.schema\.ts$/
@@ -188,7 +188,7 @@ describe('apps/api 구조 규칙 — 실제 src 검사', () => {
     expect(checkCommonPurity(tree.files)).toEqual([])
   })
 
-  it('sql 템플릿의 SQL 키워드는 대문자다(허용 목록: 기존 CHECK 식 스키마 파일)', () => {
+  it('sql 템플릿의 SQL 키워드는 대문자다(허용 목록이 있으면 그 파일 제외)', () => {
     expect(checkSqlKeywordCase(tree.files)).toEqual([])
     // 허용 목록은 실제로 있는 파일만 가리킨다(파일이 사라지면 목록도 정리)
     const paths = tree.files.map((item) => item.path)

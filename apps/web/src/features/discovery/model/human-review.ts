@@ -23,6 +23,12 @@ type ReadReviewFormResult =
 
 type CreateRequestKey = () => string
 
+/** 판정 폼 선택지 1개(저장할 상태와 라디오 표시 이름) */
+export interface ReviewOption {
+  status: HumanReviewStatus
+  label: string
+}
+
 /** 관리자 판정 표시 이름 */
 export const REVIEW_STATUS_LABELS: Record<HumanReviewStatus, string> = {
   approved: '승인',
@@ -30,6 +36,13 @@ export const REVIEW_STATUS_LABELS: Record<HumanReviewStatus, string> = {
   rejected: '거절',
   reset: '심사 초기화',
 }
+
+/** 2차 판정 폼 선택지: 판정 결과 3개(심사 초기화는 승인 채널 화면의 승인 취소에서 한다) */
+export const VERDICT_OPTIONS: readonly ReviewOption[] = [
+  { status: 'approved', label: REVIEW_STATUS_LABELS.approved },
+  { status: 'on_hold', label: REVIEW_STATUS_LABELS.on_hold },
+  { status: 'rejected', label: REVIEW_STATUS_LABELS.rejected },
+]
 
 /** 상태별 사전 정의 사유(API domain/human-review.ts와 같은 짝. 계약은 타입만 공유한다) */
 export const REVIEW_STATUS_REASON: Record<HumanReviewStatus, HumanReviewReason> = {

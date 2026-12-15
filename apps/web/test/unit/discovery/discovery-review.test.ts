@@ -153,7 +153,7 @@ describe('판정 저장 API 호출(saveChannelReview)', () => {
 })
 
 describe('판정 저장 서버 액션(reviewChannelAction)', () => {
-  it('세션 쿠키로 저장한 뒤 1차·2차 판정 화면을 다시 그리게 하고 저장한 키를 돌려준다', async () => {
+  it('세션 쿠키로 저장한 뒤 1차·2차 판정·승인 채널 화면을 다시 그리게 하고 저장한 키를 돌려준다', async () => {
     const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(Response.json(SAVED, { status: 201 }))
     vi.stubGlobal('fetch', fetchMock)
 
@@ -167,6 +167,7 @@ describe('판정 저장 서버 액션(reviewChannelAction)', () => {
     expect(next.revalidatePath.mock.calls.map(([path]) => path)).toEqual([
       '/admin/discovery',
       '/admin/review',
+      '/admin/channels',
     ])
   })
 

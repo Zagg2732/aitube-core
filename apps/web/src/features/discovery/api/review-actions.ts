@@ -1,12 +1,13 @@
 'use server'
 
-// 관리자 판정 서버 액션(1차·2차 판정 화면이 함께 쓴다). 서버 액션은 POST만 받고, Next가 Origin과 Host가 다르면 거부한다.
+// 관리자 판정 서버 액션(1차·2차 판정·승인 채널 화면이 함께 쓴다). 서버 액션은 POST만 받고, Next가 Origin과 Host가 다르면 거부한다.
 // 관리자 식별자는 API가 세션에서 정한다.
 import 'server-only'
 import { revalidatePath } from 'next/cache'
 import { redirect } from 'next/navigation'
 import { ADMIN_LOGIN_PATH, requireAdminToken } from '../../../lib/admin-session'
 import { HttpStatus } from '../../../lib/http-status'
+import { APPROVED_CHANNELS_PATH } from '../model/approved-channels-nav'
 import {
   type ReviewFormState,
   type ReviewHistoryState,
@@ -14,7 +15,7 @@ import {
 } from '../model/human-review'
 import { fetchReviewHistory, saveChannelReview } from './discovery-review'
 
-/** 관리자 판정 저장: 세션 쿠키로 API에 저장하고 1차·2차 판정 화면을 다시 그린다. 세션이 없으면 로그인으로 보낸다 */
+/** 관리자 판정 저장: 세션 쿠키로 API에 저장하고 1차·2차 판정·승인 채널 화면을 다시 그린다. 세션이 없으면 로그인으로 보낸다 */
 export async function reviewChannelAction(
   _state: ReviewFormState,
   formData: FormData,
@@ -34,6 +35,8 @@ export async function reviewChannelAction(
   }
   revalidatePath('/admin/discovery')
   revalidatePath('/admin/review')
+  // 승인하면 승인 채널 목록에 들어가고, 승인 취소(거절·보류·심사 초기화)하면 빠진다
+  revalidatePath(APPROVED_CHANNELS_PATH)
   return { ok: true, message: '저장했습니다.', retiredKey: form.review.requestKey }
 }
 

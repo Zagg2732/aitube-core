@@ -60,9 +60,9 @@ describe('채널 판정 단계(judgment-stage)', () => {
   })
 
   it.each([
-    ['/admin/discovery', 'page'],
+    ['/admin/review', 'page'],
+    ['/admin/discovery', 'true'],
     ['/admin/discovery/raw/UCsynthetic', 'true'],
-    ['/admin/review', 'true'],
     ['/admin/reviewer', undefined],
     ['/admin/login', undefined],
   ])('사이드바 "채널 판정"의 aria-current는 경로 %s에서 %s다', (pathname, expected) => {

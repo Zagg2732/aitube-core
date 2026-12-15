@@ -15,7 +15,8 @@ export interface AdminSessionCookie {
   expires: Date
 }
 
-export const ADMIN_HOME_PATH = '/admin/discovery'
+/** 관리자 홈 = 사이드바 "채널 판정" 진입 화면(2차 판정) */
+export const ADMIN_HOME_PATH = '/admin/review'
 
 /** 세션 쿠키는 /admin 아래 요청에만 실린다 */
 const ADMIN_COOKIE_PATH = '/admin'

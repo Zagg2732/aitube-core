@@ -61,7 +61,12 @@ describe('워커 설정 값(readWorkerConfig)', () => {
         summaryContextLength: SYNTH_SUMMARY_CONTEXT_LENGTH,
         env: {},
       },
-      downloadSlot: { key: 'aitube:worker:download-slot', ttlMs: 30_000, retryMs: 1000 },
+      downloadSlot: {
+        key: 'aitube:worker:download-slot',
+        ttlMs: 30_000,
+        retryMs: 1000,
+        gapMs: 60_000,
+      },
       scratchRoot: SCRATCH_ROOT,
     })
     expect(

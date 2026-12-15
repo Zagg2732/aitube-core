@@ -46,7 +46,7 @@ const GONE_TIMEOUT_MS = 10_000
 const WHITESPACE_PATTERN = /\s+/
 /** 늘 바로 허가하는 다운로드 슬롯(이 시험은 워커 하나다) */
 const IMMEDIATE_DOWNLOAD_SLOT: Pick<DownloadSlotClient, 'acquire'> = {
-  acquire: async () => ({ release: async () => {} }),
+  acquire: async () => ({ release: async () => {}, discard: async () => {} }),
 }
 
 const modelsDir = process.env.WORKER_WHISPER_MODELS_DIR ?? ''

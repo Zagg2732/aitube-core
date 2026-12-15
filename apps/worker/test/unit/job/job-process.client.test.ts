@@ -93,6 +93,7 @@ let complete: ReturnType<typeof vi.fn<JobApiClient['complete']>>
 let fail: ReturnType<typeof vi.fn<JobApiClient['fail']>>
 let acquireSlot: ReturnType<typeof vi.fn<DownloadSlotClient['acquire']>>
 let releaseSlot: ReturnType<typeof vi.fn<DownloadSlotHold['release']>>
+let discardSlot: ReturnType<typeof vi.fn<DownloadSlotHold['discard']>>
 
 beforeEach(() => {
   dir = makeTempDir()
@@ -122,7 +123,10 @@ beforeEach(() => {
     },
   }))
   releaseSlot = vi.fn<DownloadSlotHold['release']>().mockResolvedValue()
-  acquireSlot = vi.fn<DownloadSlotClient['acquire']>().mockResolvedValue({ release: releaseSlot })
+  discardSlot = vi.fn<DownloadSlotHold['discard']>().mockResolvedValue()
+  acquireSlot = vi
+    .fn<DownloadSlotClient['acquire']>()
+    .mockResolvedValue({ release: releaseSlot, discard: discardSlot })
 })
 
 afterEach(() => {
@@ -293,7 +297,9 @@ describe('다운로드 슬롯: 자식의 IPC 요청', () => {
     await expect(runner.run(lease, new AbortController().signal)).resolves.toBe('completed')
     expect(acquireSlot).toHaveBeenCalledTimes(1)
     expect(acquireSlot.mock.calls[0][0]).toContain(lease.jobKey)
+    // 허가한 슬롯은 다운로드를 시작했으므로 간격을 두고 놓는다
     expect(releaseSlot).toHaveBeenCalledTimes(1)
+    expect(discardSlot).not.toHaveBeenCalled()
     await expectAllGone()
   })
 
@@ -311,26 +317,28 @@ describe('다운로드 슬롯: 자식의 IPC 요청', () => {
     ).rejects.toThrow('deadline')
     expect(stop?.aborted).toBe(true)
     expect(releaseSlot).not.toHaveBeenCalled()
+    expect(discardSlot).not.toHaveBeenCalled()
     expect(complete).not.toHaveBeenCalled()
     await expectAllGone()
   })
 
   it(
-    '트리 종료를 시작한 뒤(유예 중 자식이 살아 있음) 늦게 잡힌 슬롯은 허가하지 않고 바로 한 번 놓는다',
+    '트리 종료를 시작한 뒤(유예 중 자식이 살아 있음) 늦게 잡힌 슬롯은 허가하지 않고 간격 없이 바로 한 번 놓는다',
     async () => {
       // 진행 중이던 SET이 종료 신호를 무시하고 늦게 성공한 경우
       acquireSlot.mockImplementation(async () => {
         await new Promise((resolve) =>
           setTimeout(resolve, DEADLINE_MS + LATE_ACQUIRE_AFTER_DEADLINE_MS),
         )
-        return { release: releaseSlot }
+        return { release: releaseSlot, discard: discardSlot }
       })
       const runner = await createFixtureRunner('slot-ignore-sigterm')
       await expect(
         runner.run(createLease(FAR_MS, DEADLINE_MS), new AbortController().signal),
       ).rejects.toThrow('deadline')
       expect(existsSync(path.join(dir, 'pids.granted'))).toBe(false)
-      expect(releaseSlot).toHaveBeenCalledTimes(1)
+      expect(discardSlot).toHaveBeenCalledTimes(1)
+      expect(releaseSlot).not.toHaveBeenCalled()
       expect(complete).not.toHaveBeenCalled()
       await expectAllGone()
     },

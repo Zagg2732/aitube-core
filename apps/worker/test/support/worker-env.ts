@@ -18,6 +18,7 @@ export const SYNTH_DOWNLOAD_SLOT = {
   key: 'aitube:worker:download-slot',
   ttlMs: 600,
   retryMs: 50,
+  gapMs: 300,
 } as const
 
 /** 워커가 읽는 변수 전부 */

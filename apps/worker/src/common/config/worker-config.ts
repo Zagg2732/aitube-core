@@ -47,6 +47,8 @@ export interface WorkerDownloadSlotConfig {
   readonly ttlMs: number
   /** 슬롯을 못 잡았을 때 다시 시도하기까지 기다리는 시간(ms) */
   readonly retryMs: number
+  /** 연속 다운로드 간격(ms): 다운로드를 끝내고 놓은 뒤 이 시간 동안 어느 워커도 슬롯을 잡지 못한다 */
+  readonly gapMs: number
 }
 
 export interface WorkerConfig {
@@ -93,6 +95,8 @@ const DOWNLOAD_SLOT_KEY = 'aitube:worker:download-slot'
 const DOWNLOAD_SLOT_TTL_MS = 30_000
 /** 다운로드 슬롯 재시도 간격(ms) */
 const DOWNLOAD_SLOT_RETRY_MS = 1000
+/** 연속 다운로드 간격(ms): 한 회선에서 쉬지 않고 연달아 받지 않게(봇 판정 위험). env가 아니라 상수(기기 간 값 불일치 방지) */
+const DOWNLOAD_SLOT_GAP_MS = 60_000
 
 /** env 파일에 허용하지 않는 권한 비트: 소유자 실행과 그룹·기타 전부(0600보다 넓으면 거부) */
 const ENV_FILE_FORBIDDEN_MODE = 0o177
@@ -197,6 +201,7 @@ export function readWorkerConfig(
       key: DOWNLOAD_SLOT_KEY,
       ttlMs: DOWNLOAD_SLOT_TTL_MS,
       retryMs: DOWNLOAD_SLOT_RETRY_MS,
+      gapMs: DOWNLOAD_SLOT_GAP_MS,
     },
     scratchRoot,
   }

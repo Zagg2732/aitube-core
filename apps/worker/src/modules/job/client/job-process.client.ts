@@ -337,7 +337,8 @@ export class ChildProcessJobRunner implements JobRunner, OnModuleInit {
 
 /**
  * 자식의 다운로드 슬롯 요청에 답한다. 잡으면 허가를 보내고, stop(트리 종료 시작·자식 종료)이 오면 대기를 멈춘다.
- * stop 뒤에 늦게 잡힌 슬롯(진행 중이던 SET이 성공)은 허가하지 않고 바로 놓는다(실패하면 만료에 맡긴다).
+ * stop 뒤에 늦게 잡힌 슬롯(진행 중이던 SET이 성공)은 허가하지 않고 다운로드 간격 없이 바로 놓는다(실패하면 만료에 맡긴다).
+ * 허가한 슬롯은 다운로드를 시작했으므로 간격을 두고 놓는다
  * release는 자식이 놓으라고 할 때와 자식이 끝난 뒤 부르며, 잡지 않았거나 이미 놓았으면 아무것도 하지 않는다
  */
 function serveDownloadSlot(
@@ -362,7 +363,7 @@ function serveDownloadSlot(
     pending = client.acquire(label, stop).then(
       async (hold) => {
         if (stop.aborted) {
-          await hold.release()
+          await hold.discard()
           return null
         }
         child.send(SLOT_GRANTED, () => {})

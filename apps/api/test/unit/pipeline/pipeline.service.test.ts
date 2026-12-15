@@ -3,6 +3,7 @@
 import { Test, type TestingModule } from '@nestjs/testing'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DatabaseModule } from '../../../src/common/database/database.module.js'
+import { MongoModule } from '../../../src/common/mongo/mongo.module.js'
 import { DiscoveryVideoService } from '../../../src/modules/discovery/discovery.service.js'
 import type { VideoJobListRow } from '../../../src/modules/pipeline/domain/job-list.js'
 import { PipelineModule } from '../../../src/modules/pipeline/pipeline.module.js'
@@ -22,7 +23,9 @@ beforeEach(async () => {
   insertQueuedJob.mockReset()
   listVideoJobs.mockReset()
   findVideoTitles.mockReset()
-  moduleRef = await Test.createTestingModule({ imports: [DatabaseModule, PipelineModule] })
+  moduleRef = await Test.createTestingModule({
+    imports: [DatabaseModule, MongoModule, PipelineModule],
+  })
     .overrideProvider(PipelineRepository)
     .useValue({ insertQueuedJob, listVideoJobs })
     .overrideProvider(DiscoveryVideoService)

@@ -31,25 +31,19 @@ import { PipelineSettingsRepository } from './repository/pipeline-settings.repos
 const clockProvider = { provide: LEASE_CLOCK, useValue: systemClock }
 
 /**
- * api 역할: 잡 제출·승인 채널 목록 HTTP(관리자)와 워커 내부 API(claim·heartbeat·complete·fail, 워커 토큰). 큐(Redis)를 쓰지 않는다.
- * summarize claim의 실행 입력 제목과 승인 채널 목록은 discovery의 DiscoveryVideoModule(DiscoveryVideoService)로 읽는다.
- * DB 토큰은 전역 DatabaseModule이, 관리자 세션 검증기는 전역 AdminAuthModule이 제공한다. lease 설정은 이 모듈이 만들어질 때 읽는다.
+ * 관리자 수동 수집과 승인 예약 실행기가 공유하는 채널 수집 기능. 잡은 outbox에만 기록한다.
  */
 @Module({
-  imports: [ApiConfigModule.forFeature('lease'), DiscoveryVideoModule],
-  controllers: [PipelineController, PipelineApprovedChannelController, PipelineInternalController],
-  providers: [
-    PipelineService,
-    PipelineLeaseService,
-    PipelineWorkerService,
-    PipelineCompletionService,
-    PipelineFailureService,
-    PipelineRepository,
-    JobCompletionRepository,
+  imports: [DiscoveryCollectionModule, DiscoveryVideoModule],
+  providers: [PipelineChannelCollectionService, CollectionJobRepository, clockProvider],
+  exports: [
+    PipelineChannelCollectionService,
+    CollectionJobRepository,
+    DiscoveryCollectionModule,
     clockProvider,
   ],
 })
-export class PipelineModule {}
+export class PipelineChannelCollectionModule {}
 
 /**
  * 공개 카탈로그(CatalogModule)가 읽는 영상별 대표 요약(PipelineSummaryService)만. HTTP·lease 설정·큐 없음.
@@ -100,21 +94,29 @@ export class PipelineSettingsModule {}
 export class PipelineRelayModule {}
 
 /**
- * 채널 수집 기능(PipelineChannelCollectionService.collectChannel): 승인 예약 실행기와 관리자 수동 수집(api 역할)이 같은 기능을
- * 부르도록 루프 없이 기능만 공개한다. 영상 고르기·수집 기록은 discovery의 DiscoveryCollectionModule(YouTube 키·Mongo 원본 로그)이,
- * 잡 생성·취소는 CollectionJobRepository가 한다(outbox 행만, 큐 없음). 기준 시각은 api lease 판정과 같은 서버 시계다
+ * api 역할: 잡 제출·승인 채널 목록 및 수동 수집(관리자)과 워커 내부 API. 큐(Redis)를 쓰지 않는다.
+ * summarize claim의 실행 입력 제목과 승인 채널 목록은 DiscoveryVideoService로 읽는다.
+ * DB와 관리자 세션 검증은 각 전역 모듈이 제공한다. lease 설정은 이 모듈이 만들어질 때 읽는다.
  */
 @Module({
-  imports: [DiscoveryCollectionModule],
-  providers: [PipelineChannelCollectionService, CollectionJobRepository, clockProvider],
-  exports: [
-    PipelineChannelCollectionService,
-    CollectionJobRepository,
-    DiscoveryCollectionModule,
+  imports: [
+    ApiConfigModule.forFeature('lease'),
+    DiscoveryVideoModule,
+    PipelineChannelCollectionModule,
+  ],
+  controllers: [PipelineController, PipelineApprovedChannelController, PipelineInternalController],
+  providers: [
+    PipelineService,
+    PipelineLeaseService,
+    PipelineWorkerService,
+    PipelineCompletionService,
+    PipelineFailureService,
+    PipelineRepository,
+    JobCompletionRepository,
     clockProvider,
   ],
 })
-export class PipelineChannelCollectionModule {}
+export class PipelineModule {}
 
 /** jobs 역할: 승인 5분 예약 실행기(시각이 되면 채널 수집 기능을 부른다)와 승인 취소 시 대기 잡 취소 */
 @Module({

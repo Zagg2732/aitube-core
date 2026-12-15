@@ -1,0 +1,1 @@
+ALTER TABLE "discovery"."runs" ADD COLUMN "search_params" jsonb;

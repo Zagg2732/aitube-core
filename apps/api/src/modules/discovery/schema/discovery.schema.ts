@@ -5,6 +5,7 @@ import type {
   ChannelProfile,
   ChannelSignals,
   Decision,
+  DiscoverySearchParams,
   HumanReviewReason,
   HumanReviewStatus,
   Reason,
@@ -40,6 +41,7 @@ import {
 export type RunStatus = (typeof RUN_STATUSES)[number]
 export type RunFailureStage = (typeof RUN_FAILURE_STAGES)[number]
 export type RunFailureCode = (typeof RUN_FAILURE_CODES)[number]
+export type RunSearchParams = DiscoverySearchParams & { hasPageToken: boolean }
 
 export const discoverySchema = pgSchema('discovery')
 
@@ -121,6 +123,7 @@ export const runs = discoverySchema.table(
   {
     id: uuid('id').primaryKey().defaultRandom(),
     query: text('query').notNull(),
+    searchParams: jsonb('search_params').$type<RunSearchParams>(),
     status: text('status').$type<RunStatus>().notNull().default('started'),
     startedAt: timestamptz('started_at').notNull().defaultNow(),
     finishedAt: timestamptz('finished_at'),

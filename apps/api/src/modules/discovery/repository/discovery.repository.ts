@@ -20,6 +20,7 @@ import {
   isNull,
   lte,
   ne,
+  notExists,
   or,
   type SQL,
   sql,
@@ -38,6 +39,7 @@ import {
   humanLabels,
   type RunFailureCode,
   type RunFailureStage,
+  type RunSearchParams,
   runs,
 } from '../schema/discovery.schema.js'
 import {
@@ -178,9 +180,12 @@ export class DiscoveryRepository {
   }
 
   /** 수동 discovery:fetch 실행 시작 행을 커밋하고 실행 ID를 돌려준다. 첫 YouTube 요청 전에 호출한다. */
-  startRun(query: string): Promise<string> {
+  startRun(query: string, searchParams?: RunSearchParams): Promise<string> {
     return dbWrite(getTableName(runs), '시작 기록', async () => {
-      const [row] = await this.#db.insert(runs).values({ query }).returning({ id: runs.id })
+      const [row] = await this.#db
+        .insert(runs)
+        .values({ query, searchParams })
+        .returning({ id: runs.id })
       return row.id
     })
   }
@@ -273,7 +278,15 @@ export class DiscoveryRepository {
    * 최근 업로드를 수집할 채널: 1차 REJECT가 아니고 업로드 재생목록이 있으며, 최신 관리자 판정이 승인·거절이 아닌 채널
    * (미검토·보류·심사 초기화)
    */
-  async listUploadTargets(): Promise<UploadTarget[]> {
+  async listUploadTargets(shouldSkipChannelsWithVideos = false): Promise<UploadTarget[]> {
+    const missingVideos = shouldSkipChannelsWithVideos
+      ? notExists(
+          this.#db
+            .select({ videoId: channelVideos.videoId })
+            .from(channelVideos)
+            .where(eq(channelVideos.channelId, channelCandidates.channelId)),
+        )
+      : undefined
     const rows = await this.#db
       .select({
         channelId: channelCandidates.channelId,
@@ -286,6 +299,7 @@ export class DiscoveryRepository {
           isNotNull(channelCandidates.uploadsPlaylistId),
           // 관리자 판정이 승인·거절이면 판정이 끝나 최근 영상이 더 필요 없다.
           sql`COALESCE(${selectLatestLabelStatus(channelCandidates.channelId)}, 'none') NOT IN ('approved', 'rejected')`,
+          missingVideos,
         ),
       )
       .orderBy(channelCandidates.channelId)
@@ -461,6 +475,15 @@ export class DiscoveryRepository {
       },
       { isolationLevel: 'repeatable read', accessMode: 'read only' },
     )
+  }
+
+  async listApprovedChannelIds(): Promise<string[]> {
+    const rows = await this.#db
+      .select({ channelId: channelCandidates.channelId })
+      .from(channelCandidates)
+      .where(sql`${selectLatestLabelStatus(channelCandidates.channelId)} = 'approved'`)
+      .orderBy(channelCandidates.channelId)
+    return rows.map((row) => row.channelId)
   }
 
   /**

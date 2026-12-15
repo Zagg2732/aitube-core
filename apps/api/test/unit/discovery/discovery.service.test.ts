@@ -194,6 +194,7 @@ describe('DiscoveryService.fetchChannels', () => {
       counts: { pass: 1, review: 0, reject: 1 },
       written: 1,
       estimatedQuotaUnits: 101,
+      nextPageToken: null,
     })
     expect(repository.failRun).not.toHaveBeenCalled()
   })

@@ -16,6 +16,11 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import { AppModule } from '../../src/app.module.js'
 import { MONGO_CLIENT, MONGO_URI } from '../../src/common/mongo/mongo.module.js'
 import {
+  YOUTUBE_CLIENT_FACTORY,
+  YouTubeDiscoveryClient,
+} from '../../src/modules/discovery/client/youtube-discovery.client.js'
+import { DISCOVERY_SEARCH_DEFAULTS } from '../../src/modules/discovery/domain/discovery-search.js'
+import {
   type ApprovedChannelRow,
   type DiscoveryPreviewData,
   DiscoveryRepository,
@@ -27,6 +32,8 @@ import type {
   HumanLabelRow,
   VideoRow,
 } from '../../src/modules/discovery/repository/discovery-row.mapper.js'
+import { RAW_LOG_TTL_SECONDS } from '../../src/modules/discovery/repository/youtube-raw-log.repository.js'
+import { PipelineChannelCollectionService } from '../../src/modules/pipeline/pipeline.service.js'
 import { PipelineRepository } from '../../src/modules/pipeline/repository/pipeline.repository.js'
 
 /** 로그에 실리면 안 되는 비밀·원인 원문 */
@@ -40,11 +47,24 @@ const listHumanLabels =
   vi.fn<(channelId: string, limit: number) => Promise<HumanLabelRow[] | null>>()
 const listApprovedChannels = vi.fn<() => Promise<ApprovedChannelRow[]>>()
 const listVideoJobStates = vi.fn<PipelineRepository['listVideoJobStates']>()
+const checkReady = vi.fn<DiscoveryRepository['checkReady']>()
+const startRun = vi.fn<DiscoveryRepository['startRun']>()
+const saveFetchResult = vi.fn<DiscoveryRepository['saveFetchResult']>()
+const failRun = vi.fn<DiscoveryRepository['failRun']>()
+const listUploadTargets = vi.fn<DiscoveryRepository['listUploadTargets']>()
+const listApprovedChannelIds = vi.fn<DiscoveryRepository['listApprovedChannelIds']>()
+const youtubeFetch = vi.fn<typeof fetch>()
 const fakeRepository = {
   loadPreview: () => loadPreview(),
   addHumanLabel,
   listHumanLabels,
   listApprovedChannels,
+  checkReady,
+  startRun,
+  saveFetchResult,
+  failRun,
+  listUploadTargets,
+  listApprovedChannelIds,
 }
 
 const entityId = `UC${'a'.repeat(22)}`
@@ -62,7 +82,13 @@ const rawDocument = {
   params: { part: 'snippet' },
 }
 const cursor = { sort: vi.fn(), limit: vi.fn(), toArray: vi.fn() }
-const collection = { find: vi.fn(), findOne: vi.fn(), createIndex: vi.fn(), listIndexes: vi.fn() }
+const collection = {
+  find: vi.fn(),
+  findOne: vi.fn(),
+  createIndex: vi.fn(),
+  listIndexes: vi.fn(),
+  insertOne: vi.fn(),
+}
 const mongoClient = {
   connect: vi.fn(),
   db: () => ({ collection: () => collection }),
@@ -78,6 +104,7 @@ let sessionToken: string
 beforeAll(async () => {
   vi.stubEnv('ADMIN_USERNAME', 'synthetic-admin')
   vi.stubEnv('ADMIN_PASSWORD', 'synthetic-password-0001')
+  vi.stubEnv('YOUTUBE_API_KEY', 'synthetic-key')
   const moduleRef = await Test.createTestingModule({ imports: [AppModule] })
     .overrideProvider(DiscoveryRepository)
     .useValue(fakeRepository)
@@ -87,6 +114,11 @@ beforeAll(async () => {
     .useValue(mongoClient)
     .overrideProvider(MONGO_URI)
     .useValue(mongoUri)
+    .overrideProvider(YOUTUBE_CLIENT_FACTORY)
+    .useValue(
+      (...args: [string, ConstructorParameters<typeof YouTubeDiscoveryClient>[1]]) =>
+        new YouTubeDiscoveryClient(...args, youtubeFetch),
+    )
     .compile()
   app = moduleRef.createNestApplication({ logger: false })
   await app.listen(0, '127.0.0.1')
@@ -100,6 +132,168 @@ beforeAll(async () => {
   })
   sessionToken = ((await login.json()) as { token: string }).token
 })
+
+describe('관리자 수집 버튼 API', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    collection.listIndexes.mockReturnValue({
+      toArray: async () => [{ key: { fetchedAt: 1 }, expireAfterSeconds: RAW_LOG_TTL_SECONDS }],
+    })
+    startRun.mockResolvedValue('synthetic-run')
+    saveFetchResult.mockResolvedValue({ inserted: 0, updated: 0, skipped: 0 })
+    listUploadTargets.mockResolvedValue([])
+    youtubeFetch.mockReset()
+  })
+
+  it('검색 기본값과 허용 목록을 관리자에게만 반환한다', async () => {
+    const url = collectionUrl('searches/defaults')
+    expect((await fetch(url)).status).toBe(401)
+    const response = await adminFetch(url)
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual({
+      ...DISCOVERY_SEARCH_DEFAULTS,
+      orders: ['relevance', 'date', 'viewCount', 'videoCount'],
+      topicIds: ['/m/07c1v', null],
+    })
+    expect(checkReady).not.toHaveBeenCalled()
+  })
+
+  it.each(['searches', 'uploads', 'channels/approved/collections'])(
+    '%s는 관리자 세션이 없으면 401을 반환한다',
+    async (path) => {
+      expect((await fetch(collectionUrl(path), { method: 'POST' })).status).toBe(401)
+      expect(checkReady).not.toHaveBeenCalled()
+      expect(listApprovedChannelIds).not.toHaveBeenCalled()
+    },
+  )
+
+  it.each([
+    { query: 'x'.repeat(501) },
+    { query: '  ' },
+    { order: 'rating' },
+    { regionCode: 'kr' },
+    { relevanceLanguage: 'korean' },
+    { topicId: '/m/other' },
+    { topicId: undefined },
+    { pageToken: 'bad+token' },
+    { pageToken: 'p'.repeat(1025) },
+    { pageToken: null },
+  ])('유효하지 않은 검색 요청은 수집 전에 거부한다 (%j)', async (override) => {
+    const response = await postCollection('searches', { ...DISCOVERY_SEARCH_DEFAULTS, ...override })
+    expect(response.status).toBe(400)
+    expect(checkReady).not.toHaveBeenCalled()
+  })
+
+  it('검색 실행에는 토큰 사용 여부와 파라미터를 기록하고 다음 페이지 토큰을 응답한다', async () => {
+    youtubeFetch.mockResolvedValue(Response.json({ items: [], nextPageToken: 'synthetic_next' }))
+    const searchParams = {
+      query: '합성 질의',
+      order: 'date',
+      regionCode: 'US',
+      relevanceLanguage: 'zh-TW',
+      topicId: null,
+    }
+    const response = await postCollection('searches', {
+      ...searchParams,
+      pageToken: 'synthetic_page',
+    })
+    expect(response.status).toBe(200)
+    expect(await response.json()).toMatchObject({
+      nextPageToken: 'synthetic_next',
+      estimatedQuotaUnits: 100,
+    })
+    expect(startRun).toHaveBeenCalledWith(searchParams.query, {
+      ...searchParams,
+      hasPageToken: true,
+    })
+  })
+
+  it('YouTube가 페이지 토큰을 거부하면 만료 코드로 응답하고 후보를 저장하지 않는다', async () => {
+    youtubeFetch.mockResolvedValue(
+      Response.json(
+        {
+          error: { errors: [{ reason: 'invalidPageToken' }], message: '거부: synthetic_page' },
+        },
+        { status: 400 },
+      ),
+    )
+    const response = await postCollection('searches', {
+      ...DISCOVERY_SEARCH_DEFAULTS,
+      pageToken: 'synthetic_page',
+    })
+    expect(response.status).toBe(409)
+    expect(await response.json()).toMatchObject({ code: 'PAGE_TOKEN_EXPIRED' })
+    expect(failRun).toHaveBeenCalledWith(
+      'synthetic-run',
+      expect.objectContaining({ stage: 'search', code: 'youtube_api_error' }),
+    )
+    expect(saveFetchResult).not.toHaveBeenCalled()
+  })
+
+  it('심사용 영상 버튼은 저장된 영상이 없는 대상만 요청한다', async () => {
+    const response = await postCollection('uploads')
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual({
+      targetCount: 0,
+      succeeded: 0,
+      failures: [],
+      videoCount: 0,
+      calls: 0,
+      estimatedQuotaUnits: 0,
+      quotaStop: null,
+    })
+    expect(listUploadTargets).toHaveBeenCalledWith(true)
+  })
+
+  it('승인 채널을 순차 수동 수집하고 채널별 상태와 영상 수를 반환한다', async () => {
+    listApprovedChannelIds.mockResolvedValue(['UC_a', 'UC_b'])
+    let isFirstCollected = false
+    const collect = vi
+      .spyOn(app.get(PipelineChannelCollectionService), 'collectChannel')
+      .mockImplementationOnce(async () => {
+        await Promise.resolve()
+        isFirstCollected = true
+        return {
+          status: 'collected',
+          collectionId: 1,
+          videoCount: 2,
+          jobs: { created: 2, requeued: 0, skipped: 0 },
+        }
+      })
+      .mockImplementationOnce(async () => {
+        expect(isFirstCollected).toBe(true)
+        return { status: 'busy' }
+      })
+    try {
+      const response = await postCollection('channels/approved/collections')
+      expect(response.status).toBe(200)
+      expect(await response.json()).toEqual({
+        items: [
+          { channelId: 'UC_a', status: 'collected', videoCount: 2 },
+          { channelId: 'UC_b', status: 'busy', videoCount: 0 },
+        ],
+      })
+      expect(collect.mock.calls).toEqual([
+        ['UC_a', 'manual'],
+        ['UC_b', 'manual'],
+      ])
+    } finally {
+      collect.mockRestore()
+    }
+  })
+})
+
+function collectionUrl(path: string): URL {
+  return new URL(`/admin/discovery/${path}`, previewUrl)
+}
+
+function postCollection(path: string, body?: object): Promise<Response> {
+  return fetch(collectionUrl(path), {
+    method: 'POST',
+    headers: { authorization: `Bearer ${sessionToken}`, 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  })
+}
 
 afterAll(async () => {
   await app?.close()

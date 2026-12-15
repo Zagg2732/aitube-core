@@ -7,6 +7,7 @@ import type {
   AdminSummaryResult,
   AdminTranscriptResult,
   AdminVideoResultResponse,
+  ApprovedChannelCollectionsResponse,
   ApprovedChannelListResponse,
   ChannelCollectionFailureCode,
   ChannelCollectionReason,
@@ -524,7 +525,26 @@ export class PipelineChannelCollectionService {
     private readonly repository: CollectionJobRepository,
     private readonly collections: DiscoveryCollectionService,
     @Inject(LEASE_CLOCK) private readonly clock: Clock,
+    private readonly videos: DiscoveryVideoService,
   ) {}
+
+  async collectApprovedChannels(): Promise<ApprovedChannelCollectionsResponse> {
+    const channelIds = await this.videos.listApprovedChannelIds()
+    const items: ApprovedChannelCollectionsResponse['items'] = []
+    for (const channelId of channelIds) {
+      const outcome = await this.collectChannel(channelId, 'manual')
+      if (outcome.status === 'failed') {
+        items.push({ channelId, status: outcome.status, videoCount: 0, code: outcome.code })
+        continue
+      }
+      items.push({
+        channelId,
+        status: outcome.status,
+        videoCount: outcome.status === 'collected' ? outcome.videoCount : 0,
+      })
+    }
+    return { items }
+  }
 
   async collectChannel(
     channelId: string,

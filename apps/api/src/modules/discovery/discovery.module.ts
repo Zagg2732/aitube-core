@@ -23,17 +23,25 @@ import { YouTubeRawLogRepository } from './repository/youtube-raw-log.repository
 })
 export class DiscoveryVideoModule {}
 
+@Module({
+  imports: [ApiConfigModule.forFeature('youtube')],
+  providers: [
+    YouTubeRawLogRepository,
+    { provide: YOUTUBE_CLIENT_FACTORY, useValue: createYouTubeClient },
+  ],
+  exports: [ApiConfigModule, YouTubeRawLogRepository, YOUTUBE_CLIENT_FACTORY],
+})
+class DiscoveryYouTubeModule {}
+
 /**
  * 채널 수집 기능의 discovery 단계(pipeline PipelineChannelCollectionModule이 import한다). YouTube 키는 실행 시점에 읽고
  * (없으면 api_key_missing), 원본 로그 Mongo는 실행 때 연결한다. DB 토큰은 전역 DatabaseModule, MongoClient는 전역 MongoModule이 제공한다
  */
 @Module({
-  imports: [ApiConfigModule.forFeature('youtube'), DiscoveryVideoModule],
+  imports: [DiscoveryYouTubeModule, DiscoveryVideoModule],
   providers: [
     DiscoveryCollectionService,
     ChannelCollectionRepository,
-    YouTubeRawLogRepository,
-    { provide: YOUTUBE_CLIENT_FACTORY, useValue: createYouTubeClient },
     { provide: COLLECTION_SLEEP, useValue: delay },
   ],
   exports: [DiscoveryCollectionService],
@@ -42,12 +50,8 @@ export class DiscoveryCollectionModule {}
 
 // DB 토큰은 전역 DatabaseModule, MongoClient는 전역 MongoModule이 제공한다
 @Module({
-  imports: [ApiConfigModule.forFeature('youtube'), DiscoveryVideoModule],
+  imports: [DiscoveryYouTubeModule, DiscoveryVideoModule],
   controllers: [DiscoveryController],
-  providers: [
-    DiscoveryService,
-    YouTubeRawLogRepository,
-    { provide: YOUTUBE_CLIENT_FACTORY, useValue: createYouTubeClient },
-  ],
+  providers: [DiscoveryService],
 })
 export class DiscoveryModule {}

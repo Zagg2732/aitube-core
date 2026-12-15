@@ -1,5 +1,8 @@
 import type {
   DiscoveryPreviewResponse,
+  DiscoverySearchDefaultsResponse,
+  DiscoverySearchResponse,
+  DiscoveryUploadsResponse,
   HumanReviewHistoryResponse,
   HumanReviewResult,
   RawLogDetail,
@@ -9,6 +12,8 @@ import {
   Body,
   Controller,
   Get,
+  HttpCode,
+  HttpStatus,
   Param,
   Post,
   Query,
@@ -18,6 +23,7 @@ import {
 } from '@nestjs/common'
 import { AdminAuthGuard } from '../admin-auth/guard/admin-auth.guard.js'
 import { DiscoveryService } from './discovery.service.js'
+import { DiscoverySearchBody } from './dto/discovery-search.dto.js'
 import { ChannelReviewParams, HumanReviewBody } from './dto/human-review.dto.js'
 import { RawLogDetailParams, RawLogListQuery } from './dto/raw-log.dto.js'
 
@@ -33,6 +39,23 @@ interface AdminRequest {
 @UseGuards(AdminAuthGuard)
 export class DiscoveryController {
   constructor(private readonly discoveryService: DiscoveryService) {}
+
+  @Get('searches/defaults')
+  getSearchDefaults(): DiscoverySearchDefaultsResponse {
+    return this.discoveryService.getSearchDefaults()
+  }
+
+  @Post('searches')
+  @HttpCode(HttpStatus.OK)
+  fetchChannels(@Body() body: DiscoverySearchBody): Promise<DiscoverySearchResponse> {
+    return this.discoveryService.fetchChannels(body)
+  }
+
+  @Post('uploads')
+  @HttpCode(HttpStatus.OK)
+  fetchMissingUploads(): Promise<DiscoveryUploadsResponse> {
+    return this.discoveryService.fetchMissingUploads()
+  }
 
   /** 저장된 발굴 후보(1차 필터 판정·최근 영상)와 판정별 집계 */
   @Get('preview')

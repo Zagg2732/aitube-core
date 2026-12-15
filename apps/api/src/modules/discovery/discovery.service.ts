@@ -3,7 +3,12 @@ import type {
   ChannelCollectionFailureCode,
   ChannelCollectionReason,
   Decision,
+  DiscoveryPageTokenExpiredResponse,
   DiscoveryPreviewResponse,
+  DiscoverySearchDefaultsResponse,
+  DiscoverySearchRequest,
+  DiscoverySearchResponse,
+  DiscoveryUploadsResponse,
   HumanReview,
   HumanReviewHistoryResponse,
   HumanReviewResult,
@@ -34,6 +39,7 @@ import {
   toVideoFacts,
   YOUTUBE_CLIENT_FACTORY,
   type YouTubeClientFactory,
+  YouTubePageTokenExpiredError,
   YouTubeQuotaExceededError,
 } from './client/youtube-discovery.client.js'
 import {
@@ -47,6 +53,11 @@ import {
   splitByWindow,
 } from './domain/channel-collection.js'
 import { evaluateChannel, RULE_VERSION } from './domain/channel-filter.js'
+import {
+  DISCOVERY_SEARCH_DEFAULTS,
+  DISCOVERY_SEARCH_ORDERS,
+  DISCOVERY_SEARCH_TOPICS,
+} from './domain/discovery-search.js'
 import {
   type HumanReviewInput,
   isSameHumanReview,
@@ -119,36 +130,7 @@ interface RetryState {
 
 export type DecisionCounts = Record<Decision, number>
 
-export interface FetchChannelsResult {
-  searchCount: number
-  uniqueChannelCount: number
-  evaluatedCount: number
-  counts: DecisionCounts
-  /** 실제로 쓴 행 수(더 최근 수집본이 있어 건너뛴 채널 제외) */
-  written: number
-  estimatedQuotaUnits: number
-}
-
-export interface UploadFailure {
-  channelId: string
-  reason: string
-}
-
-/** quotaExceeded로 중단했을 때: 메시지와 중단한 순번(1부터) */
-export interface QuotaStop {
-  message: string
-  at: number
-}
-
-export interface FetchUploadsResult {
-  targetCount: number
-  succeeded: number
-  failures: UploadFailure[]
-  /** 실제로 쓴 영상 행 수 */
-  videoCount: number
-  calls: number
-  quotaStop: QuotaStop | null
-}
+type FetchUploadsResult = Omit<DiscoveryUploadsResponse, 'estimatedQuotaUnits'>
 
 type UploadsOutcome =
   | { fetched: FetchedList<YouTubePlaylistItem> }
@@ -171,8 +153,6 @@ export const MISSING_API_KEY_MESSAGE =
 /** 판정 이력 조회 상한(append-only라 채널당 행이 적다. 넘으면 최신 100건만) */
 export const HUMAN_REVIEW_HISTORY_LIMIT = 100
 
-const QUERY =
-  '"AI 개발"|"LLM 개발"|"인공지능"|"랭체인"|"AI 에이전트"|"클로드" -부업 -수익화 -음악 -Tamil -Hindi'
 /** 쿼터 단가(units): search.list 100, channels.list·playlistItems.list·videos.list 1 */
 const SEARCH_QUOTA_UNITS = 100
 const CHANNELS_QUOTA_UNITS = 1
@@ -206,6 +186,14 @@ export class DiscoveryService {
     const row = await this.#readRawLog(() => this.rawLog.findById(id))
     if (row === null) throw new NotFoundException('보관 중인 원본 응답을 찾을 수 없습니다.')
     return { ...toRawLogSummary(row), params: row.params, body: row.body }
+  }
+
+  getSearchDefaults(): DiscoverySearchDefaultsResponse {
+    return {
+      ...DISCOVERY_SEARCH_DEFAULTS,
+      orders: DISCOVERY_SEARCH_ORDERS,
+      topicIds: DISCOVERY_SEARCH_TOPICS,
+    }
   }
 
   /** 저장된 발굴 후보를 응답 계약 모양으로 바꾼다(시각은 ISO 문자열, 내부 관리 컬럼은 싣지 않음). */
@@ -297,9 +285,19 @@ export class DiscoveryService {
    * YouTube 호출·Mongo 원본 저장은 PG 트랜잭션 밖이고, 후보 저장과 성공 기록은 한 트랜잭션이다.
    * 실패하면 확인한 건수와 안전한 단계·코드를 별도로 기록하고 원래 오류를 그대로 던진다.
    */
-  async fetchChannels(): Promise<FetchChannelsResult> {
+  async fetchChannels(
+    request: DiscoverySearchRequest = DISCOVERY_SEARCH_DEFAULTS,
+  ): Promise<DiscoverySearchResponse> {
     const apiKey = await this.#preflight()
-    const runId = await this.repository.startRun(QUERY)
+    const { query, order, regionCode, relevanceLanguage, topicId, pageToken } = request
+    const runId = await this.repository.startRun(query, {
+      query,
+      order,
+      regionCode,
+      relevanceLanguage,
+      topicId,
+      hasPageToken: pageToken !== undefined,
+    })
     const client = this.createClient(apiKey, this.rawLog)
     const failure: RunFailure = {
       stage: 'search',
@@ -309,7 +307,7 @@ export class DiscoveryService {
       evaluatedCount: null,
     }
     try {
-      const search = (await client.searchChannels(QUERY)).data
+      const search = (await client.searchChannels(request)).data
       const ids = [
         ...new Set(search.items.map((item) => item.id?.channelId).filter((id) => id !== undefined)),
       ]
@@ -349,9 +347,17 @@ export class DiscoveryService {
         ...summary,
         counts: countDecisions(evaluated.map((channel) => channel.decision)),
         written: inserted + updated,
+        nextPageToken: search.nextPageToken ?? null,
       }
     } catch (error) {
       await this.#recordFailure(runId, { ...failure, code: toFailureCode(error, failure.stage) })
+      if (error instanceof YouTubePageTokenExpiredError) {
+        const response: DiscoveryPageTokenExpiredResponse = {
+          code: 'PAGE_TOKEN_EXPIRED',
+          message: error.message,
+        }
+        throw new ConflictException(response)
+      }
       throw error
     }
   }
@@ -361,10 +367,14 @@ export class DiscoveryService {
    * 채널마다 별도 트랜잭션이라 중단 전에 저장한 채널은 남는다.
    * 원본 저장 실패·DB 실패는 전체 중단, quotaExceeded는 그 채널에서 중단, 그 밖의 API 오류는 기록하고 계속한다.
    */
-  async fetchUploads(): Promise<FetchUploadsResult> {
+  async fetchUploads({
+    shouldSkipChannelsWithVideos = false,
+  }: {
+    shouldSkipChannelsWithVideos?: boolean
+  } = {}): Promise<FetchUploadsResult> {
     // 사전 점검을 마친 뒤에만 클라이언트를 만든다
     const client = this.createClient(await this.#preflight(), this.rawLog)
-    const targets = await this.repository.listUploadTargets()
+    const targets = await this.repository.listUploadTargets(shouldSkipChannelsWithVideos)
     const result: FetchUploadsResult = {
       targetCount: targets.length,
       succeeded: 0,
@@ -391,6 +401,11 @@ export class DiscoveryService {
       result.succeeded += 1
     }
     return result
+  }
+
+  async fetchMissingUploads(): Promise<DiscoveryUploadsResponse> {
+    const result = await this.fetchUploads({ shouldSkipChannelsWithVideos: true })
+    return { ...result, estimatedQuotaUnits: result.calls * LIST_QUOTA_UNITS }
   }
 
   /**
@@ -461,6 +476,10 @@ export class DiscoveryService {
 @Injectable()
 export class DiscoveryVideoService {
   constructor(private readonly repository: DiscoveryRepository) {}
+
+  listApprovedChannelIds(): Promise<string[]> {
+    return this.repository.listApprovedChannelIds()
+  }
 
   /**
    * 현재 판정이 승인인 채널(최신 승인순): 승인일·승인자·승인 당시 사본(없으면 null)·현재 채널 정보(표시 필드만)·

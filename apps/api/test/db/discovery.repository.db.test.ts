@@ -337,6 +337,7 @@ describe('수집 실행 기록(discovery.runs)', () => {
 
     expect(await selectRun(runId)).toMatchObject({
       query: QUERY,
+      searchParams: null,
       status: 'started',
       finishedAt: null,
       searchCount: null,
@@ -349,6 +350,19 @@ describe('수집 실행 기록(discovery.runs)', () => {
       failureStage: null,
       failureCode: null,
     })
+  })
+
+  it('검색 파라미터와 토큰 사용 여부를 JSONB에 저장한다', async () => {
+    const searchParams = {
+      query: QUERY,
+      order: 'viewCount',
+      regionCode: 'CA',
+      relevanceLanguage: 'fr',
+      topicId: null,
+      hasPageToken: true,
+    } as const
+    const runId = await repository.startRun(QUERY, searchParams)
+    expect((await selectRun(runId)).searchParams).toEqual(searchParams)
   })
 
   it('후보 저장 결과를 쓰기 결과로 신규·갱신·건너뜀으로 나눠 성공 행에 기록하고, 기존 갱신 정책을 지킨다', async () => {
@@ -740,6 +754,16 @@ describe('관리자 판정 이력(discovery.human_labels)', () => {
     expect(
       (await repository.listUploadTargets()).find((t) => t.channelId === 'UC_t_hold')?.playlistId,
     ).toBe('UU_t_hold')
+    await repository.upsertVideos('UC_t_hold', [video('v_existing', 1)], T1)
+    expect((await repository.listUploadTargets(true)).map((target) => target.channelId)).toEqual([
+      channelId,
+      'UC_t_approved_then_hold',
+      'UC_t_same_time',
+      'UC_t_unreviewed',
+    ])
+    expect((await repository.listUploadTargets()).map((target) => target.channelId)).toContain(
+      'UC_t_hold',
+    )
   })
 
   it('프리뷰 쿼리 수는 채널·이력 수와 무관하다(이력 건수 집계가 채널별 N+1이 아님)', async () => {
@@ -881,6 +905,7 @@ describe('관리자 판정 이력(discovery.human_labels)', () => {
       ['UC_a_older', at(3), 'admin-UC_a_older-13'],
     ])
     expect(listed[0].channel.channelId).toBe(channelId)
+    expect(await repository.listApprovedChannelIds()).toEqual([channelId, 'UC_a_older'].sort())
     expect(await repository.listHumanLabels(channelId, 100)).toHaveLength(3)
   })
 

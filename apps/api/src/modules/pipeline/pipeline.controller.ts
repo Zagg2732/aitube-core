@@ -3,6 +3,7 @@ import type {
   AdminJobRerunResponse,
   AdminJobRetryResponse,
   AdminVideoResultResponse,
+  ApprovedChannelCollectionsResponse,
   ApprovedChannelListResponse,
   SubmitJobResponse,
 } from '@aitube/contracts'
@@ -34,6 +35,7 @@ import { SubmitJobBody } from './dto/submit-job.dto.js'
 import { VideoResultParams, VideoResultQuery } from './dto/video-result.dto.js'
 import { WorkerAuthGuard } from './guard/worker-auth.guard.js'
 import {
+  PipelineChannelCollectionService,
   PipelineCompletionService,
   PipelineFailureService,
   PipelineLeaseService,
@@ -106,12 +108,21 @@ export class PipelineController {
 @Controller('admin/discovery/channels')
 @UseGuards(AdminAuthGuard)
 export class PipelineApprovedChannelController {
-  constructor(private readonly pipelineService: PipelineService) {}
+  constructor(
+    private readonly pipelineService: PipelineService,
+    private readonly channelCollection: PipelineChannelCollectionService,
+  ) {}
 
   /** 현재 판정이 승인인 채널(최신 승인순): 승인 당시 사본·현재 채널 정보·수집 예약 상태·잡 진행 집계 */
   @Get('approved')
   getApprovedChannelList(): Promise<ApprovedChannelListResponse> {
     return this.pipelineService.getApprovedChannelList()
+  }
+
+  @Post('approved/collections')
+  @HttpCode(HttpStatus.OK)
+  collectApprovedChannels(): Promise<ApprovedChannelCollectionsResponse> {
+    return this.channelCollection.collectApprovedChannels()
   }
 }
 

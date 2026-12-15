@@ -8,8 +8,10 @@ import {
   YouTubeDiscoveryClient,
   YouTubeQuotaExceededError,
 } from '../../../src/modules/discovery/client/youtube-discovery.client.js'
+import { DISCOVERY_SEARCH_DEFAULTS } from '../../../src/modules/discovery/domain/discovery-search.js'
 
 const API_KEY = 'synthetic-test-key'
+const SEARCH_TOKEN_PATTERN = /page_synthetic|next_synthetic|prev_synthetic/
 const noopSink: RawLogSink = { save: async () => {} }
 const failingSink: RawLogSink = {
   save: async () => {
@@ -22,7 +24,10 @@ describe('YouTube 수집 클라이언트(YouTubeDiscoveryClient)', () => {
     const fetchImpl = vi.fn(async () => jsonResponse({ items: [{ id: { channelId: 'UCa' } }] }))
     const client = new YouTubeDiscoveryClient(API_KEY, noopSink, fetchImpl)
 
-    const result = await client.searchChannels('"AI 개발" -부업')
+    const result = await client.searchChannels({
+      ...DISCOVERY_SEARCH_DEFAULTS,
+      query: '"AI 개발" -부업',
+    })
 
     expect(result.data.items).toEqual([{ id: { channelId: 'UCa' } }])
     const [url, init] = fetchImpl.mock.calls[0] as unknown as [URL, RequestInit]
@@ -54,13 +59,44 @@ describe('YouTube 수집 클라이언트(YouTubeDiscoveryClient)', () => {
     expect(url.searchParams.get('id')).toBe(ids.join(','))
   })
 
+  it('지정한 검색 옵션과 페이지 토큰을 전송하고 다음 토큰은 원본 로그에서 가린다', async () => {
+    const log = vi.fn<RawLogSink['save']>(async () => {})
+    const fetchImpl = vi.fn<typeof fetch>(async () =>
+      jsonResponse({ items: [], nextPageToken: 'next_synthetic', prevPageToken: 'prev_synthetic' }),
+    )
+    const client = new YouTubeDiscoveryClient(API_KEY, { save: log }, fetchImpl)
+    const result = await client.searchChannels({
+      query: '합성 검색',
+      order: 'videoCount',
+      regionCode: 'CA',
+      relevanceLanguage: 'fr',
+      topicId: null,
+      pageToken: 'page_synthetic',
+    })
+
+    expect(Object.fromEntries((fetchImpl.mock.calls[0][0] as URL).searchParams)).toEqual({
+      part: 'snippet',
+      type: 'channel',
+      maxResults: '50',
+      order: 'videoCount',
+      regionCode: 'CA',
+      relevanceLanguage: 'fr',
+      q: '합성 검색',
+      pageToken: 'page_synthetic',
+    })
+    expect(result.data.nextPageToken).toBe('next_synthetic')
+    expect(JSON.stringify(log.mock.calls[0][0])).not.toMatch(SEARCH_TOKEN_PATTERN)
+  })
+
   it('403 quotaExceeded는 쿼터 초과 오류로 throw한다', async () => {
     const fetchImpl = vi.fn(async () =>
       jsonResponse({ error: { code: 403, errors: [{ reason: 'quotaExceeded' }] } }, 403),
     )
     const client = new YouTubeDiscoveryClient(API_KEY, noopSink, fetchImpl)
 
-    const error = await client.searchChannels('AI').catch((caught: Error) => caught)
+    const error = await client
+      .searchChannels(DISCOVERY_SEARCH_DEFAULTS)
+      .catch((caught: Error) => caught)
 
     expect(error).toBeInstanceOf(Error)
     expect(error).toBeInstanceOf(YouTubeQuotaExceededError)
@@ -148,7 +184,7 @@ describe('YouTube 수집 클라이언트(YouTubeDiscoveryClient)', () => {
     )
 
     const error = await new YouTubeDiscoveryClient(API_KEY, noopSink, fetchImpl)
-      .searchChannels('AI')
+      .searchChannels(DISCOVERY_SEARCH_DEFAULTS)
       .catch((caught: Error) => caught)
 
     expect((error as Error).message).toBe(
@@ -172,7 +208,7 @@ describe('YouTube 수집 클라이언트(YouTubeDiscoveryClient)', () => {
     const fetchImpl = vi.fn(async () => jsonResponse({ items: [{ id: { channelId: 'UCa' } }] }))
     const client = new YouTubeDiscoveryClient(API_KEY, failingSink, fetchImpl)
 
-    const outcome = await client.searchChannels('AI').then(
+    const outcome = await client.searchChannels(DISCOVERY_SEARCH_DEFAULTS).then(
       (result) => ({ result }),
       (error: Error) => ({ error }),
     )
@@ -188,7 +224,9 @@ describe('YouTube 수집 클라이언트(YouTubeDiscoveryClient)', () => {
     )
     const client = new YouTubeDiscoveryClient(API_KEY, failingSink, fetchImpl)
 
-    const error = await client.searchChannels('AI').catch((caught: Error) => caught)
+    const error = await client
+      .searchChannels(DISCOVERY_SEARCH_DEFAULTS)
+      .catch((caught: Error) => caught)
 
     expect(error).toBeInstanceOf(RawLogSaveError)
     expect(error).not.toBeInstanceOf(YouTubeQuotaExceededError)
@@ -206,7 +244,9 @@ describe('YouTube 수집 클라이언트(YouTubeDiscoveryClient)', () => {
       const { entries, sink } = capturingSink()
       const client = new YouTubeDiscoveryClient(API_KEY, sink, async () => jsonResponse(weird, 400))
 
-      const error = await client.searchChannels('AI').catch((caught: Error) => caught)
+      const error = await client
+        .searchChannels(DISCOVERY_SEARCH_DEFAULTS)
+        .catch((caught: Error) => caught)
 
       expect(entries).toHaveLength(1)
       expect(entries[0]).toMatchObject({ ok: false, status: 400, body: weird })
@@ -230,7 +270,10 @@ describe('YouTube 수집 클라이언트(YouTubeDiscoveryClient)', () => {
       async () => new Response(text, { status: 200 }),
     )
 
-    const result = await client.searchChannels(`AI ${API_KEY}`)
+    const result = await client.searchChannels({
+      ...DISCOVERY_SEARCH_DEFAULTS,
+      query: `AI ${API_KEY}`,
+    })
 
     const redactedBody = {
       items: [
@@ -259,7 +302,9 @@ describe('YouTube 수집 클라이언트(YouTubeDiscoveryClient)', () => {
       jsonResponse({ items: [] }),
     )
 
-    const error = await client.searchChannels('AI').catch((caught: Error) => caught)
+    const error = await client
+      .searchChannels(DISCOVERY_SEARCH_DEFAULTS)
+      .catch((caught: Error) => caught)
 
     expect(error).toBeInstanceOf(RawLogSaveError)
     expect((error as Error).message).toBe('원본 로그 저장 실패: 저장소 오류 [REDACTED]')
@@ -275,7 +320,9 @@ describe('YouTube 수집 클라이언트(YouTubeDiscoveryClient)', () => {
         async () => new Response(brokenBody(), { status }),
       )
 
-      const error = await client.searchChannels('AI').catch((caught: Error) => caught)
+      const error = await client
+        .searchChannels(DISCOVERY_SEARCH_DEFAULTS)
+        .catch((caught: Error) => caught)
 
       expect(entries).toHaveLength(1)
       expect(entries[0]).toMatchObject({ status, ok: false, body: null })
@@ -291,7 +338,9 @@ describe('YouTube 수집 클라이언트(YouTubeDiscoveryClient)', () => {
       failingSink,
       async () => new Response(brokenBody(), { status: 503 }),
     )
-    const error = await client.searchChannels('AI').catch((caught: Error) => caught)
+    const error = await client
+      .searchChannels(DISCOVERY_SEARCH_DEFAULTS)
+      .catch((caught: Error) => caught)
     expect(error).toBeInstanceOf(RawLogIncompleteError)
     expect((error as Error).message).toContain('합성 스트림 오류')
     expect((error as Error).message).toContain('합성 저장 오류')
@@ -304,7 +353,9 @@ describe('YouTube 수집 클라이언트(YouTubeDiscoveryClient)', () => {
     }
     const client = new YouTubeDiscoveryClient(API_KEY, sink, fetchImpl)
 
-    const error = await client.searchChannels('AI').catch((caught: Error) => caught)
+    const error = await client
+      .searchChannels(DISCOVERY_SEARCH_DEFAULTS)
+      .catch((caught: Error) => caught)
 
     expect(error).toBeInstanceOf(Error)
     expect(error).not.toBeInstanceOf(RawLogSaveError)

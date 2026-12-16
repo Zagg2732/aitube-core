@@ -19,7 +19,6 @@ interface ReviewQueueProps {
   historyAction?: HistoryAction
 }
 
-/** 2차 판정 대기열: 1차 pass·review 채널을 미검토·보류·승인·거절 탭(건수)으로 나눠 보여준다 */
 export function ReviewQueue({
   result,
   tab: current,

@@ -12,13 +12,28 @@ const CHANNELS = [
   createChannel('UCnew', 'pass', '2026-12-03T00:00:00.000Z'),
   createChannel('UCold', 'review', '2026-12-01T00:00:00.000Z'),
   createChannel('UCmid', 'pass', '2026-12-02T00:00:00.000Z'),
-  // 1차 reject는 관리자 판정이 있어도 2차 대상이 아니다
   createChannel('UCrej', 'reject', '2026-11-01T00:00:00.000Z'),
+  {
+    ...createChannel('UCrejReset', 'reject', '2026-11-01T00:00:00.000Z'),
+    humanReviewCount: 2,
+  },
+  createChannel(
+    'UCrejApproved',
+    'reject',
+    '2026-11-01T00:00:00.000Z',
+    createReview('approved', '2026-12-09T00:00:00.000Z'),
+  ),
   createChannel(
     'UCrejHeld',
     'reject',
     '2026-11-01T00:00:00.000Z',
     createReview('on_hold', '2026-12-09T00:00:00.000Z'),
+  ),
+  createChannel(
+    'UCrejRejected',
+    'reject',
+    '2026-11-01T00:00:00.000Z',
+    createReview('rejected', '2026-12-09T00:00:00.000Z'),
   ),
   createChannel(
     'UCheldA',
@@ -41,11 +56,10 @@ const CHANNELS = [
 ]
 
 describe('2차 판정 대상·상태 탭(review-tabs)', () => {
-  it('대상은 1차 pass·review뿐이고 1차 reject는 관리자 판정이 있어도 뺀다', () => {
+  it('1차 reject 중 이력이 없거나 최신 기록이 심사 초기화인 채널은 2차 대상에서 제외한다', () => {
     const targetIds = toChannelIds(filterReviewTargets(CHANNELS))
     expect(targetIds).not.toContain('UCrej')
-    expect(targetIds).not.toContain('UCrejHeld')
-    expect(targetIds).toHaveLength(6)
+    expect(targetIds).not.toContain('UCrejReset')
   })
 
   it('탭 순서는 미검토·승인·보류·거절이다', () => {
@@ -61,27 +75,33 @@ describe('2차 판정 대상·상태 탭(review-tabs)', () => {
     expect(parseReviewTab(value)).toBe(expected)
   })
 
-  it('미검토는 1차 판정 시각 오름차순, 그 외는 최신 관리자 판정 시각 내림차순이다', () => {
+  it('미검토는 1차 판정 시각 오름차순이다', () => {
     expect(toChannelIds(selectChannelsForReviewTab(CHANNELS, 'unreviewed'))).toEqual([
       'UCold',
       'UCmid',
       'UCnew',
     ])
-    expect(toChannelIds(selectChannelsForReviewTab(CHANNELS, 'on_hold'))).toEqual([
-      'UCheldB',
-      'UCheldA',
-    ])
-    expect(selectChannelsForReviewTab(CHANNELS, 'rejected')).toEqual([])
     // 원본 배열 순서는 바꾸지 않는다
     expect(CHANNELS[0].channelId).toBe('UCnew')
   })
 
+  it.each([
+    ['approved', ['UCrejApproved', 'UCok']],
+    ['on_hold', ['UCrejHeld', 'UCheldB', 'UCheldA']],
+    ['rejected', ['UCrejRejected']],
+  ] as const)(
+    '1차 reject여도 현재 2차 판정이 %s이면 해당 탭에 남고, 최근 판정 순으로 표시한다',
+    (tab, expected) => {
+      expect(toChannelIds(selectChannelsForReviewTab(CHANNELS, tab))).toEqual(expected)
+    },
+  )
+
   it('탭 건수는 2차 대상 기준이다', () => {
     expect(countReviewTabs(CHANNELS)).toEqual({
       unreviewed: 3,
-      on_hold: 2,
-      approved: 1,
-      rejected: 0,
+      on_hold: 3,
+      approved: 2,
+      rejected: 1,
     })
   })
 })

@@ -1,4 +1,4 @@
-// 1차 필터 v1: 점수 없이 정형 사유(reasons)와 관찰 피처(signals)만 기록하는 순수 함수.
+// 1차 필터: 점수 없이 정형 사유(reasons)와 관찰 피처(signals)만 기록하는 순수 함수.
 // 판정 우선순위는 reject > review > pass 이다.
 import type {
   CategoryHint,
@@ -35,9 +35,9 @@ interface AiKeywordMatch {
 }
 
 /** 판정과 함께 저장하는 규칙 버전. 기준을 바꾸면 올린다. */
-export const RULE_VERSION = 'v1'
+export const RULE_VERSION = 'v2'
 
-const MIN_SUBSCRIBERS = 1000
+const MIN_SUBSCRIBERS = 10_000
 const MIN_VIDEOS = 10
 /** 구독자 구간 경계(이상) */
 const TIER_1K = 1000

@@ -819,7 +819,7 @@ describe('관리자 판정 이력(discovery.human_labels)', () => {
     const approvedAgain = await repository.addHumanLabel(label())
     // 승인 뒤 재수집으로 후보 행이 바뀐다
     await seedChannels(
-      [evaluated({ id: channelId, title: '바뀐 합성 채널', subscriberCount: '7000' }, T2)],
+      [evaluated({ id: channelId, title: '바뀐 합성 채널', subscriberCount: '17000' }, T2)],
       T2,
     )
 
@@ -827,7 +827,7 @@ describe('관리자 판정 이력(discovery.human_labels)', () => {
       title: '합성 AI 개발 채널',
       customUrl: null,
       thumbnailUrl: null,
-      subscriberCount: 5000,
+      subscriberCount: 15_000,
       hiddenSubscriberCount: false,
       videoCount: 50,
       viewCount: null,
@@ -845,7 +845,7 @@ describe('관리자 판정 이력(discovery.human_labels)', () => {
     expect('row' in approvedAgain && approvedAgain.row.id).toBe(rows[2].id)
     const [listed] = await repository.listApprovedChannels()
     expect(listed.snapshot).toEqual(then)
-    expect(listed.channel).toMatchObject({ title: '바뀐 합성 채널', subscriberCount: 7000 })
+    expect(listed.channel).toMatchObject({ title: '바뀐 합성 채널', subscriberCount: 17_000 })
   })
 
   it('심사 초기화가 최신이면 판정 없는 채널처럼 대기 목록(프리뷰 현재 판정 null·업로드 대상)에 다시 나오고 승인 목록에서 빠지며, 이력에는 모두 남는다', async () => {

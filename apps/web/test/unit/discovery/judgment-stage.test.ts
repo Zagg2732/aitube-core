@@ -17,7 +17,6 @@ const CHANNELS = [
   createChannel('UCnew', 'pass', '2026-12-03T00:00:00.000Z'),
   createChannel('UCold', 'review', '2026-12-01T00:00:00.000Z'),
   createChannel('UCmid', 'pass', '2026-12-02T00:00:00.000Z'),
-  // 1차 reject는 관리자 판정이 있어도 2차 대상이 아니다
   createChannel('UCrej', 'reject', '2026-11-01T00:00:00.000Z'),
   createChannel(
     'UCrejHeld',

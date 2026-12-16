@@ -362,11 +362,10 @@ describe('DiscoveryService.reevaluate', () => {
         lastFetchedAt: T1,
       }
     }
-    // A: reject → pass로 바뀜(갱신), B: reject → pass지만 건너뜀, C: pass 유지
     repository.listForReevaluation.mockResolvedValue([
-      stored('UCsynthA', 'reject', '5000'),
-      stored('UCsynthB', 'reject', '5000'),
-      stored('UCsynthC', 'pass', '5000'),
+      stored('UCsynthA', 'pass', '5000'),
+      stored('UCsynthB', 'pass', '5000'),
+      stored('UCsynthC', 'pass', '15000'),
     ])
     repository.updateEvaluations.mockResolvedValue({
       updatedIds: ['UCsynthA', 'UCsynthC'],
@@ -391,12 +390,12 @@ describe('DiscoveryService.reevaluate', () => {
       ['UCsynthC', T1],
     ])
     expect(result).toEqual({
-      ruleVersion: 'v1',
+      ruleVersion: 'v2',
       evaluatedCount: 3,
       updatedCount: 2,
       skipped: 1,
       changedCount: 1,
-      before: { pass: 1, review: 0, reject: 2 },
+      before: { pass: 3, review: 0, reject: 0 },
       after: { pass: 2, review: 0, reject: 1 },
     })
   })

@@ -27,11 +27,11 @@ export function toReviewTabHref(tab: ReviewTab): string {
   return `?status=${tab}`
 }
 
-/** 2차 판정 대상: 1차 판정이 pass·review인 채널(1차 reject는 대상 아님) */
+/** 현재 관리자 판정이 있는 채널은 1차 재평가 이후에도 2차 판정 탭에 남긴다. */
 export function filterReviewTargets(
   channels: readonly DiscoveryPreviewChannel[],
 ): DiscoveryPreviewChannel[] {
-  return channels.filter((channel) => channel.decision !== 'reject')
+  return channels.filter((channel) => channel.decision !== 'reject' || channel.humanReview !== null)
 }
 
 /** 탭별 건수(2차 대상 기준) */

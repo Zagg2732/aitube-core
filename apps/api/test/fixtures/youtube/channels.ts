@@ -13,7 +13,7 @@ export interface ChannelOptions {
   videoCount?: string
 }
 
-/** 기본값은 pass 조건(구독자 5,000·영상 50·업로드 재생목록·AI 키워드·국가 KR)을 모두 만족한다. */
+/** 기본 채널은 구독자 15,000명, 영상 50개, 업로드 재생목록과 AI 키워드로 pass한다. */
 export function syntheticChannel(options: ChannelOptions = {}): YouTubeChannel {
   function hasOption(key: keyof ChannelOptions): boolean {
     return key in options
@@ -31,7 +31,7 @@ export function syntheticChannel(options: ChannelOptions = {}): YouTubeChannel {
       relatedPlaylists: { uploads: hasOption('uploads') ? options.uploads : 'UUsynthetic0001' },
     },
     statistics: {
-      subscriberCount: hasOption('subscriberCount') ? options.subscriberCount : '5000',
+      subscriberCount: hasOption('subscriberCount') ? options.subscriberCount : '15000',
       hiddenSubscriberCount: options.hiddenSubscriberCount ?? false,
       videoCount: hasOption('videoCount') ? options.videoCount : '50',
     },

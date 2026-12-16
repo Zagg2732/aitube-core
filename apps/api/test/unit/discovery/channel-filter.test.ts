@@ -2,11 +2,12 @@ import { describe, expect, it } from 'vitest'
 import { evaluateChannel } from '../../../src/modules/discovery/domain/channel-filter.js'
 import { type ChannelOptions, syntheticChannel } from '../../fixtures/youtube/channels.js'
 
-describe('1차 필터 v1 — reject', () => {
-  it('구독자 999명이면 SUBSCRIBER_BELOW_THRESHOLD로 reject한다', () => {
-    const result = evaluate({ subscriberCount: '999' })
+describe('1차 필터 — reject', () => {
+  it('구독자 9,999명이면 SUBSCRIBER_BELOW_THRESHOLD로 reject한다', () => {
+    const result = evaluate({ subscriberCount: '9999' })
     expect(result.decision).toBe('reject')
     expect(result.reasons).toEqual(['SUBSCRIBER_BELOW_THRESHOLD'])
+    expect(result.signals.subscriberTier).toBe('1k_to_10k')
   })
 
   it('구독자 비공개 채널은 SUBSCRIBER_COUNT_HIDDEN으로 reject한다', () => {
@@ -26,7 +27,7 @@ describe('1차 필터 v1 — reject', () => {
   })
 })
 
-describe('1차 필터 v1 — review', () => {
+describe('1차 필터 — review', () => {
   it('영상이 9개이면 LOW_VIDEO_COUNT로 review한다', () => {
     const result = evaluate({ videoCount: '9' })
     expect(result.decision).toBe('review')
@@ -53,16 +54,16 @@ describe('1차 필터 v1 — review', () => {
   })
 })
 
-describe('1차 필터 v1 — pass와 비감점 플래그', () => {
-  it('구독자 1000명·영상 10개 경계를 넘으면 통과 사유 3개로 pass한다', () => {
-    const result = evaluate({ subscriberCount: '1000', videoCount: '10' })
+describe('1차 필터 — pass와 비감점 플래그', () => {
+  it('구독자 10,000명·영상 10개면 통과 사유 3개로 pass한다', () => {
+    const result = evaluate({ subscriberCount: '10000', videoCount: '10' })
     expect(result.decision).toBe('pass')
     expect(result.reasons).toEqual([
       'MEETS_SUBSCRIBER_THRESHOLD',
       'HAS_UPLOADS_PLAYLIST',
       'AI_TOPIC_MATCHED',
     ])
-    expect(result.signals.subscriberTier).toBe('1k_to_10k')
+    expect(result.signals.subscriberTier).toBe('10k_to_100k')
   })
 
   it('국가 정보가 없어도 감점 없이 pass하고 COUNTRY_MISSING만 기록한다', () => {
@@ -89,7 +90,7 @@ describe('1차 필터 v1 — pass와 비감점 플래그', () => {
   })
 })
 
-describe('1차 필터 v1 — 키워드 매칭', () => {
+describe('1차 필터 — 키워드 매칭', () => {
   it('영문은 단어 단위로 찾아 GPT4o·Claude3.5·AI개발은 잡고 said·email 속 ai는 무시한다', () => {
     expect(
       evaluate({ title: 'GPT4o와 Claude3.5', description: '' }).signals.matchedKeywords,

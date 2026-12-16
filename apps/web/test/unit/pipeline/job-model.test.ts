@@ -85,6 +85,8 @@ describe('재전사 버튼 표시(canRerunTranscribe)', () => {
     const item = {
       videoId: VIDEO_ID,
       title: null,
+      channelTitle: null,
+      thumbnailUrl: null,
       transcribe: createJob({ state: transcribe }),
       summarize: summarize === null ? null : createJob({ state: summarize }),
       transcriptRepetition: null,

@@ -50,11 +50,13 @@ describe('목록 한 행(toAdminVideoJobs)', () => {
           summarize: null,
           transcriptRepetition: null,
         },
-        '합성 제목',
+        { title: '합성 제목', channelTitle: '합성 채널', thumbnailUrl: null },
       ),
     ).toEqual({
       videoId: 'Synth_vid-1',
       title: '합성 제목',
+      channelTitle: '합성 채널',
+      thumbnailUrl: null,
       transcribe: {
         jobKey: 'transcribe-Synth_vid-1-large-v3',
         state: 'COMPLETED',

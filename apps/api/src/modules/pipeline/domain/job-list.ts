@@ -20,6 +20,8 @@ export interface VideoJobListRow {
   transcriptRepetition: TranscriptRepetition | null
 }
 
+type JobListVideo = Pick<AdminVideoJobs, 'title' | 'channelTitle' | 'thumbnailUrl'>
+
 export const ADMIN_JOB_FILTERS = [
   'all',
   'active',
@@ -34,7 +36,7 @@ export const ADMIN_JOB_FILTER_STATES: Record<AdminJobFilter, readonly AdminJobSt
 }
 
 /** 목록 한 행 응답. 마지막 변경 시각은 두 잡 중 늦은 쪽이다 */
-export function toAdminVideoJobs(row: VideoJobListRow, title: string | null): AdminVideoJobs {
+export function toAdminVideoJobs(row: VideoJobListRow, video: JobListVideo | null): AdminVideoJobs {
   const { transcribe, summarize } = row
   const updatedAt =
     summarize !== null && summarize.updatedAt > transcribe.updatedAt
@@ -42,7 +44,9 @@ export function toAdminVideoJobs(row: VideoJobListRow, title: string | null): Ad
       : transcribe.updatedAt
   return {
     videoId: row.videoId,
-    title,
+    title: video?.title ?? null,
+    channelTitle: video?.channelTitle ?? null,
+    thumbnailUrl: video?.thumbnailUrl ?? null,
     transcribe: toAdminJob(transcribe),
     summarize: summarize === null ? null : toAdminJob(summarize),
     transcriptRepetition: row.transcriptRepetition,

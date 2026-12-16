@@ -3,7 +3,6 @@
 import { type NormalizedSummary, VIDEO_ID_PATTERN } from '@aitube/job-contracts'
 import { describe, expect, it } from 'vitest'
 import {
-  type CollectedVideoSource,
   encodePublicFeedCursor,
   PUBLIC_VIDEO_PAGE_SIZE,
   parsePublicFeedCursor,
@@ -34,9 +33,10 @@ const storedSummary: NormalizedSummary = {
   generalTech: ['합성 일반 기술'],
 }
 
-const video: CollectedVideoSource = {
+const video = {
   title: '합성 영상 제목',
   channelTitle: '합성 채널',
+  thumbnailUrl: 'https://example.test/thumb.jpg',
   publishedAt: new Date('2026-12-01T09:00:00.000Z'),
 }
 

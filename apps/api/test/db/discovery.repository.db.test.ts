@@ -13,6 +13,7 @@ import {
   evaluateChannel,
   RULE_VERSION,
 } from '../../src/modules/discovery/domain/channel-filter.js'
+import { ChannelCollectionRepository } from '../../src/modules/discovery/repository/channel-collection.repository.js'
 import {
   DiscoveryRepository,
   type HumanLabelInput,
@@ -236,17 +237,17 @@ describe('Postgres 쓰기 오류', () => {
     expect((error as Error).cause).toBeUndefined()
   })
 
-  it('제목 일괄 조회(관리자 잡 목록)도 DB 연결 실패를 SQL·영상 ID·cause 없는 오류로 바꾼다', async () => {
+  it('영상 정보 조회도 DB 연결 실패를 SQL·영상 ID·cause 없는 오류로 바꾼다', async () => {
     // 닫힌 루프백 포트: 연결 거부(ECONNREFUSED)
     const unreachable = new pg.Pool({ connectionString: 'postgres://synthetic@127.0.0.1:1/none' })
     try {
       const error = await new DiscoveryRepository(drizzle(unreachable))
-        .findVideoTitles(['Secret_vid1'])
+        .findCollectedVideos(['Secret_vid1'])
         .catch((caught: Error) => caught)
 
       expect(error).toBeInstanceOf(DbWriteError)
       expect((error as Error).message).toBe(
-        'Postgres channel_videos 제목 조회 실패(코드 ECONNREFUSED)',
+        'Postgres channel_videos 영상 정보 조회 실패(코드 ECONNREFUSED)',
       )
       expect((error as Error).cause).toBeUndefined()
     } finally {
@@ -580,6 +581,53 @@ describe('관리자 판정 이력(discovery.human_labels)', () => {
 
   beforeEach(async () => {
     await seedChannels([evaluated({ id: channelId })], T1)
+  })
+
+  it('영상 정보는 두 저장소의 썸네일을 읽고 겹치는 영상은 승인 채널 수집 값을 우선한다', async () => {
+    const screenedThumbnail = 'https://example.test/screened.jpg'
+    const collectedThumbnail = 'https://example.test/collected.jpg'
+    await repository.upsertVideos(
+      channelId,
+      [
+        { ...video('shared', 1), thumbnailUrl: screenedThumbnail },
+        { ...video('screened', 1), thumbnailUrl: screenedThumbnail },
+      ],
+      T1,
+    )
+    await repository.addHumanLabel(label())
+    const collections = new ChannelCollectionRepository(db)
+    const collection = await collections.startCollection(channelId, 'manual', T2, T1)
+    if (!('started' in collection)) throw new Error('합성 채널 수집을 시작하지 못했습니다')
+    await collections.saveCollectedVideos(
+      collection.started,
+      [
+        {
+          videoId: 'shared',
+          title: '합성 승인 수집 영상',
+          description: '',
+          publishedAt: T1,
+          durationSeconds: 60,
+          thumbnailUrl: collectedThumbnail,
+        },
+        {
+          videoId: 'collected',
+          title: '합성 썸네일 없는 영상',
+          description: '',
+          publishedAt: T1,
+          durationSeconds: 60,
+          thumbnailUrl: null,
+        },
+      ],
+      T2,
+    )
+
+    const videos = await repository.findCollectedVideos(['shared', 'screened', 'collected'])
+    expect(videos.get('shared')).toMatchObject({
+      title: '합성 승인 수집 영상',
+      thumbnailUrl: collectedThumbnail,
+    })
+    expect(videos.get('screened')).toMatchObject({ thumbnailUrl: screenedThumbnail })
+    expect(videos.get('collected')).toMatchObject({ thumbnailUrl: null })
   })
 
   it('새 판정은 기존 행을 고치지 않고 이력에 추가되며, 프리뷰는 채널별 최신 판정 하나만 준다(없으면 null)', async () => {

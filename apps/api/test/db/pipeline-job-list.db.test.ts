@@ -127,6 +127,8 @@ describe('관리자 잡 목록(getJobList)', () => {
       {
         videoId: 'List_vid-0D',
         title: null,
+        channelTitle: null,
+        thumbnailUrl: null,
         transcribe: job('transcribe', 'List_vid-0D', 'COMPLETED'),
         summarize: job('summarize', 'List_vid-0D', 'QUEUED'),
         transcriptRepetition: repetition,
@@ -135,6 +137,8 @@ describe('관리자 잡 목록(getJobList)', () => {
       {
         videoId: 'List_vid-0A',
         title: '합성 영상 제목',
+        channelTitle: '합성 채널',
+        thumbnailUrl: null,
         transcribe: { ...job('transcribe', 'List_vid-0A', 'COMPLETED'), generation: 2 },
         summarize: {
           ...job('summarize', 'List_vid-0A', 'FAILED'),
@@ -146,6 +150,8 @@ describe('관리자 잡 목록(getJobList)', () => {
       {
         videoId: 'List_vid-0B',
         title: null,
+        channelTitle: null,
+        thumbnailUrl: null,
         transcribe: job('transcribe', 'List_vid-0B', 'QUEUED'),
         summarize: null,
         transcriptRepetition: null,
@@ -154,6 +160,8 @@ describe('관리자 잡 목록(getJobList)', () => {
       {
         videoId: 'List_vid-0C',
         title: null,
+        channelTitle: null,
+        thumbnailUrl: null,
         transcribe: {
           ...job('transcribe', 'List_vid-0C', 'FAILED'),
           failureKind: 'attempts-exhausted',

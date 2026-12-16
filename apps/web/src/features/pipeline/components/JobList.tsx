@@ -1,4 +1,9 @@
-import type { AdminJob, AdminJobFilter, AdminJobListResponse } from '@aitube/contracts'
+import type {
+  AdminJob,
+  AdminJobFilter,
+  AdminJobListResponse,
+  AdminVideoJobs,
+} from '@aitube/contracts'
 import Link from 'next/link'
 import { FailureAlert } from '@/components/FailureAlert'
 import { FilterTabs } from '@/components/FilterTabs'
@@ -24,9 +29,10 @@ interface JobCellProps {
   kindLabel: string
 }
 
+type VideoTitleLinkProps = Pick<AdminVideoJobs, 'videoId' | 'title' | 'thumbnailUrl'>
+
 /**
- * 영상 처리 목록: 전체·진행 중·실패 탭(?status=) + 재시도·재전사 결과 + 영상 1개 = 1행
- * (영상 ID는 결과 상세 링크, 전사·요약의 상태·세대·시도·실패·재시도, 맨 오른쪽 재전사).
+ * 영상마다 채널명과 결과 상세로 연결되는 제목·썸네일, 전사·요약 상태를 한 행에 표시한다.
  * 결과는 행 밖에 둔다. 필터에서 재시도·재전사가 성공하거나 409면 갱신된 목록에서 그 행이 빠질 수 있기 때문이다
  */
 export function JobList({ result, filter: current, retryAction, rerunAction }: JobListProps) {
@@ -58,11 +64,13 @@ export function JobList({ result, filter: current, retryAction, rerunAction }: J
         <p className="text-sm text-zinc-500">해당 조건의 영상이 없습니다.</p>
       ) : (
         <table className="w-full text-left text-sm">
-          <caption className="sr-only">영상별 전사·요약 진행 상황(최근 변경순 50건)</caption>
+          <caption className="sr-only">
+            영상별 채널명·제목과 전사·요약 진행 상황(최근 변경순 50건)
+          </caption>
           <thead className="border-b border-zinc-200 text-zinc-500 dark:border-zinc-800">
             <tr>
               <th scope="col" className="py-2 pr-3 font-medium">
-                영상 ID
+                채널명
               </th>
               <th scope="col" className="py-2 pr-3 font-medium">
                 제목
@@ -76,6 +84,9 @@ export function JobList({ result, filter: current, retryAction, rerunAction }: J
               <th scope="col" className="py-2 pr-3 font-medium">
                 마지막 변경
               </th>
+              <th scope="col" className="py-2 pr-3 font-medium">
+                영상 ID
+              </th>
               <th scope="col" className="py-2 font-medium">
                 재전사
               </th>
@@ -87,19 +98,18 @@ export function JobList({ result, filter: current, retryAction, rerunAction }: J
                 key={item.videoId}
                 className="border-b border-zinc-100 align-top dark:border-zinc-900"
               >
-                <td className="py-2 pr-3 font-mono">
-                  <Link
-                    href={toVideoResultHref(item.videoId)}
-                    prefetch={false}
-                    className="underline"
-                  >
-                    {item.videoId}
-                  </Link>
+                <td className="py-2 pr-3">{item.channelTitle ?? ''}</td>
+                <td className="py-2 pr-3">
+                  <VideoTitleLink
+                    videoId={item.videoId}
+                    title={item.title}
+                    thumbnailUrl={item.thumbnailUrl}
+                  />
                 </td>
-                <td className="py-2 pr-3">{item.title ?? ''}</td>
                 <JobCell job={item.transcribe} kindLabel="전사" />
                 <JobCell job={item.summarize} kindLabel="요약" />
                 <td className="py-2 pr-3 whitespace-nowrap">{formatDateTime(item.updatedAt)}</td>
+                <td className="py-2 pr-3 font-mono">{item.videoId}</td>
                 <td className="py-2">
                   {canRerunTranscribe(item) && (
                     <button
@@ -119,6 +129,32 @@ export function JobList({ result, filter: current, retryAction, rerunAction }: J
         </table>
       )}
     </div>
+  )
+}
+
+function VideoTitleLink({ videoId, title, thumbnailUrl }: VideoTitleLinkProps) {
+  const thumbnail = URL.parse(thumbnailUrl ?? '')
+  const hasThumbnail = thumbnail?.protocol === 'https:' || thumbnail?.protocol === 'http:'
+  return (
+    <Link
+      href={toVideoResultHref(videoId)}
+      prefetch={false}
+      className="flex w-fit items-start gap-3 underline"
+    >
+      {hasThumbnail && (
+        // biome-ignore lint/performance/noImgElement: 외부 썸네일을 최적화 없이 그대로 보여준다
+        <img
+          src={thumbnail.href}
+          alt=""
+          referrerPolicy="no-referrer"
+          loading="lazy"
+          width={120}
+          height={68}
+          className="h-[68px] w-[120px] shrink-0 rounded object-cover"
+        />
+      )}
+      {title || videoId}
+    </Link>
   )
 }
 

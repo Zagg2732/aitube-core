@@ -57,6 +57,10 @@ export interface AdminVideoJobs {
   videoId: string
   /** 수집한 영상(discovery)의 제목. 수집하지 않은 영상이면 null */
   title: string | null
+  /** 수집한 영상의 채널 이름. 수집하지 않은 영상이면 null */
+  channelTitle: string | null
+  /** 수집한 영상의 썸네일 URL. 저장된 썸네일이 없으면 null */
+  thumbnailUrl: string | null
   transcribe: AdminJob
   /** 요약 잡이 아직 없으면 null */
   summarize: AdminJob | null

@@ -79,10 +79,11 @@ export interface ApprovedChannelRow {
   collectedVideoIds: string[]
 }
 
-/** 수집한 영상의 공개 표시 정보(제목·채널 이름·게시 시각) */
+/** 수집한 영상의 표시 정보 */
 export interface CollectedVideo {
   title: string
   channelTitle: string
+  thumbnailUrl: string | null
   publishedAt: Date | null
 }
 
@@ -403,32 +404,19 @@ export class DiscoveryRepository {
     return videos.get(videoId)?.title ?? null
   }
 
-  /** 수집한 영상들의 제목(영상 ID → 제목). 수집하지 않은 영상은 빠진다. 실패는 SQL·영상 ID 없는 DbWriteError(관리자 API 로그로 간다) */
-  async findVideoTitles(videoIds: readonly string[]): Promise<Map<string, string>> {
-    const videos = await this.#readVideoInfo(videoIds, '제목 조회')
-    return new Map([...videos].map(([videoId, video]) => [videoId, video.title]))
-  }
-
   /**
-   * 수집한 영상들의 제목·채널 이름·게시 시각(영상 ID → 정보). 수집하지 않은 영상은 빠진다.
+   * 수집한 영상의 표시 정보를 읽는다. 수집하지 않은 영상은 빠진다.
    * 승인 채널 수집(collected_videos)과 심사용 최근 업로드(channel_videos)를 모두 보고, 둘 다 있으면 승인 채널 수집 값을 쓴다
    */
-  findCollectedVideos(videoIds: readonly string[]): Promise<Map<string, CollectedVideo>> {
-    return this.#readVideoInfo(videoIds, '영상 정보 조회')
-  }
-
-  /** 두 영상 테이블에서 영상 정보를 읽는다. action은 실패 메시지의 작업 이름(호출 쪽 구분) */
-  async #readVideoInfo(
-    videoIds: readonly string[],
-    action: string,
-  ): Promise<Map<string, CollectedVideo>> {
-    const [screened, collected] = await dbWrite(getTableName(channelVideos), action, () =>
+  async findCollectedVideos(videoIds: readonly string[]): Promise<Map<string, CollectedVideo>> {
+    const [screened, collected] = await dbWrite(getTableName(channelVideos), '영상 정보 조회', () =>
       Promise.all([
         this.#db
           .select({
             videoId: channelVideos.videoId,
             title: channelVideos.title,
             channelTitle: channelCandidates.title,
+            thumbnailUrl: channelVideos.thumbnailUrl,
             publishedAt: channelVideos.publishedAt,
           })
           .from(channelVideos)
@@ -439,6 +427,7 @@ export class DiscoveryRepository {
             videoId: collectedVideos.videoId,
             title: collectedVideos.title,
             channelTitle: channelCandidates.title,
+            thumbnailUrl: collectedVideos.thumbnailUrl,
             publishedAt: collectedVideos.publishedAt,
           })
           .from(collectedVideos)

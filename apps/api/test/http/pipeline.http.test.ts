@@ -22,7 +22,7 @@ const listTranscriptGenerations = vi.fn<PipelineRepository['listTranscriptGenera
 const loadTranscriptRevision = vi.fn<PipelineRepository['loadTranscriptRevision']>()
 const listSummaryGenerations = vi.fn<PipelineRepository['listSummaryGenerations']>()
 const loadSummaryRevision = vi.fn<PipelineRepository['loadSummaryRevision']>()
-const findVideoTitles = vi.fn<DiscoveryVideoService['findVideoTitles']>()
+const findCollectedVideos = vi.fn<DiscoveryVideoService['findCollectedVideos']>()
 const findVideoTitle = vi.fn<DiscoveryVideoService['findVideoTitle']>()
 
 let app: INestApplication
@@ -48,7 +48,7 @@ beforeAll(async () => {
       loadSummaryRevision,
     })
     .overrideProvider(DiscoveryVideoService)
-    .useValue({ findVideoTitles, findVideoTitle })
+    .useValue({ findCollectedVideos, findVideoTitle })
     .compile()
   app = moduleRef.createNestApplication({ logger: false })
   await app.listen(0, '127.0.0.1')
@@ -67,7 +67,7 @@ beforeEach(() => {
   listVideoJobs.mockReset()
   retryFailedJob.mockReset()
   rerunTranscribeJob.mockReset()
-  findVideoTitles.mockReset()
+  findCollectedVideos.mockReset()
   findVideoJobKeys.mockReset()
   listTranscriptGenerations.mockReset()
   loadTranscriptRevision.mockReset()
@@ -130,7 +130,7 @@ describe('GET /admin/pipeline/jobs', () => {
     expect(listVideoJobs).not.toHaveBeenCalled()
   })
 
-  it('status 필터를 저장소 상태 조건으로 넘기고 영상 1행 계약(제목 없으면 null)으로 응답한다(no-store)', async () => {
+  it('status 필터를 저장소 상태 조건으로 넘기고 영상 표시 정보가 포함된 1행 계약으로 응답한다(no-store)', async () => {
     const row: VideoJobListRow = {
       videoId: 'Synth_vid-1',
       transcribe: {
@@ -154,18 +154,25 @@ describe('GET /admin/pipeline/jobs', () => {
       transcriptRepetition: null,
     }
     listVideoJobs.mockResolvedValue([row])
-    findVideoTitles.mockResolvedValue(new Map())
+    const video = {
+      title: '합성 영상',
+      channelTitle: '합성 채널',
+      thumbnailUrl: 'https://example.test/thumb.jpg',
+    }
+    findCollectedVideos.mockResolvedValue(
+      new Map([['Synth_vid-1', { ...video, publishedAt: null }]]),
+    )
 
     const response = await list('?status=failed')
     expect(response.status).toBe(200)
     expect(response.headers.get('cache-control')).toBe('no-store')
     expect(listVideoJobs).toHaveBeenCalledExactlyOnceWith(['FAILED'], 50)
-    expect(findVideoTitles).toHaveBeenCalledExactlyOnceWith(['Synth_vid-1'])
+    expect(findCollectedVideos).toHaveBeenCalledExactlyOnceWith(['Synth_vid-1'])
     expect(await response.json()).toEqual({
       items: [
         {
           videoId: 'Synth_vid-1',
-          title: null,
+          ...video,
           transcribe: {
             jobKey: 'transcribe-Synth_vid-1-large-v3',
             state: 'COMPLETED',
@@ -191,7 +198,7 @@ describe('GET /admin/pipeline/jobs', () => {
 
   it('status가 없으면 전체(상태 조건 없음)이고, 알 수 없는 status·쿼리는 400이다', async () => {
     listVideoJobs.mockResolvedValue([])
-    findVideoTitles.mockResolvedValue(new Map())
+    findCollectedVideos.mockResolvedValue(new Map())
     expect((await list('')).status).toBe(200)
     expect(listVideoJobs).toHaveBeenCalledExactlyOnceWith(null, 50)
 

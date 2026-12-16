@@ -193,14 +193,14 @@ export class PipelineService {
     return { jobKey, created }
   }
 
-  /** 관리자 잡 목록: 영상 1개 = 1행, 마지막 변경 최신순 최대 50건. 제목은 discovery가 수집한 영상만 있다 */
+  /** 관리자 잡 목록: 영상 1개 = 1행, 마지막 변경 최신순 최대 50건 */
   async getJobList(filter: AdminJobFilter): Promise<AdminJobListResponse> {
     const rows = await this.repository.listVideoJobs(
       ADMIN_JOB_FILTER_STATES[filter],
       ADMIN_JOB_LIST_LIMIT,
     )
-    const titles = await this.videos.findVideoTitles(rows.map((row) => row.videoId))
-    return { items: rows.map((row) => toAdminVideoJobs(row, titles.get(row.videoId) ?? null)) }
+    const videos = await this.videos.findCollectedVideos(rows.map((row) => row.videoId))
+    return { items: rows.map((row) => toAdminVideoJobs(row, videos.get(row.videoId) ?? null)) }
   }
 
   /**

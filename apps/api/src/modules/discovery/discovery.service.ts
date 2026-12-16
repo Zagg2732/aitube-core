@@ -88,7 +88,7 @@ import {
   YouTubeRawLogRepository,
 } from './repository/youtube-raw-log.repository.js'
 
-/** pipeline 대표 요약 읽기가 붙이는 수집 영상 정보(findCollectedVideos) */
+/** pipeline 관리자 목록과 대표 요약에 붙이는 수집 영상 정보 */
 /** pipeline 채널 수집 기능·예약 실행기가 다루는 값(DiscoveryCollectionService) */
 export type {
   CollectedVideo,
@@ -511,12 +511,7 @@ export class DiscoveryVideoService {
     return this.repository.findVideoTitle(videoId)
   }
 
-  /** 수집한 영상들의 제목(영상 ID → 제목, pipeline 관리자 잡 목록). 수집하지 않은 영상은 빠진다 */
-  findVideoTitles(videoIds: readonly string[]): Promise<Map<string, string>> {
-    return this.repository.findVideoTitles(videoIds)
-  }
-
-  /** 수집한 영상들의 제목·채널 이름·게시 시각(영상 ID → 정보, pipeline 대표 요약 읽기). 수집하지 않은 영상은 빠진다 */
+  /** 수집한 영상의 표시 정보. 수집하지 않은 영상은 빠진다 */
   findCollectedVideos(videoIds: readonly string[]): Promise<Map<string, CollectedVideo>> {
     return this.repository.findCollectedVideos(videoIds)
   }

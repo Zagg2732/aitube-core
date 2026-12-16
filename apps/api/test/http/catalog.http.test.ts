@@ -66,7 +66,12 @@ describe('GET /public/videos', () => {
         videoId: 'Public_v-01',
         oneLine: '합성 한 줄 요약',
         createdAt: summarizedAt,
-        video: { title: '합성 제목', channelTitle: '합성 채널', publishedAt: null },
+        video: {
+          title: '합성 제목',
+          channelTitle: '합성 채널',
+          thumbnailUrl: 'https://example.test/thumb.jpg',
+          publishedAt: null,
+        },
       },
     ])
     const cursor = encodePublicFeedCursor({ summarizedAt, videoId: 'Public_v-02' })

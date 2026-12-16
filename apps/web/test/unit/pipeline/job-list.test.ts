@@ -13,6 +13,9 @@ const RETRY_BUTTON_PATTERN = /<button[^>]*form="job-retry"[^>]*>/g
 const RERUN_BUTTON_PATTERN = /<button[^>]*form="job-rerun"[^>]*>/g
 /** 문단의 속성과 글자(결과 문구는 태그 없는 글자다) */
 const PARAGRAPH_PATTERN = /<p([^>]*)>([^<]*)<\/p>/g
+const TABLE_HEADER_PATTERN = /<th\b[^>]*>([^<]*)<\/th>/g
+const TABLE_CELL_PATTERN = /<td\b[^>]*>(.*?)<\/td>/gs
+const LINK_PATTERN = /<a\b[^>]*>.*?<\/a>/s
 
 // 서버 액션 실행 뒤의 폼 상태를 정적 렌더에서 주려고 useActionState만 바꾼다(나머지는 실제 React).
 // 재시도·재전사 폼이 같은 상태를 받으므로 결과 문구는 폼 id로 골라 본다
@@ -57,13 +60,12 @@ describe('잡 목록(JobList)', () => {
     expect(html).toContain('video-unavailable · fetch-video-info')
   })
 
-  it('진행 중·완료 잡에는 재시도 버튼이 없고, 제목·요약 잡이 없으면 빈칸이다', () => {
+  it('진행 중·완료 잡에는 재시도 버튼이 없고, 요약 잡이 없으면 빈칸이다', () => {
     const html = renderList([
-      createRow({ title: null, transcribe: createJob('transcribe', { state: 'RUNNING' }) }),
+      createRow({ transcribe: createJob('transcribe', { state: 'RUNNING' }) }),
     ])
     expect(html).not.toContain('재시도</button>')
     expect(html).toContain('실행 중 · 시도 1회')
-    expect(html).not.toContain('합성 영상')
     // 요약 잡이 없으면 상태·시도 칸이 전사 하나뿐이다
     expect(html.match(/시도 \d+회/g)).toHaveLength(1)
   })
@@ -154,9 +156,40 @@ describe('잡 목록(JobList)', () => {
     expect(html).not.toContain('영상 처리 상태')
   })
 
-  it('영상 ID는 결과 상세 화면 링크다', () => {
-    const html = renderList([createRow({})])
-    expect(html).toContain(`href="/admin/jobs/${VIDEO_ID}"`)
+  it('열 순서가 맞고 제목과 썸네일을 함께 결과 상세로 연결하며 영상 ID는 텍스트로 표시한다', () => {
+    const thumbnailUrl = 'https://example.test/thumb.jpg'
+    const html = renderList([createRow({ channelTitle: '합성 채널', thumbnailUrl })])
+    expect([...html.matchAll(TABLE_HEADER_PATTERN)].map((match) => match[1])).toEqual([
+      '채널명',
+      '제목',
+      '전사',
+      '요약',
+      '마지막 변경',
+      '영상 ID',
+      '재전사',
+    ])
+    const cells = [...html.matchAll(TABLE_CELL_PATTERN)].map((match) => match[1])
+    expect(cells[0]).toBe('합성 채널')
+    const link = cells[1].match(LINK_PATTERN)?.[0]
+    expect(link).toContain(`href="/admin/jobs/${VIDEO_ID}"`)
+    expect(link).toContain('<img')
+    expect(link).toContain(`src="${thumbnailUrl}"`)
+    expect(link).toContain('합성 영상</a>')
+    expect(cells[5]).toBe(VIDEO_ID)
+  })
+
+  it('수집 정보가 없으면 채널명은 비우고 영상 ID를 제목 칸의 상세 링크에 표시한다', () => {
+    const html = renderList([createRow({ title: null, channelTitle: null })])
+    const cells = [...html.matchAll(TABLE_CELL_PATTERN)].map((match) => match[1])
+    expect(cells[0]).toBe('')
+    expect(cells[1]).not.toContain('<img')
+    expect(cells[1]).toContain(`href="/admin/jobs/${VIDEO_ID}"`)
+    expect(cells[1]).toContain(`>${VIDEO_ID}</a>`)
+  })
+
+  it('HTTP(S) 주소가 아닌 썸네일은 이미지로 표시하지 않는다', () => {
+    const html = renderList([createRow({ thumbnailUrl: 'file:///synthetic.jpg' })])
+    expect(html).not.toContain('<img')
   })
 
   it('현재 필터 탭에만 aria-current=page를 둔다', () => {
@@ -195,6 +228,8 @@ function createRow(fields: Partial<AdminVideoJobs>): AdminVideoJobs {
   return {
     videoId: VIDEO_ID,
     title: '합성 영상',
+    channelTitle: null,
+    thumbnailUrl: null,
     transcribe: createJob('transcribe', {}),
     summarize: null,
     transcriptRepetition: null,

@@ -15,21 +15,21 @@ import {
 
 const insertQueuedJob = vi.fn<(job: NewJob) => Promise<boolean>>()
 const listVideoJobs = vi.fn<PipelineRepository['listVideoJobs']>()
-const findVideoTitles = vi.fn<DiscoveryVideoService['findVideoTitles']>()
+const findCollectedVideos = vi.fn<DiscoveryVideoService['findCollectedVideos']>()
 let moduleRef: TestingModule
 let service: PipelineService
 
 beforeEach(async () => {
   insertQueuedJob.mockReset()
   listVideoJobs.mockReset()
-  findVideoTitles.mockReset()
+  findCollectedVideos.mockReset()
   moduleRef = await Test.createTestingModule({
     imports: [DatabaseModule, MongoModule, PipelineModule],
   })
     .overrideProvider(PipelineRepository)
     .useValue({ insertQueuedJob, listVideoJobs })
     .overrideProvider(DiscoveryVideoService)
-    .useValue({ findVideoTitles })
+    .useValue({ findCollectedVideos })
     .compile()
   service = moduleRef.get(PipelineService)
 })
@@ -53,16 +53,23 @@ describe('전사 잡 제출(PipelineService.submitJob)', () => {
 })
 
 describe('관리자 잡 목록(PipelineService.getJobList)', () => {
-  it('진행 중 필터는 QUEUED·RUNNING 조건으로 50건을 읽고, 수집한 영상만 제목을 붙인다', async () => {
+  it('진행 중 필터는 QUEUED·RUNNING 조건으로 50건을 읽고, 수집한 영상에 표시 정보를 붙인다', async () => {
     listVideoJobs.mockResolvedValue([row('Synth_vid-1'), row('Synth_vid-2')])
-    findVideoTitles.mockResolvedValue(new Map([['Synth_vid-2', '합성 제목']]))
+    const video = {
+      title: '합성 제목',
+      channelTitle: '합성 채널',
+      thumbnailUrl: 'https://example.test/thumb.jpg',
+    }
+    findCollectedVideos.mockResolvedValue(
+      new Map([['Synth_vid-2', { ...video, publishedAt: null }]]),
+    )
 
     const result = await service.getJobList('active')
 
     expect(listVideoJobs).toHaveBeenCalledExactlyOnceWith(['QUEUED', 'RUNNING'], 50)
-    expect(result.items.map((item) => [item.videoId, item.title])).toEqual([
-      ['Synth_vid-1', null],
-      ['Synth_vid-2', '합성 제목'],
+    expect(result.items).toMatchObject([
+      { videoId: 'Synth_vid-1', title: null, channelTitle: null, thumbnailUrl: null },
+      { videoId: 'Synth_vid-2', ...video },
     ])
   })
 })

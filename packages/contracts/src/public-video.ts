@@ -22,6 +22,8 @@ export interface PublicVideoListItem {
 export interface PublicVideoListResponse {
   items: PublicVideoListItem[]
   nextCursor: string | null
+  /** 첫 쪽의 공개 가능한 관리자 추천 또는 목록 첫 영상. 후속 쪽과 추천할 영상이 없을 때는 null */
+  featured: { video: PublicVideoListItem; source: 'manual' | 'latest' } | null
 }
 
 /** 요약 본문의 시각 있는 설명 한 줄(시각은 영상 시작부터 정수 초) */

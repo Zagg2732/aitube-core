@@ -9,8 +9,12 @@ import { AppModule, JobsAppModule } from '../../src/app.module.js'
 import { DatabaseModule } from '../../src/common/database/database.module.js'
 import { AdminAuthController } from '../../src/modules/admin-auth/admin-auth.controller.js'
 import { AdminAuthService } from '../../src/modules/admin-auth/admin-auth.service.js'
-import { CatalogController } from '../../src/modules/catalog/catalog.controller.js'
+import {
+  CatalogController,
+  CatalogFeaturedVideoController,
+} from '../../src/modules/catalog/catalog.controller.js'
 import { CatalogService } from '../../src/modules/catalog/catalog.service.js'
+import { FeaturedVideoRepository } from '../../src/modules/catalog/repository/featured-video.repository.js'
 import { DiscoveryController } from '../../src/modules/discovery/discovery.controller.js'
 import {
   DiscoveryCollectionService,
@@ -69,7 +73,9 @@ const CLASS_INJECTIONS: readonly ClassInjection[] = [
   [PipelineLeaseService, 1, DiscoveryVideoService],
   [PipelineWorkerService, 0, PipelineRepository],
   [CatalogController, 0, CatalogService],
+  [CatalogFeaturedVideoController, 0, CatalogService],
   [CatalogService, 0, PipelineSummaryService],
+  [CatalogService, 1, FeaturedVideoRepository],
   [PipelineSummaryService, 0, LatestSummaryRepository],
   [PipelineSummaryService, 1, DiscoveryVideoService],
   [WorkerAuthGuard, 0, PipelineWorkerService],

@@ -1,11 +1,11 @@
-// 실제 AppModule 배선에서 catalog가 읽는 PipelineSummaryService만 가짜로 바꿔(overrideProvider) 공개 카탈로그 영상 피드·상세
-// (GET /public/videos, GET /public/videos/:videoId)의 무인증 접근·형식 오류 400·404와, 관리자 경로가 여전히 401인지 확인한다.
-// 응답 필드 화이트리스트·커서 해석은 test/unit/catalog/public-video.test.ts, 대표 요약 선택·정렬은 test/db/catalog.db.test.ts.
+import type { AdminFeaturedVideoResponse } from '@aitube/contracts'
 import type { INestApplication } from '@nestjs/common'
 import { Test } from '@nestjs/testing'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { AppModule } from '../../src/app.module.js'
+import { AdminAuthService } from '../../src/modules/admin-auth/admin-auth.service.js'
 import { encodePublicFeedCursor } from '../../src/modules/catalog/domain/public-video.js'
+import { FeaturedVideoRepository } from '../../src/modules/catalog/repository/featured-video.repository.js'
 import {
   type LatestVideoSummary,
   PipelineSummaryService,
@@ -13,8 +13,23 @@ import {
 
 const listLatestSummaries = vi.fn<PipelineSummaryService['listLatestSummaries']>()
 const findLatestSummary = vi.fn<PipelineSummaryService['findLatestSummary']>()
+const findFeaturedVideo = vi.fn<FeaturedVideoRepository['findFeaturedVideo']>()
+const saveFeaturedVideo = vi.fn<FeaturedVideoRepository['saveFeaturedVideo']>()
+const markFeaturedVideoAsUnfeatured =
+  vi.fn<FeaturedVideoRepository['markFeaturedVideoAsUnfeatured']>()
 
 const summarizedAt = new Date('2026-12-10T00:00:00.000Z')
+const adminId = 'synthetic-admin'
+const adminPassword = 'synthetic-password-0001'
+const featuredVideo = {
+  videoId: 'Public_v-01',
+  featuredAt: summarizedAt,
+  featuredBy: adminId,
+  reasonText: '합성 추천 사유',
+}
+const featuredVideoResponse: AdminFeaturedVideoResponse = {
+  featured: { ...featuredVideo, featuredAt: summarizedAt.toISOString() },
+}
 const latestSummary: LatestVideoSummary = {
   videoId: 'Public_v-01',
   createdAt: summarizedAt,
@@ -35,15 +50,19 @@ const latestSummary: LatestVideoSummary = {
 
 let app: INestApplication
 let baseUrl: string
+let adminToken: string
 
 beforeAll(async () => {
   // 관리자 자격증명이 있어도 공개 경로는 토큰 없이 동작하는지 본다(관리자 경로 401 비교용)
-  vi.stubEnv('ADMIN_USERNAME', 'synthetic-admin')
-  vi.stubEnv('ADMIN_PASSWORD', 'synthetic-password-0001')
+  vi.stubEnv('ADMIN_USERNAME', adminId)
+  vi.stubEnv('ADMIN_PASSWORD', adminPassword)
   const moduleRef = await Test.createTestingModule({ imports: [AppModule] })
     .overrideProvider(PipelineSummaryService)
     .useValue({ listLatestSummaries, findLatestSummary })
+    .overrideProvider(FeaturedVideoRepository)
+    .useValue({ findFeaturedVideo, saveFeaturedVideo, markFeaturedVideoAsUnfeatured })
     .compile()
+  adminToken = moduleRef.get(AdminAuthService).login(adminId, adminPassword).token
   app = moduleRef.createNestApplication({ logger: false })
   await app.listen(0, '127.0.0.1')
   baseUrl = await app.getUrl()
@@ -53,6 +72,9 @@ beforeAll(async () => {
 beforeEach(() => {
   listLatestSummaries.mockReset()
   findLatestSummary.mockReset()
+  findFeaturedVideo.mockReset().mockResolvedValue(null)
+  saveFeaturedVideo.mockReset()
+  markFeaturedVideoAsUnfeatured.mockReset()
 })
 
 afterAll(async () => {
@@ -90,11 +112,42 @@ describe('GET /public/videos', () => {
         },
       ],
       nextCursor: null,
+      featured: null,
     })
     expect(listLatestSummaries).toHaveBeenCalledWith(
       { createdAt: summarizedAt, videoId: 'Public_v-02' },
       expect.any(Number),
     )
+    expect(findFeaturedVideo).not.toHaveBeenCalled()
+  })
+
+  it('첫 쪽의 관리자 추천은 무인증으로 공개 목록 형식만 반환한다', async () => {
+    listLatestSummaries.mockResolvedValue([
+      {
+        videoId: latestSummary.videoId,
+        createdAt: summarizedAt,
+        oneLine: latestSummary.summary.oneLine,
+        video: null,
+      },
+    ])
+    findFeaturedVideo.mockResolvedValue(featuredVideo)
+    findLatestSummary.mockResolvedValue(latestSummary)
+
+    const response = await fetch(`${baseUrl}/public/videos`)
+    expect(response.status).toBe(200)
+    const video = {
+      videoId: 'Public_v-01',
+      title: null,
+      channelTitle: null,
+      publishedAt: null,
+      oneLine: '합성 한 줄 요약',
+      summarizedAt: summarizedAt.toISOString(),
+    }
+    expect(await response.json()).toEqual({
+      items: [video],
+      nextCursor: null,
+      featured: { video, source: 'manual' },
+    })
   })
 
   it('해석할 수 없는 cursor·영상 ID 형식이 틀린 cursor·여러 개의 cursor·알 수 없는 쿼리는 400이고 대표 요약을 읽지 않는다', async () => {
@@ -152,3 +205,78 @@ describe('관리자 경로', () => {
     expect(response.status).toBe(401)
   })
 })
+
+describe('/admin/catalog/featured', () => {
+  it.each(['GET', 'PUT', 'DELETE'])('%s는 유효한 세션이 없으면 401이다', async (method) => {
+    const response = await fetch(`${baseUrl}/admin/catalog/featured`, { method })
+    expect(response.status).toBe(401)
+    expect(response.headers.get('cache-control')).toBe('no-store')
+    expect(findFeaturedVideo).not.toHaveBeenCalled()
+    expect(saveFeaturedVideo).not.toHaveBeenCalled()
+    expect(markFeaturedVideoAsUnfeatured).not.toHaveBeenCalled()
+  })
+
+  it('GET은 지정이 없으면 200과 featured가 null인 객체를 반환한다', async () => {
+    const response = await requestFeaturedVideo('GET')
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual({ featured: null })
+  })
+
+  it('GET은 공개 가능 여부와 무관하게 현재 지정 정보를 반환한다', async () => {
+    findFeaturedVideo.mockResolvedValue(featuredVideo)
+    const response = await requestFeaturedVideo('GET')
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual(featuredVideoResponse)
+    expect(findLatestSummary).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['짧은 영상 ID', { videoId: 'short' }],
+    ['사유 길이 상한 초과', { videoId: featuredVideo.videoId, reasonText: '가'.repeat(1001) }],
+    ['클라이언트가 보낸 관리자', { videoId: featuredVideo.videoId, featuredBy: 'synthetic-other' }],
+  ])('PUT은 %s 입력이면 400이다', async (_label, body) => {
+    const response = await requestFeaturedVideo('PUT', body)
+    expect(response.status).toBe(400)
+    expect(findLatestSummary).not.toHaveBeenCalled()
+    expect(saveFeaturedVideo).not.toHaveBeenCalled()
+  })
+
+  it('PUT은 공개할 수 없는 영상이면 409이고 지정하지 않는다', async () => {
+    findLatestSummary.mockResolvedValue(null)
+    const response = await requestFeaturedVideo('PUT', { videoId: featuredVideo.videoId })
+    expect(response.status).toBe(409)
+    expect(saveFeaturedVideo).not.toHaveBeenCalled()
+  })
+
+  it('PUT은 동시 지정 충돌을 409로 반환한다', async () => {
+    findLatestSummary.mockResolvedValue(latestSummary)
+    saveFeaturedVideo.mockResolvedValue(null)
+    const response = await requestFeaturedVideo('PUT', { videoId: featuredVideo.videoId })
+    expect(response.status).toBe(409)
+  })
+
+  it('PUT은 세션의 관리자와 함께 지정하고 현재 지정 정보를 반환한다', async () => {
+    findLatestSummary.mockResolvedValue(latestSummary)
+    saveFeaturedVideo.mockResolvedValue(featuredVideo)
+    const { videoId, reasonText } = featuredVideo
+    const response = await requestFeaturedVideo('PUT', { videoId, reasonText })
+    expect(response.status).toBe(200)
+    expect(saveFeaturedVideo).toHaveBeenCalledWith({ videoId, reasonText, featuredBy: adminId })
+    expect(await response.json()).toEqual(featuredVideoResponse)
+  })
+
+  it('DELETE는 세션의 관리자로 해제하고 본문 없이 204를 반환한다', async () => {
+    const response = await requestFeaturedVideo('DELETE')
+    expect(response.status).toBe(204)
+    expect(await response.text()).toBe('')
+    expect(markFeaturedVideoAsUnfeatured).toHaveBeenCalledWith(adminId)
+  })
+})
+
+function requestFeaturedVideo(method: string, body?: Record<string, string>): Promise<Response> {
+  return fetch(`${baseUrl}/admin/catalog/featured`, {
+    method,
+    headers: { Authorization: `Bearer ${adminToken}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  })
+}

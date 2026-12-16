@@ -58,6 +58,7 @@ beforeAll(async () => {
 })
 
 beforeEach(async () => {
+  await pool.query('TRUNCATE catalog.featured_videos')
   await pool.query('TRUNCATE pipeline.dispatch_outbox, pipeline.jobs, pipeline.workers CASCADE')
   await pool.query('TRUNCATE discovery.channel_candidates CASCADE')
   await pool.query(
@@ -72,6 +73,107 @@ beforeEach(async () => {
 afterAll(async () => {
   await app?.close()
   await pool.end()
+})
+
+describe('추천 지정', () => {
+  it('같은 영상의 사유를 갱신해도 이력이 새로 쌓이고 해제 후 이전 행들이 남는다', async () => {
+    const videoId = 'Feed_vid-00'
+    await insertSummarizedVideo(videoId, oldModel, [at(1)])
+
+    await service.updateFeaturedVideo({ videoId, reasonText: '첫 추천' }, 'admin-first')
+    await service.updateFeaturedVideo({ videoId, reasonText: '다시 추천' }, 'admin-second')
+    await expect(service.getFeaturedVideo()).resolves.toMatchObject({
+      videoId,
+      featuredBy: 'admin-second',
+      reasonText: '다시 추천',
+    })
+    const { rows } = await pool.query(
+      `SELECT video_id, featured_by, reason_text, unfeatured_by, unfeatured_at
+       FROM catalog.featured_videos ORDER BY id`,
+    )
+    expect(rows).toEqual([
+      {
+        video_id: videoId,
+        featured_by: 'admin-first',
+        reason_text: '첫 추천',
+        unfeatured_by: 'admin-second',
+        unfeatured_at: expect.any(Date),
+      },
+      {
+        video_id: videoId,
+        featured_by: 'admin-second',
+        reason_text: '다시 추천',
+        unfeatured_by: null,
+        unfeatured_at: null,
+      },
+    ])
+
+    await service.deleteFeaturedVideo('admin-clear')
+    await service.deleteFeaturedVideo('admin-repeat')
+    await expect(service.getFeaturedVideo()).resolves.toBeNull()
+    const history = await pool.query(
+      'SELECT unfeatured_by, unfeatured_at FROM catalog.featured_videos ORDER BY id',
+    )
+    expect(history.rows).toEqual([
+      { unfeatured_by: 'admin-second', unfeatured_at: expect.any(Date) },
+      { unfeatured_by: 'admin-clear', unfeatured_at: expect.any(Date) },
+    ])
+  })
+
+  it('서로 다른 영상의 활성 행을 동시에 삽입해도 DB는 한 건만 허용한다', async () => {
+    const insert = 'INSERT INTO catalog.featured_videos (video_id, featured_by) VALUES ($1, $2)'
+    const results = await Promise.allSettled([
+      pool.query(insert, ['Feed_vid-00', 'admin-first']),
+      pool.query(insert, ['Feed_vid-01', 'admin-second']),
+    ])
+    expect(results.filter((result) => result.status === 'fulfilled')).toHaveLength(1)
+    expect(results).toContainEqual({
+      status: 'rejected',
+      reason: expect.objectContaining({
+        code: '23505',
+        constraint: 'featured_videos_one_active_idx',
+      }),
+    })
+    const active = await pool.query(
+      'SELECT video_id FROM catalog.featured_videos WHERE unfeatured_at IS NULL',
+    )
+    expect(active.rows).toHaveLength(1)
+  })
+
+  it('추천 영상의 채널 승인이 취소되면 최신 공개 영상으로 대체하고 재승인 시 지정이 복구된다', async () => {
+    const manualId = 'Feed_vid-00'
+    const latestId = 'Feed_vid-01'
+    await review(otherChannelId, 'approved')
+    await insertSummarizedVideo(manualId, oldModel, [at(1)], undefined, { channel: otherChannelId })
+    await insertSummarizedVideo(latestId, oldModel, [at(2)])
+    await service.updateFeaturedVideo({ videoId: manualId }, 'admin-first')
+    expect((await service.getVideoList(undefined)).featured).toMatchObject({
+      source: 'manual',
+      video: { videoId: manualId },
+    })
+
+    await review(otherChannelId, 'rejected')
+    expect((await service.getVideoList(undefined)).featured).toMatchObject({
+      source: 'latest',
+      video: { videoId: latestId },
+    })
+    await expect(
+      service.updateFeaturedVideo({ videoId: manualId }, 'admin-second'),
+    ).rejects.toMatchObject({
+      status: 409,
+    })
+    await expect(service.getFeaturedVideo()).resolves.toMatchObject({
+      videoId: manualId,
+      featuredBy: 'admin-first',
+      reasonText: null,
+    })
+
+    await review(otherChannelId, 'approved')
+    expect((await service.getVideoList(undefined)).featured).toMatchObject({
+      source: 'manual',
+      video: { videoId: manualId },
+    })
+  })
 })
 
 describe('공개 목록(getVideoList)', () => {

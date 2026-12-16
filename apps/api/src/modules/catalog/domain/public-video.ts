@@ -59,15 +59,19 @@ export const PUBLIC_VIDEO_PAGE_SIZE = 20
  */
 export function toPublicVideoListPage(
   rows: readonly SummaryHeadlineSource[],
+  isFirstPage: boolean,
+  manual: SummaryHeadlineSource | null,
 ): PublicVideoListResponse {
   const page = rows.slice(0, PUBLIC_VIDEO_PAGE_SIZE)
   const last = page.at(-1)
   const hasNextPage = rows.length > PUBLIC_VIDEO_PAGE_SIZE && last !== undefined
+  const items = page.map(toPublicVideoListItem)
   return {
-    items: page.map(toPublicVideoListItem),
+    items,
     nextCursor: hasNextPage
       ? encodePublicFeedCursor({ summarizedAt: last.createdAt, videoId: last.videoId })
       : null,
+    featured: selectFeaturedVideo(isFirstPage, manual, items[0]),
   }
 }
 
@@ -122,6 +126,17 @@ export function parsePublicFeedCursor(
   const summarizedAt = new Date(iso)
   if (Number.isNaN(summarizedAt.getTime()) || summarizedAt.toISOString() !== iso) return null
   return { summarizedAt, videoId }
+}
+
+function selectFeaturedVideo(
+  isFirstPage: boolean,
+  manual: SummaryHeadlineSource | null,
+  latest: PublicVideoListItem | undefined,
+): PublicVideoListResponse['featured'] {
+  if (!isFirstPage) return null
+  if (manual !== null) return { video: toPublicVideoListItem(manual), source: 'manual' }
+  if (latest !== undefined) return { video: latest, source: 'latest' }
+  return null
 }
 
 function toPublicVideoListItem(row: SummaryHeadlineSource): PublicVideoListItem {

@@ -97,8 +97,11 @@ describe('공개 응답 필드(화이트리스트)', () => {
       createdAt: summarizedAt,
       video,
       jobKey: 'x',
+      featuredAt: summarizedAt.toISOString(),
+      featuredBy: 'synthetic-admin',
+      reasonText: '합성 추천 사유',
     }
-    const { items } = toPublicVideoListPage([row])
+    const { items, featured } = toPublicVideoListPage([row], true, row)
     expect(items.map((item) => Object.keys(item).sort())).toEqual([
       ['channelTitle', 'oneLine', 'publishedAt', 'summarizedAt', 'title', 'videoId'],
     ])
@@ -106,13 +109,14 @@ describe('공개 응답 필드(화이트리스트)', () => {
       title: '합성 영상 제목',
       summarizedAt: summarizedAt.toISOString(),
     })
+    expect(featured).toEqual({ video: items[0], source: 'manual' })
   })
 })
 
 describe('공개 목록 쪽 나누기(toPublicVideoListPage)', () => {
   it('한 쪽보다 많이 읽었으면 한 쪽만 싣고 마지막 항목의 정렬 키로 다음 커서를 만든다', () => {
     const rows = makeRows(PUBLIC_VIDEO_PAGE_SIZE + 1)
-    const page = toPublicVideoListPage(rows)
+    const page = toPublicVideoListPage(rows, true, null)
     expect(page.items).toHaveLength(PUBLIC_VIDEO_PAGE_SIZE)
     const last = rows[PUBLIC_VIDEO_PAGE_SIZE - 1] as SummaryHeadlineSource
     expect(parsePublicFeedCursor(page.nextCursor ?? '', VIDEO_ID_PATTERN)).toEqual({
@@ -122,9 +126,32 @@ describe('공개 목록 쪽 나누기(toPublicVideoListPage)', () => {
   })
 
   it('딱 한 쪽이면 다음 커서가 null이다', () => {
-    const page = toPublicVideoListPage(makeRows(PUBLIC_VIDEO_PAGE_SIZE))
+    const page = toPublicVideoListPage(makeRows(PUBLIC_VIDEO_PAGE_SIZE), true, null)
     expect(page.items).toHaveLength(PUBLIC_VIDEO_PAGE_SIZE)
     expect(page.nextCursor).toBeNull()
+  })
+})
+
+describe('공개 목록 추천', () => {
+  it('공개 가능한 지정 영상이 첫 항목보다 오래됐어도 우선하고 목록에도 유지한다', () => {
+    const rows = makeRows(2)
+    const page = toPublicVideoListPage(rows, true, rows[1])
+    expect(page.items).toHaveLength(2)
+    expect(page.featured).toEqual({ video: page.items[1], source: 'manual' })
+  })
+
+  it('공개 가능한 지정 영상이 없으면 첫 항목을 추천한다', () => {
+    const page = toPublicVideoListPage(makeRows(2), true, null)
+    expect(page.featured).toEqual({ video: page.items[0], source: 'latest' })
+  })
+
+  it('첫 쪽에 지정 영상도 목록 항목도 없으면 추천은 null이다', () => {
+    expect(toPublicVideoListPage([], true, null).featured).toBeNull()
+  })
+
+  it('다음 쪽은 목록에 영상이 있어도 추천이 null이다', () => {
+    const rows = makeRows(1)
+    expect(toPublicVideoListPage(rows, false, rows[0]).featured).toBeNull()
   })
 })
 

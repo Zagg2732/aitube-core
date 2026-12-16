@@ -1,3 +1,4 @@
+export type * from './admin-featured-video.js'
 export type * from './discovery.js'
 export type * from './discovery-collection.js'
 export type * from './pipeline.js'

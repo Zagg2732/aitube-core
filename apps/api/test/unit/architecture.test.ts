@@ -176,6 +176,13 @@ describe('apps/api 구조 규칙 — 실제 src 검사', () => {
     expect(checkForbiddenPairs(tree.files)).toEqual([])
   })
 
+  it('pipeline은 catalog에 의존하지 않는다', () => {
+    const reverseImports = collectEdges(tree.files).filter(
+      (edge) => moduleOf(edge.from) === 'pipeline' && moduleOf(edge.target) === 'catalog',
+    )
+    expect(reverseImports).toEqual([])
+  })
+
   it('B-3 forwardRef와 모듈 간 순환 의존이 없다', () => {
     expect(checkCycles(tree.files)).toEqual([])
   })

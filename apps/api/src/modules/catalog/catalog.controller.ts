@@ -1,7 +1,29 @@
-import type { PublicVideoDetail, PublicVideoListResponse } from '@aitube/contracts'
-import { Controller, Get, Param, Query } from '@nestjs/common'
+import type {
+  AdminFeaturedVideoResponse,
+  PublicVideoDetail,
+  PublicVideoListResponse,
+} from '@aitube/contracts'
+import {
+  Body,
+  Controller,
+  Delete,
+  Get,
+  HttpCode,
+  HttpStatus,
+  Param,
+  Put,
+  Query,
+  Req,
+  UseGuards,
+} from '@nestjs/common'
+import { AdminAuthGuard } from '../admin-auth/guard/admin-auth.guard.js'
 import { CatalogService } from './catalog.service.js'
+import { UpdateFeaturedVideoDto } from './dto/featured-video.dto.js'
 import { PublicVideoListQuery, PublicVideoParams } from './dto/public-video.dto.js'
+
+interface AdminRequest {
+  adminId: string
+}
 
 /**
  * 공개 카탈로그 진입점(무인증, GET만). 관리자·워커 가드를 걸지 않으므로 응답은 공개 계약
@@ -21,5 +43,30 @@ export class CatalogController {
   @Get(':videoId')
   getVideo(@Param() params: PublicVideoParams): Promise<PublicVideoDetail> {
     return this.catalogService.getVideo(params.videoId)
+  }
+}
+
+@Controller('admin/catalog/featured')
+@UseGuards(AdminAuthGuard)
+export class CatalogFeaturedVideoController {
+  constructor(private readonly catalogService: CatalogService) {}
+
+  @Get()
+  async getFeaturedVideo(): Promise<AdminFeaturedVideoResponse> {
+    return { featured: await this.catalogService.getFeaturedVideo() }
+  }
+
+  @Put()
+  async updateFeaturedVideo(
+    @Body() body: UpdateFeaturedVideoDto,
+    @Req() request: AdminRequest,
+  ): Promise<AdminFeaturedVideoResponse> {
+    return { featured: await this.catalogService.updateFeaturedVideo(body, request.adminId) }
+  }
+
+  @Delete()
+  @HttpCode(HttpStatus.NO_CONTENT)
+  deleteFeaturedVideo(@Req() request: AdminRequest): Promise<void> {
+    return this.catalogService.deleteFeaturedVideo(request.adminId)
   }
 }

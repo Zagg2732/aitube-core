@@ -4,11 +4,13 @@ import {
   loadReviewHistoryAction,
   reviewChannelAction,
 } from '@/features/discovery/api/review-actions'
+import { BatchCollectionForm } from '@/features/discovery/components/BatchCollectionForm'
 import { ReviewQueue } from '@/features/discovery/components/ReviewQueue'
 import { StageTabs } from '@/features/discovery/components/StageTabs'
 import { countJudgmentStages } from '@/features/discovery/model/judgment-stage'
 import { parseReviewTab } from '@/features/discovery/model/review-tabs'
 import { ADMIN_LOGIN_PATH, requireAdminToken } from '@/lib/admin-session'
+import { collectDiscoveryUploadsAction } from './actions'
 
 /** 2차 판정(사용자): 기존 프리뷰 응답을 재사용해 1차 pass·review 채널만 상태 탭으로 보여준다 */
 export default async function ReviewPage({ searchParams }: PageProps<'/admin/review'>) {
@@ -24,6 +26,7 @@ export default async function ReviewPage({ searchParams }: PageProps<'/admin/rev
         counts={result.ok ? countJudgmentStages(result.body) : undefined}
       />
       <h1 className="text-2xl font-semibold tracking-tight">2차 판정 (사용자)</h1>
+      <BatchCollectionForm kind="uploads" action={collectDiscoveryUploadsAction} />
       <ReviewQueue
         result={result}
         tab={tab}

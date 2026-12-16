@@ -11,7 +11,7 @@ export type ApiResult<T> = { ok: true; body: T } | ({ ok: false; message: string
 export interface ApiRequest {
   /** 기준 URL 뒤의 경로(쿼리 포함) */
   path: string
-  method?: 'GET' | 'POST'
+  method?: 'GET' | 'POST' | 'PUT' | 'DELETE'
   /** JSON으로 보낼 본문 */
   body?: unknown
   headers?: Record<string, string>

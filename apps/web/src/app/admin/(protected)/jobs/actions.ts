@@ -1,9 +1,11 @@
 'use server'
 
-// 관리자 영상 처리 화면 전용 서버 액션(제출·재시도·재전사). 서버 액션은 POST만 받고, Next가 Origin과 Host가 다르면 거부한다.
+// 관리자 영상 처리 화면 전용 서버 액션. 서버 액션은 POST만 받고, Next가 Origin과 Host가 다르면 거부한다.
 import 'server-only'
 import { revalidatePath } from 'next/cache'
 import { redirect } from 'next/navigation'
+import { deleteFeaturedVideo } from '@/features/catalog/api/admin-featured-video'
+import type { FeaturedVideoFormState } from '@/features/catalog/model/featured-video-form'
 import {
   saveJobRerun,
   saveJobRetry,
@@ -18,6 +20,20 @@ import {
 import { JOBS_PATH } from '@/features/pipeline/model/jobs-nav'
 import { ADMIN_LOGIN_PATH, requireAdminToken } from '@/lib/admin-session'
 import { HttpStatus } from '@/lib/http-status'
+
+export async function clearFeaturedVideoAction(): Promise<FeaturedVideoFormState> {
+  const token = await requireAdminToken()
+  const result = await deleteFeaturedVideo(token)
+  if (!result.ok) {
+    if (result.failure === 'unauthorized') redirect(ADMIN_LOGIN_PATH)
+    return { ok: false, message: result.message }
+  }
+
+  revalidatePath(JOBS_PATH)
+  // DELETE는 해제한 영상 ID를 반환하지 않아 상세 라우트 패턴을 갱신한다.
+  revalidatePath('/admin/(protected)/jobs/[videoId]', 'page')
+  return { ok: true, message: '추천을 해제했습니다.' }
+}
 
 export async function submitJobAction(
   _state: JobFormState,

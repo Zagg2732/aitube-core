@@ -1,6 +1,7 @@
 'use client'
 
 import { useActionState } from 'react'
+import { ActionFeedback } from '@/components/ActionFeedback'
 import type { JobFormAction } from '../model/job-forms'
 
 interface JobActionResultProps {
@@ -18,15 +19,9 @@ interface JobActionResultProps {
  */
 export function JobActionResult({ formId, action, pendingMessage }: JobActionResultProps) {
   const [state, formAction, isPending] = useActionState(action, undefined)
-  const successMessage = state?.ok ? state.message : ''
   return (
     <form id={formId} action={formAction} className="text-sm">
-      <p role="status" className="text-zinc-500">
-        {isPending ? pendingMessage : successMessage}
-      </p>
-      <p role="alert" className="text-red-600">
-        {!isPending && state && !state.ok ? state.message : ''}
-      </p>
+      <ActionFeedback state={state} isPending={isPending} pendingMessage={pendingMessage} />
     </form>
   )
 }

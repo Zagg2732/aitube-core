@@ -1,12 +1,7 @@
-import type {
-  AdminJob,
-  AdminJobFilter,
-  AdminJobListResponse,
-  AdminVideoJobs,
-} from '@aitube/contracts'
-import Link from 'next/link'
+import type { AdminJob, AdminJobFilter, AdminJobListResponse } from '@aitube/contracts'
 import { FailureAlert } from '@/components/FailureAlert'
 import { FilterTabs } from '@/components/FilterTabs'
+import { ThumbnailLink } from '@/components/ThumbnailLink'
 import { formatDateTime } from '@/lib/format-date-time'
 import type { ApiResult } from '@/lib/public-api-client'
 import { canRerunTranscribe, formatJobFailure, formatJobState } from '../model/job-display'
@@ -18,6 +13,7 @@ import { JobActionResult } from './JobActionResult'
 interface JobListProps {
   result: ApiResult<AdminJobListResponse>
   filter: AdminJobFilter
+  featuredVideoId?: string
   /** 재시도 서버 액션(app에서 주입) */
   retryAction: JobFormAction
   /** 재전사 서버 액션(app에서 주입) */
@@ -29,13 +25,17 @@ interface JobCellProps {
   kindLabel: string
 }
 
-type VideoTitleLinkProps = Pick<AdminVideoJobs, 'videoId' | 'title' | 'thumbnailUrl'>
-
 /**
  * 영상마다 채널명과 결과 상세로 연결되는 제목·썸네일, 전사·요약 상태를 한 행에 표시한다.
  * 결과는 행 밖에 둔다. 필터에서 재시도·재전사가 성공하거나 409면 갱신된 목록에서 그 행이 빠질 수 있기 때문이다
  */
-export function JobList({ result, filter: current, retryAction, rerunAction }: JobListProps) {
+export function JobList({
+  result,
+  filter: current,
+  featuredVideoId,
+  retryAction,
+  rerunAction,
+}: JobListProps) {
   if (!result.ok) return <FailureAlert failure={result.failure} message={result.message} />
 
   const { items } = result.body
@@ -100,11 +100,18 @@ export function JobList({ result, filter: current, retryAction, rerunAction }: J
               >
                 <td className="py-2 pr-3">{item.channelTitle ?? ''}</td>
                 <td className="py-2 pr-3">
-                  <VideoTitleLink
-                    videoId={item.videoId}
-                    title={item.title}
-                    thumbnailUrl={item.thumbnailUrl}
-                  />
+                  <div className="flex items-start gap-2">
+                    <ThumbnailLink
+                      href={toVideoResultHref(item.videoId)}
+                      label={item.title || item.videoId}
+                      thumbnailUrl={item.thumbnailUrl}
+                    />
+                    {item.videoId === featuredVideoId && (
+                      <span className="rounded bg-zinc-100 px-1.5 py-0.5 text-xs dark:bg-zinc-800">
+                        추천
+                      </span>
+                    )}
+                  </div>
                 </td>
                 <JobCell job={item.transcribe} kindLabel="전사" />
                 <JobCell job={item.summarize} kindLabel="요약" />
@@ -129,32 +136,6 @@ export function JobList({ result, filter: current, retryAction, rerunAction }: J
         </table>
       )}
     </div>
-  )
-}
-
-function VideoTitleLink({ videoId, title, thumbnailUrl }: VideoTitleLinkProps) {
-  const thumbnail = URL.parse(thumbnailUrl ?? '')
-  const hasThumbnail = thumbnail?.protocol === 'https:' || thumbnail?.protocol === 'http:'
-  return (
-    <Link
-      href={toVideoResultHref(videoId)}
-      prefetch={false}
-      className="flex w-fit items-start gap-3 underline"
-    >
-      {hasThumbnail && (
-        // biome-ignore lint/performance/noImgElement: 외부 썸네일을 최적화 없이 그대로 보여준다
-        <img
-          src={thumbnail.href}
-          alt=""
-          referrerPolicy="no-referrer"
-          loading="lazy"
-          width={120}
-          height={68}
-          className="h-[68px] w-[120px] shrink-0 rounded object-cover"
-        />
-      )}
-      {title || videoId}
-    </Link>
   )
 }
 

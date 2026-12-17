@@ -877,6 +877,30 @@ describe('관리자 판정 이력(discovery.human_labels)', () => {
     expect(await db.select().from(collectionSchedules)).toHaveLength(1)
   })
 
+  it.each([
+    ['rejected', 'TOPIC_MISMATCH'],
+    ['approved', 'TOPIC_FIT'],
+  ] as const)(
+    '다른 채널의 최신 판정이 %s여도 이력이 없는 채널의 직접 추가를 승인으로 저장한다',
+    async (status, reasonCode) => {
+      await repository.addHumanLabel(label({ status, reasonCode }))
+      const channel = evaluated({ id: 'UC_fake_manual_new' }, T2)
+      const { requestKey, reviewedBy } = label()
+      const input = {
+        status: 'approved',
+        reasonCode: null,
+        reasonText: '관리자 직접 추가',
+        requestKey,
+        reviewedBy,
+      } as const
+
+      expect(await repository.saveManualApproval(channel, input, false)).toBe('approved')
+      expect(await repository.listHumanLabels(channel.channelId, 2)).toMatchObject([
+        { status: 'approved', requestKey },
+      ])
+    },
+  )
+
   it('이전 거절을 확인하기 전에는 후보만 갱신하고 확인 뒤에 승인 이력을 추가한다', async () => {
     await repository.addHumanLabel(label({ status: 'rejected', reasonCode: 'TOPIC_MISMATCH' }))
     const title = '갱신된 합성 채널'

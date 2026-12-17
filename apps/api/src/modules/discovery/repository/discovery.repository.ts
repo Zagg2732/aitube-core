@@ -594,11 +594,13 @@ export class DiscoveryRepository {
         await this.#writeCandidates(tx, [channel], channel.evaluatedAt)
         const candidate = await lockCandidate(tx, channelId)
         const [latest] = await tx
-          .select({ status: selectLatestLabelStatus(channelCandidates.channelId) })
-          .from(channelCandidates)
-          .where(eq(channelCandidates.channelId, channelId))
-        if (latest.status === 'approved') return 'already_approved'
-        if (latest.status === 'rejected' && !shouldConfirmRejected) return 'previously_rejected'
+          .select({ status: humanLabels.status })
+          .from(humanLabels)
+          .where(eq(humanLabels.channelId, channelId))
+          .orderBy(desc(humanLabels.createdAt), desc(humanLabels.id))
+          .limit(1)
+        if (latest?.status === 'approved') return 'already_approved'
+        if (latest?.status === 'rejected' && !shouldConfirmRejected) return 'previously_rejected'
 
         const [label] = await insertHumanLabel(tx, candidate, { ...input, channelId }).returning()
         await recordCollectionChange(tx, label)

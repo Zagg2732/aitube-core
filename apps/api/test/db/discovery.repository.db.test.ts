@@ -27,6 +27,7 @@ import {
 import {
   channelCandidates,
   channelVideos,
+  collectionSchedules,
   humanLabels,
   runs,
 } from '../../src/modules/discovery/schema/discovery.schema.js'
@@ -847,6 +848,53 @@ describe('관리자 판정 이력(discovery.human_labels)', () => {
 
     expect(single).toBeGreaterThan(0)
     expect(many).toBe(single)
+  })
+
+  it('1차 거절 채널을 동시에 직접 추가해도 승인 목록과 수집 예약에는 한 번만 나타난다', async () => {
+    const channel = evaluated({ id: channelId, subscriberCount: '10' }, T2)
+    const { requestKey, reviewedBy } = label()
+    const input = {
+      status: 'approved',
+      reasonCode: null,
+      reasonText: '관리자 직접 추가',
+      requestKey,
+      reviewedBy,
+    } as const
+    const outcomes = await Promise.all([
+      repository.saveManualApproval(channel, input, false),
+      repository.saveManualApproval(channel, { ...input, requestKey: label().requestKey }, false),
+    ])
+    expect(outcomes.sort()).toEqual(['already_approved', 'approved'])
+    expect(await labelRows()).toHaveLength(1)
+    expect(await repository.listApprovedChannels()).toEqual([
+      expect.objectContaining({
+        channelId,
+        channel: expect.objectContaining({ decision: 'reject' }),
+        snapshot: expect.objectContaining({ title: channel.title }),
+        collection: expect.objectContaining({ state: 'scheduled', reason: 'approval_schedule' }),
+      }),
+    ])
+    expect(await db.select().from(collectionSchedules)).toHaveLength(1)
+  })
+
+  it('이전 거절을 확인하기 전에는 후보만 갱신하고 확인 뒤에 승인 이력을 추가한다', async () => {
+    await repository.addHumanLabel(label({ status: 'rejected', reasonCode: 'TOPIC_MISMATCH' }))
+    const title = '갱신된 합성 채널'
+    const channel = evaluated({ id: channelId, title }, T2)
+    const { requestKey, reviewedBy } = label()
+    const input = {
+      status: 'approved',
+      reasonCode: null,
+      reasonText: '관리자 직접 추가',
+      requestKey,
+      reviewedBy,
+    } as const
+
+    expect(await repository.saveManualApproval(channel, input, false)).toBe('previously_rejected')
+    expect(await selectChannel(channelId)).toMatchObject({ title, lastFetchedAt: T2 })
+    expect((await labelRows()).map((row) => row.status)).toEqual(['rejected'])
+    expect(await repository.saveManualApproval(channel, input, true)).toBe('approved')
+    expect((await labelRows()).map((row) => row.status)).toEqual(['rejected', 'approved'])
   })
 
   it('프리뷰의 이력 건수는 채널별로 정확하고 이력이 없는 채널은 0이다', async () => {

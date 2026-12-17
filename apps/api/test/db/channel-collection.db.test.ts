@@ -141,7 +141,7 @@ describe('승인 예약(채널 수집의 호출자)', () => {
       [second, 'scheduled'],
     ])
     expect(rows[1].run_at.getTime()).toBe(rows[1].label_created_at.getTime() + DELAY)
-    // NOW()는 트랜잭션 시작 시각이라 두 행이 같은 트랜잭션에서 쓰였으면 같다
+    // 수집 예약은 잠금을 잡은 뒤 기록한 판정 시각을 공유한다
     expect(rows[1].created_at.getTime()).toBe(rows[1].label_created_at.getTime())
   })
 

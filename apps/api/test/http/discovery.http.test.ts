@@ -35,6 +35,7 @@ import type {
 import { RAW_LOG_TTL_SECONDS } from '../../src/modules/discovery/repository/youtube-raw-log.repository.js'
 import { PipelineChannelCollectionService } from '../../src/modules/pipeline/pipeline.service.js'
 import { PipelineRepository } from '../../src/modules/pipeline/repository/pipeline.repository.js'
+import { syntheticChannel } from '../fixtures/youtube/channels.js'
 
 /** 로그에 실리면 안 되는 비밀·원인 원문 */
 const LOGGED_SECRET_PATTERN = /synthetic-password|원인 원문/
@@ -50,6 +51,7 @@ const listVideoJobStates = vi.fn<PipelineRepository['listVideoJobStates']>()
 const checkReady = vi.fn<DiscoveryRepository['checkReady']>()
 const startRun = vi.fn<DiscoveryRepository['startRun']>()
 const saveFetchResult = vi.fn<DiscoveryRepository['saveFetchResult']>()
+const saveManualApproval = vi.fn<DiscoveryRepository['saveManualApproval']>()
 const failRun = vi.fn<DiscoveryRepository['failRun']>()
 const listUploadTargets = vi.fn<DiscoveryRepository['listUploadTargets']>()
 const listApprovedChannelIds = vi.fn<DiscoveryRepository['listApprovedChannelIds']>()
@@ -62,6 +64,7 @@ const fakeRepository = {
   checkReady,
   startRun,
   saveFetchResult,
+  saveManualApproval,
   failRun,
   listUploadTargets,
   listApprovedChannelIds,
@@ -158,7 +161,7 @@ describe('관리자 수집 버튼 API', () => {
     expect(checkReady).not.toHaveBeenCalled()
   })
 
-  it.each(['searches', 'uploads', 'channels/approved/collections'])(
+  it.each(['searches', 'uploads', 'channels/approved/collections', 'channels/manual'])(
     '%s는 관리자 세션이 없으면 401을 반환한다',
     async (path) => {
       expect((await fetch(collectionUrl(path), { method: 'POST' })).status).toBe(401)
@@ -166,6 +169,52 @@ describe('관리자 수집 버튼 API', () => {
       expect(listApprovedChannelIds).not.toHaveBeenCalled()
     },
   )
+
+  it('형식이 다른 직접 추가 본문은 YouTube 요청 전에 400으로 반환한다', async () => {
+    const response = await postCollection('channels/manual', { input: 123 })
+    expect(response.status).toBe(400)
+    expect(await response.json()).toMatchObject({
+      message: ['핸들(@…)이나 채널 ID(UC…)로 입력해 주세요'],
+    })
+    expect(checkReady).not.toHaveBeenCalled()
+    expect(youtubeFetch).not.toHaveBeenCalled()
+  })
+
+  it('이전 거절에 대한 확인이 필요하면 409에 코드·채널 ID·제목을 싣는다', async () => {
+    const title = '거절된 합성 채널'
+    youtubeFetch.mockResolvedValue(
+      Response.json({ items: [syntheticChannel({ id: entityId, title })] }),
+    )
+    saveManualApproval.mockResolvedValue('previously_rejected')
+    const response = await postCollection('channels/manual', { input: '@synthetic' })
+    expect(response.status).toBe(409)
+    expect(await response.json()).toEqual({
+      code: 'PREVIOUSLY_REJECTED',
+      channelId: entityId,
+      title,
+    })
+  })
+
+  it('YouTube가 items를 생략한 200 응답을 보내면 직접 추가는 404를 반환한다', async () => {
+    const body = {
+      kind: 'youtube#channelListResponse',
+      pageInfo: { totalResults: 0, resultsPerPage: 5 },
+    }
+    youtubeFetch.mockResolvedValue(Response.json(body))
+
+    const response = await postCollection('channels/manual', { input: entityId })
+
+    expect(response.status).toBe(404)
+    expect(await response.json()).toMatchObject({ message: '채널을 찾을 수 없습니다' })
+    expect(collection.insertOne).toHaveBeenCalledWith(
+      expect.objectContaining({
+        resource: 'channels',
+        params: expect.objectContaining({ id: entityId }),
+        body,
+      }),
+    )
+    expect(saveManualApproval).not.toHaveBeenCalled()
+  })
 
   it.each([
     { query: 'x'.repeat(501) },

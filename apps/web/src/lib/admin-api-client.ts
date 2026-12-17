@@ -14,12 +14,14 @@ type AdminApiRequest = Omit<ApiRequest, 'cache'>
 const UNAUTHORIZED_MESSAGE = '관리자 로그인이 필요합니다.'
 
 /** JSON 응답을 받는 관리자 호출. 401은 세션 만료·폐기라 unauthorized로 돌려준다(호출 측이 로그인으로 보낸다) */
-export async function requestAdminApi<T>(
+export async function requestAdminApi<T, ErrorBody = never>(
   token: string,
   request: AdminApiRequest,
   messages?: ApiMessages,
-): Promise<ApiResult<T>> {
-  return toAdminResult(await requestPublicApi<T>(toAdminRequest(token, request), messages))
+): Promise<ApiResult<T, ErrorBody>> {
+  return toAdminResult(
+    await requestPublicApi<T, ErrorBody>(toAdminRequest(token, request), messages),
+  )
 }
 
 /** 응답 본문이 없는 관리자 호출(예: 로그아웃) */
@@ -39,7 +41,7 @@ function toAdminRequest(token: string, request: AdminApiRequest): ApiRequest {
   }
 }
 
-function toAdminResult<T>(result: ApiResult<T>): ApiResult<T> {
+function toAdminResult<T, ErrorBody>(result: ApiResult<T, ErrorBody>): ApiResult<T, ErrorBody> {
   if (!result.ok && result.failure === 'http' && result.status === HttpStatus.UNAUTHORIZED) {
     return { ok: false, failure: 'unauthorized', message: UNAUTHORIZED_MESSAGE }
   }

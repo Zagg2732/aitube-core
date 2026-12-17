@@ -59,6 +59,20 @@ describe('YouTube 수집 클라이언트(YouTubeDiscoveryClient)', () => {
     expect(url.searchParams.get('id')).toBe(ids.join(','))
   })
 
+  it('핸들은 channels.list의 forHandle로 전달하고 같은 파라미터를 원본 로그에 저장한다', async () => {
+    const fetchImpl = vi.fn<typeof fetch>(async () => jsonResponse({ items: [] }))
+    const save = vi.fn<RawLogSink['save']>()
+    const client = new YouTubeDiscoveryClient(API_KEY, { save }, fetchImpl)
+    await client.findChannel({ forHandle: '@합성' })
+
+    expect(fetchImpl).toHaveBeenCalledTimes(1)
+    const [url] = fetchImpl.mock.calls[0] as [URL, RequestInit]
+    expect(url.pathname).toBe('/youtube/v3/channels')
+    const params = { part: 'snippet,statistics,contentDetails', forHandle: '@합성' }
+    expect(Object.fromEntries(url.searchParams)).toEqual(params)
+    expect(save).toHaveBeenCalledWith(expect.objectContaining({ resource: 'channels', params }))
+  })
+
   it('지정한 검색 옵션과 페이지 토큰을 전송하고 다음 토큰은 원본 로그에서 가린다', async () => {
     const log = vi.fn<RawLogSink['save']>(async () => {})
     const fetchImpl = vi.fn<typeof fetch>(async () =>

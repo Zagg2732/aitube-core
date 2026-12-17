@@ -61,7 +61,7 @@ export class ChannelCollectionRepository {
   }
 
   /**
-   * 채널 수집을 시작한다(running 행). 후보 행을 FOR UPDATE로 잠가 같은 채널의 시작과 판정 저장(FOR SHARE)을 줄 세운 뒤,
+   * 채널 수집을 시작한다(running 행). 후보 행을 FOR UPDATE로 잠가 같은 채널의 시작과 판정 저장을 줄 세운 뒤,
    * staleBefore 전에 시작해 끝나지 않은 그 채널의 수집을 interrupted 실패로 끝내고, 최신 판정이 승인이고 진행 중 수집이
    * 없을 때만 넣는다. 채널당 running 하나는 부분 UNIQUE(channel_collections_running_idx)도 지킨다.
    */

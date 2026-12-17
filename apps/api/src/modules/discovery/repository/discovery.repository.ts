@@ -4,6 +4,7 @@ import type {
   ChannelCollectionStatus,
   ChannelProfile,
   Decision,
+  HumanReviewStatus,
   RecentVideo,
 } from '@aitube/contracts'
 import { Inject, Injectable } from '@nestjs/common'
@@ -556,24 +557,16 @@ export class DiscoveryRepository {
 
   /**
    * 관리자 판정 1건을 이력에 추가한다(기존 행은 고치지 않음). requestKey가 이미 있으면 새 행 없이 그 행을 돌려준다.
-   * 승인은 그 시점 후보 행의 채널 정보를 사본(channel_snapshot)으로 함께 쓴다. 후보 행을 공유 잠금(FOR SHARE)해
-   * 사본을 읽은 뒤 기록이 커밋될 때까지 재수집이 그 행을 바꾸지 못하게 한다.
+   * 승인은 그 시점 후보 행의 채널 정보를 사본(channel_snapshot)으로 함께 쓴다.
    * 동시 요청은 UNIQUE(request_key)가 정리한다: 늦은 쪽은 ON CONFLICT DO NOTHING 뒤 커밋된 행을 읽는다.
    * 새 기록은 같은 트랜잭션에서 영상 수집 예약도 바꾼다(recordCollectionChange).
    */
   addHumanLabel(input: HumanLabelInput): Promise<HumanLabelSaveResult> {
     return dbWrite(getTableName(humanLabels), '추가', () =>
       this.#db.transaction(async (tx) => {
-        const [candidate] = await tx
-          .select()
-          .from(channelCandidates)
-          .where(eq(channelCandidates.channelId, input.channelId))
-          .for('share')
+        const candidate = await lockCandidate(tx, input.channelId)
         if (!candidate) return { kind: 'candidate_missing' } as const
-        const channelSnapshot = input.status === 'approved' ? toChannelProfile(candidate) : null
-        const [inserted] = await tx
-          .insert(humanLabels)
-          .values({ ...input, channelSnapshot })
+        const [inserted] = await insertHumanLabel(tx, candidate, input)
           .onConflictDoNothing({ target: humanLabels.requestKey })
           .returning()
         if (inserted) {
@@ -586,6 +579,30 @@ export class DiscoveryRepository {
           .where(eq(humanLabels.requestKey, input.requestKey))
         if (!existing) throw new Error('충돌한 requestKey 행을 읽지 못함')
         return { kind: 'existing', row: existing } as const
+      }),
+    )
+  }
+
+  saveManualApproval(
+    channel: EvaluatedChannel,
+    input: Omit<HumanLabelInput, 'channelId'> & { status: 'approved' },
+    shouldConfirmRejected: boolean,
+  ): Promise<'approved' | 'already_approved' | 'previously_rejected'> {
+    const { channelId } = channel
+    return dbWrite(getTableName(humanLabels), '직접 추가', () =>
+      this.#db.transaction(async (tx) => {
+        await this.#writeCandidates(tx, [channel], channel.evaluatedAt)
+        const candidate = await lockCandidate(tx, channelId)
+        const [latest] = await tx
+          .select({ status: selectLatestLabelStatus(channelCandidates.channelId) })
+          .from(channelCandidates)
+          .where(eq(channelCandidates.channelId, channelId))
+        if (latest.status === 'approved') return 'already_approved'
+        if (latest.status === 'rejected' && !shouldConfirmRejected) return 'previously_rejected'
+
+        const [label] = await insertHumanLabel(tx, candidate, { ...input, channelId }).returning()
+        await recordCollectionChange(tx, label)
+        return 'approved'
       }),
     )
   }
@@ -681,6 +698,25 @@ export class DiscoveryRepository {
   }
 }
 
+function lockCandidate(tx: Transaction, channelId: string): Promise<ChannelRow> {
+  // 일반 판정과 직접 추가가 최신 상태를 바꾸는 동안 같은 채널의 쓰기를 직렬화한다.
+  return tx
+    .select()
+    .from(channelCandidates)
+    .where(eq(channelCandidates.channelId, channelId))
+    .for('no key update')
+    .then(([candidate]) => candidate)
+}
+
+function insertHumanLabel(tx: Transaction, candidate: ChannelRow, input: HumanLabelInput) {
+  return tx.insert(humanLabels).values({
+    ...input,
+    channelSnapshot: input.status === 'approved' ? toChannelProfile(candidate) : null,
+    // 잠금 대기 전에 시작한 트랜잭션도 실제 판정 순서대로 정렬한다.
+    createdAt: sql`STATEMENT_TIMESTAMP()`,
+  })
+}
+
 /**
  * 판정 기록에 따른 수집 변경. 어떤 판정이든 채널의 실행 전 승인 예약은 skipped로 끝낸다(최신 승인의 예약만 남는다).
  * 승인은 판정 시각 + COLLECTION_DELAY_MS에 채널 수집을 부를 예약을 만든다. 승인이 아닌 판정(보류·거절·초기화)은
@@ -701,6 +737,8 @@ async function recordCollectionChange(tx: Transaction, label: HumanLabelRow): Pr
       channelId: label.channelId,
       approvalLabelId: label.id,
       runAt: new Date(label.createdAt.getTime() + COLLECTION_DELAY_MS),
+      // JS Date를 거치면 Postgres 판정 시각의 마이크로초가 잘린다.
+      createdAt: sql`(SELECT ${humanLabels.createdAt} FROM ${humanLabels} WHERE ${humanLabels.id} = ${label.id})`,
     })
     return
   }
@@ -720,8 +758,8 @@ async function recordCollectionChange(tx: Transaction, label: HumanLabelRow): Pr
  * 채널 ID 식의 최신 관리자 판정 상태(기록이 없으면 NULL). 최신 판정 = (created_at desc, id desc) 첫 행이라
  * human_labels_channel_latest_idx로 한 행만 읽는다
  */
-function selectLatestLabelStatus(channelId: AnyColumn | SQL): SQL {
-  return sql`(
+function selectLatestLabelStatus(channelId: AnyColumn | SQL): SQL<HumanReviewStatus | null> {
+  return sql<HumanReviewStatus | null>`(
     SELECT ${humanLabels.status} FROM ${humanLabels}
     WHERE ${humanLabels.channelId} = ${channelId}
     ORDER BY ${humanLabels.createdAt} DESC, ${humanLabels.id} DESC

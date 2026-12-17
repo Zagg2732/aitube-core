@@ -5,6 +5,7 @@ import type {
   DiscoveryUploadsResponse,
   HumanReviewHistoryResponse,
   HumanReviewResult,
+  ManualChannelResponse,
   RawLogDetail,
   RawLogListResponse,
 } from '@aitube/contracts'
@@ -25,6 +26,7 @@ import { AdminAuthGuard } from '../admin-auth/guard/admin-auth.guard.js'
 import { DiscoveryService } from './discovery.service.js'
 import { DiscoverySearchBody } from './dto/discovery-search.dto.js'
 import { ChannelReviewParams, HumanReviewBody } from './dto/human-review.dto.js'
+import { ManualChannelBody } from './dto/manual-channel.dto.js'
 import { RawLogDetailParams, RawLogListQuery } from './dto/raw-log.dto.js'
 
 /** AdminAuthGuard가 세션 검증 뒤 요청에 올린 관리자 식별자(서버 값). 클라이언트 헤더·본문은 쓰지 않는다 */
@@ -55,6 +57,16 @@ export class DiscoveryController {
   @HttpCode(HttpStatus.OK)
   fetchMissingUploads(): Promise<DiscoveryUploadsResponse> {
     return this.discoveryService.fetchMissingUploads()
+  }
+
+  @Post('channels/manual')
+  @HttpCode(HttpStatus.OK)
+  addManualChannel(
+    @Body() body: ManualChannelBody,
+    @Req() request: AdminRequest,
+  ): Promise<ManualChannelResponse> {
+    if (!request.adminId) throw new UnauthorizedException()
+    return this.discoveryService.addManualChannel(body, request.adminId)
   }
 
   /** 저장된 발굴 후보(1차 필터 판정·최근 영상)와 판정별 집계 */

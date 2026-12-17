@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import type {
   ApprovedChannel,
   ChannelCollectionFailureCode,
@@ -13,6 +14,9 @@ import type {
   HumanReviewHistoryResponse,
   HumanReviewResult,
   HumanVerdictReview,
+  ManualChannelRejectedResponse,
+  ManualChannelRequest,
+  ManualChannelResponse,
   RawLogDetail,
   RawLogListResponse,
   RawLogSummary,
@@ -30,7 +34,7 @@ import type { AnyColumn, SQL } from 'drizzle-orm'
 import type { YouTubeConfig } from '../../common/config/api-config.js'
 import { YOUTUBE_CONFIG } from '../../common/config/api-config.module.js'
 import { DbWriteError } from '../../common/database/db-write.js'
-import type { YouTubePlaylistItem } from './client/youtube.types.js'
+import type { YouTubeChannel, YouTubePlaylistItem } from './client/youtube.types.js'
 import {
   type FetchedList,
   RawLogSaveError,
@@ -53,6 +57,7 @@ import {
   splitByWindow,
 } from './domain/channel-collection.js'
 import { evaluateChannel, RULE_VERSION } from './domain/channel-filter.js'
+import { CHANNEL_REFERENCE_MESSAGE, parseChannelReference } from './domain/channel-reference.js'
 import {
   DISCOVERY_SEARCH_DEFAULTS,
   DISCOVERY_SEARCH_ORDERS,
@@ -158,6 +163,7 @@ const SEARCH_QUOTA_UNITS = 100
 const CHANNELS_QUOTA_UNITS = 1
 const LIST_QUOTA_UNITS = 1
 const MS_PER_SECOND = 1000
+const MANUAL_APPROVAL_REASON = '관리자 직접 추가'
 
 /**
  * 발굴 모듈의 공개 서비스.
@@ -279,6 +285,42 @@ export class DiscoveryService {
     return { ...toHumanReview(row), channelId: row.channelId, requestKey: row.requestKey }
   }
 
+  async addManualChannel(
+    request: ManualChannelRequest,
+    reviewedBy: string,
+  ): Promise<ManualChannelResponse> {
+    const reference = parseChannelReference(request.input)
+    if (!reference) throw new BadRequestException(CHANNEL_REFERENCE_MESSAGE)
+
+    const client = this.createClient(await this.#preflight(), this.rawLog)
+    const { channel, fetchedAt } = await client.findChannel(reference)
+    if (!channel) throw new NotFoundException('채널을 찾을 수 없습니다')
+
+    const evaluated = evaluateFetchedChannel(channel, fetchedAt)
+    const { channelId, title } = evaluated
+    const note = request.note?.trim()
+    const result = await this.repository.saveManualApproval(
+      evaluated,
+      {
+        status: 'approved',
+        reasonCode: null,
+        reasonText: note ? `${MANUAL_APPROVAL_REASON} — ${note}` : MANUAL_APPROVAL_REASON,
+        requestKey: randomUUID(),
+        reviewedBy,
+      },
+      request.confirmRejected === true,
+    )
+    if (result === 'previously_rejected') {
+      const response: ManualChannelRejectedResponse = {
+        code: 'PREVIOUSLY_REJECTED',
+        channelId,
+        title,
+      }
+      throw new ConflictException(response)
+    }
+    return { result, channelId, title }
+  }
+
   /**
    * search.list 1페이지 → 채널 ID 중복 제거 → channels.list 1배치 → 1차 필터 → channel_candidates upsert.
    * 사전 점검을 통과하면 첫 YouTube 요청 전에 discovery.runs 시작 행을 커밋한다(실패하면 API 호출 없음).
@@ -321,11 +363,7 @@ export class DiscoveryService {
       // last_fetched_at·evaluated_at = 원본 저장이 끝난 channels.list 문서의 fetchedAt(같은 값)
       failure.stage = 'evaluate'
       const evaluated = fetched
-        ? fetched.data.items.map((channel) => ({
-            ...evaluateChannel(channel),
-            ruleVersion: RULE_VERSION,
-            evaluatedAt: fetched.fetchedAt,
-          }))
+        ? fetched.data.items.map((channel) => evaluateFetchedChannel(channel, fetched.fetchedAt))
         : []
       failure.evaluatedCount = evaluated.length
 
@@ -701,6 +739,10 @@ async function attemptYouTubeCall<T>(
   } catch (error) {
     return { failure: toYouTubeCallFailure(error) }
   }
+}
+
+function evaluateFetchedChannel(channel: YouTubeChannel, fetchedAt: Date) {
+  return { ...evaluateChannel(channel), ruleVersion: RULE_VERSION, evaluatedAt: fetchedAt }
 }
 
 /** 클라이언트 호출 오류 → 원본 저장 실패·쿼터 초과는 그대로, 그 밖은 YouTube API 오류(일시 오류로 보고 다시 부른다) */

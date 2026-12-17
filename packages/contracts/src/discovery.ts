@@ -138,6 +138,26 @@ export interface HumanReviewResult extends HumanReview {
   requestKey: string
 }
 
+/** POST /admin/discovery/channels/manual */
+export interface ManualChannelRequest {
+  input: string
+  note?: string
+  confirmRejected?: boolean
+}
+
+export interface ManualChannelResponse {
+  result: 'approved' | 'already_approved'
+  channelId: string
+  title: string
+}
+
+/** 직접 추가 409 응답 */
+export interface ManualChannelRejectedResponse {
+  code: 'PREVIOUSLY_REJECTED'
+  channelId: string
+  title: string
+}
+
 /**
  * 채널 정보(승인 당시 사본과 현재 값의 공통 형태). channel_candidates의 표시 필드.
  * lastFetchedAt = channels.list로 이 채널 정보를 받은 시각(ISO)

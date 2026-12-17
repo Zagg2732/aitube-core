@@ -30,6 +30,7 @@ const repository = {
   checkReady: vi.fn(),
   startRun: vi.fn(),
   saveFetchResult: vi.fn(),
+  saveManualApproval: vi.fn<DiscoveryRepository['saveManualApproval']>(),
   failRun: vi.fn(),
   upsertVideos: vi.fn(),
   listUploadTargets: vi.fn(),
@@ -37,7 +38,12 @@ const repository = {
   updateEvaluations: vi.fn(),
 }
 const rawLog = { ensureIndexes: vi.fn(), save: vi.fn(), listByEntityId: vi.fn(), findById: vi.fn() }
-const client = { searchChannels: vi.fn(), getChannels: vi.fn(), getRecentUploads: vi.fn() }
+const client = {
+  searchChannels: vi.fn(),
+  getChannels: vi.fn(),
+  findChannel: vi.fn(),
+  getRecentUploads: vi.fn(),
+}
 const createClient = vi.fn(() => client)
 
 let moduleRef: TestingModule | undefined
@@ -58,6 +64,96 @@ afterEach(async () => {
   vi.unstubAllEnvs()
   await moduleRef?.close()
   moduleRef = undefined
+})
+
+describe('관리자 채널 직접 추가', () => {
+  const channelId = 'UCabcdefghijklmnopqrstuv'
+  const title = '합성 채널'
+  const admin = 'synthetic-admin'
+
+  it('조회 결과가 없으면 404로 끝내고 후보를 저장하지 않는다', async () => {
+    client.findChannel.mockResolvedValue({ channel: null, fetchedAt: T1 })
+    await expect(service.addManualChannel({ input: '@synthetic' }, admin)).rejects.toMatchObject({
+      status: 404,
+      message: '채널을 찾을 수 없습니다',
+    })
+    expect(client.findChannel).toHaveBeenCalledExactlyOnceWith({ forHandle: '@synthetic' })
+    expect(client.searchChannels).not.toHaveBeenCalled()
+    expect(repository.saveManualApproval).not.toHaveBeenCalled()
+  })
+
+  it('이미 승인된 채널을 안내한다', async () => {
+    client.findChannel.mockResolvedValue({
+      channel: syntheticChannel({ id: channelId, title }),
+      fetchedAt: T1,
+    })
+    repository.saveManualApproval.mockResolvedValue('already_approved')
+    expect(await service.addManualChannel({ input: channelId }, admin)).toEqual({
+      result: 'already_approved',
+      channelId,
+      title,
+    })
+  })
+
+  it('이전 거절은 확인 없이 변경하지 않는다', async () => {
+    client.findChannel.mockResolvedValue({
+      channel: syntheticChannel({ id: channelId, title }),
+      fetchedAt: T1,
+    })
+    repository.saveManualApproval.mockResolvedValue('previously_rejected')
+    await expect(service.addManualChannel({ input: channelId }, admin)).rejects.toMatchObject({
+      status: 409,
+    })
+    expect(repository.saveManualApproval).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.anything(),
+      false,
+    )
+  })
+
+  it('이전 거절을 확인하면 새 승인과 메모를 저장한다', async () => {
+    client.findChannel.mockResolvedValue({
+      channel: syntheticChannel({ id: channelId, title }),
+      fetchedAt: T1,
+    })
+    repository.saveManualApproval.mockResolvedValue('approved')
+    expect(
+      await service.addManualChannel(
+        { input: channelId, note: '  합성 메모  ', confirmRejected: true },
+        admin,
+      ),
+    ).toEqual({ result: 'approved', channelId, title })
+    expect(repository.saveManualApproval).toHaveBeenCalledWith(
+      expect.objectContaining({ channelId }),
+      {
+        status: 'approved',
+        reasonCode: null,
+        reasonText: '관리자 직접 추가 — 합성 메모',
+        requestKey: expect.any(String),
+        reviewedBy: admin,
+      },
+      true,
+    )
+  })
+
+  it('2차 판정이 없으면 1차 거절 결과도 저장하고 승인한다', async () => {
+    client.findChannel.mockResolvedValue({
+      channel: syntheticChannel({ id: channelId, title, subscriberCount: '10' }),
+      fetchedAt: T1,
+    })
+    repository.saveManualApproval.mockResolvedValue('approved')
+    expect(await service.addManualChannel({ input: channelId }, admin)).toEqual({
+      result: 'approved',
+      channelId,
+      title,
+    })
+    expect(client.findChannel).toHaveBeenCalledExactlyOnceWith({ id: channelId })
+    expect(repository.saveManualApproval).toHaveBeenCalledWith(
+      expect.objectContaining({ decision: 'reject', evaluatedAt: T1 }),
+      expect.objectContaining({ reasonText: '관리자 직접 추가', status: 'approved' }),
+      false,
+    )
+  })
 })
 
 describe('발굴 원본 응답 조회 서비스', () => {

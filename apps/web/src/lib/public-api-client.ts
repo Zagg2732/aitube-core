@@ -2,11 +2,13 @@
 // 응답 본문은 계약 타입으로 단언하고 다시 검사하지 않는다(web과 api는 같은 커밋으로 함께 배포한다).
 import 'server-only'
 
-export type ApiFailure =
+export type ApiFailure<ErrorBody = never> =
   | { failure: 'unauthorized' | 'unreachable' }
-  | { failure: 'http'; status: number }
+  | { failure: 'http'; status: number; errorBody?: ErrorBody }
 
-export type ApiResult<T> = { ok: true; body: T } | ({ ok: false; message: string } & ApiFailure)
+export type ApiResult<T, ErrorBody = never> =
+  | { ok: true; body: T }
+  | ({ ok: false; message: string } & ApiFailure<ErrorBody>)
 
 export interface ApiRequest {
   /** 기준 URL 뒤의 경로(쿼리 포함) */
@@ -17,6 +19,7 @@ export interface ApiRequest {
   headers?: Record<string, string>
   cache?: RequestCache
   signal?: AbortSignal
+  jsonErrorStatus?: number
 }
 
 /** 엔드포인트 고유 안내. 실패 종류(failure)는 같고 화면 문구만 호출별로 정한다. 없는 항목은 공용 문구를 쓴다 */
@@ -35,19 +38,25 @@ export interface ApiMessages {
   invalidJson?: string
 }
 
-type ApiFailureResult = Extract<ApiResult<never>, { ok: false }>
+type ApiFailureResult<ErrorBody = never> = Extract<ApiResult<never, ErrorBody>, { ok: false }>
 type SendResult = { ok: true; response: Response } | ApiFailureResult
 
 const DEFAULT_API_BASE_URL = 'http://127.0.0.1:3001'
 const UNREACHABLE_MESSAGE = 'API에 연결할 수 없습니다.'
 
 /** JSON 응답을 받는 호출. 예상된 실패(연결·오류 상태·빈 본문·비-JSON)는 예외 대신 결과로 돌려준다 */
-export async function requestPublicApi<T>(
+export async function requestPublicApi<T, ErrorBody = never>(
   request: ApiRequest,
   messages: ApiMessages = {},
-): Promise<ApiResult<T>> {
+): Promise<ApiResult<T, ErrorBody>> {
   const sent = await sendRequest(request, messages)
   if (!sent.ok) return sent
+  if (!sent.response.ok) {
+    const failure = toHttpFailure(sent.response.status, messages)
+    if (sent.response.status !== request.jsonErrorStatus) return failure
+    const errorBody = (await sent.response.json().catch(() => undefined)) as ErrorBody | undefined
+    return { ...failure, errorBody }
+  }
   try {
     return { ok: true, body: (await sent.response.json()) as T }
   } catch (error) {
@@ -69,6 +78,7 @@ export async function sendPublicApi(
 ): Promise<ApiResult<undefined>> {
   const sent = await sendRequest(request, messages)
   if (!sent.ok) return sent
+  if (!sent.response.ok) return toHttpFailure(sent.response.status, messages)
   await sent.response.body?.cancel().catch(() => {})
   return { ok: true, body: undefined }
 }
@@ -90,15 +100,18 @@ async function sendRequest(request: ApiRequest, messages: ApiMessages): Promise<
   } catch (error) {
     return toUnreachableFailure(error, messages)
   }
-  if (response.ok) return { ok: true, response }
+  return { ok: true, response }
+}
+
+function toHttpFailure(status: number, messages: ApiMessages) {
   return {
-    ok: false,
-    failure: 'http',
-    status: response.status,
+    ok: false as const,
+    failure: 'http' as const,
+    status,
     message:
-      messages.byStatus?.[response.status] ??
-      messages.otherStatus?.(response.status) ??
-      `API가 오류 상태코드(${response.status})를 반환했습니다.`,
+      messages.byStatus?.[status] ??
+      messages.otherStatus?.(status) ??
+      `API가 오류 상태코드(${status})를 반환했습니다.`,
   }
 }
 

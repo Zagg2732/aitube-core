@@ -1,6 +1,11 @@
-// 아직 조회하는 데이터가 없어 정적으로 만든다. 다음 Ticket에서 공개 피드 조회와 캐시 의도로 교체한다
-export const dynamic = 'force-static'
+import { fetchPublicVideos } from '@/features/public-video/api/public-videos'
+import { PublicFeed } from '@/features/public-video/components/PublicFeed'
+import { parseFeedQuery } from '@/features/public-video/model/feed-page'
 
-export default function Home() {
-  return <p className="mx-auto max-w-page px-gutter py-16 text-mute">요약 피드를 준비 중입니다.</p>
+// 캐시 의도: 공개 목록 조회(fetchPublicVideos)가 60초 fetch 캐시(revalidate)를 쓴다.
+// 커서(searchParams)를 읽으므로 화면은 요청마다 그리고, API 응답만 60초 동안 재사용한다
+export default async function Home({ searchParams }: PageProps<'/'>) {
+  const query = parseFeedQuery(await searchParams)
+  const result = await fetchPublicVideos(query)
+  return <PublicFeed result={result} isFirstPage={query.cursor === undefined} />
 }

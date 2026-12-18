@@ -18,6 +18,8 @@ export interface ApiRequest {
   body?: unknown
   headers?: Record<string, string>
   cache?: RequestCache
+  /** Next 데이터 캐시 유지 시간(초). 공개 조회만 쓴다 */
+  revalidate?: number
   signal?: AbortSignal
   jsonErrorStatus?: number
 }
@@ -132,19 +134,17 @@ function resolveApiBaseUrl(): string {
 }
 
 function toRequestInit(request: ApiRequest): RequestInit {
-  if (request.body === undefined) {
-    return {
-      method: request.method,
-      headers: request.headers,
-      cache: request.cache,
-      signal: request.signal,
-    }
-  }
-  return {
+  const init: RequestInit = {
     method: request.method,
+    headers: request.headers,
+    cache: request.cache,
+    next: request.revalidate === undefined ? undefined : { revalidate: request.revalidate },
+    signal: request.signal,
+  }
+  if (request.body === undefined) return init
+  return {
+    ...init,
     headers: { ...request.headers, 'content-type': 'application/json' },
     body: JSON.stringify(request.body),
-    cache: request.cache,
-    signal: request.signal,
   }
 }

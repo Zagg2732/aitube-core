@@ -9,7 +9,8 @@ import {
   sendPublicApi,
 } from './public-api-client'
 
-type AdminApiRequest = Omit<ApiRequest, 'cache'>
+// 관리자 호출은 항상 캐시 없이 보낸다(no-store)
+type AdminApiRequest = Omit<ApiRequest, 'cache' | 'revalidate'>
 
 const UNAUTHORIZED_MESSAGE = '관리자 로그인이 필요합니다.'
 

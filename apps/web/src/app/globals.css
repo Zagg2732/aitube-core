@@ -1,5 +1,9 @@
 @import "tailwindcss";
 
+/* 공개 화면 다크 모드: 공개 레이아웃의 인라인 스크립트가 <html data-theme>을 단다.
+   관리자 화면의 dark:(OS 설정)와 섞이지 않게 별도 변형 이름을 쓴다 */
+@custom-variant theme-dark (&:where([data-theme="dark"], [data-theme="dark"] *));
+
 :root {
   --background: #ffffff;
   --foreground: #171717;
@@ -8,6 +12,67 @@
 @theme inline {
   --color-background: var(--background);
   --color-foreground: var(--foreground);
+}
+
+/* 공개 화면 디자인 토큰(시안 30-trimmed-scoreboard). 관리자 화면이 쓰는 기본 팔레트·글꼴 이름과 겹치지 않는 이름만 쓴다 */
+@theme {
+  --color-paper: #f7f5f0;
+  --color-ink: #23252a;
+  --color-ink-2: #3b3d42;
+  --color-stage: #2b2d31;
+  --color-stage-2: #35373c;
+  --color-on-stage: #ebe8e1;
+  --color-on-stage-mute: #a7a59e;
+  --color-accent: #e8806a;
+  --color-accent-ink: #b2432e;
+  --color-on-accent: #23252a;
+  --color-tint: #f3ddd4;
+  --color-grey: #eeebe4;
+  --color-rule: #dcd9d1;
+  --color-mute: #5d5e60;
+  --color-card: #fbfaf7;
+  --color-field: #fff;
+  --color-bar: var(--color-ink);
+  --color-more-hover: var(--color-ink);
+
+  --font-body:
+    "Pretendard", "Apple SD Gothic Neo", "Noto Sans KR", "Malgun Gothic", system-ui, sans-serif;
+  --font-num:
+    "Avenir Next Condensed", "DIN Condensed", "Roboto Condensed", "Arial Narrow", "Helvetica Neue",
+    sans-serif;
+  --font-code: "SF Mono", ui-monospace, "Menlo", "Consolas", monospace;
+
+  --container-page: 1240px;
+  --spacing-gutter: 40px;
+}
+
+/* 다크 테마는 같은 토큰 한 벌만 바꾼다. 무대(숯색)는 라이트와 같은 값이다 */
+:root[data-theme="dark"] {
+  --color-paper: #191a1e;
+  --color-ink: #e6e2da;
+  --color-ink-2: #cdc9c1;
+  --color-accent-ink: #ec9a85;
+  --color-tint: #4b3430;
+  --color-grey: #26282c;
+  --color-rule: #3a3c41;
+  --color-mute: #a3a098;
+  --color-card: #212327;
+  --color-field: #232529;
+  --color-bar: #a9a59d;
+  --color-more-hover: var(--color-stage-2);
+}
+
+/* 페이지 좌우 여백: 시안의 태블릿(1023px 이하)·모바일(639px 이하) 값 */
+@media (width < 64rem) {
+  :root {
+    --spacing-gutter: 24px;
+  }
+}
+
+@media (width < 40rem) {
+  :root {
+    --spacing-gutter: 16px;
+  }
 }
 
 @media (prefers-color-scheme: dark) {
@@ -22,4 +87,9 @@ body {
   color: var(--foreground);
   font-family:
     ui-sans-serif, system-ui, -apple-system, "Apple SD Gothic Neo", "Noto Sans KR", sans-serif;
+}
+
+/* data-theme은 공개 화면 스크립트만 단다: 스크롤 끝 여백까지 공개 지면색으로 칠한다(관리자 문서에는 속성이 없다) */
+html[data-theme] body {
+  background: var(--color-paper);
 }

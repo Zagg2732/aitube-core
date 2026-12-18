@@ -110,10 +110,8 @@ import {
   JobCompletionRepository,
 } from './repository/job-completion.repository.js'
 import {
-  type LatestSummaryHeadlineRow,
   LatestSummaryRepository,
   type LatestSummaryRow,
-  type SummaryPosition,
   type VideoCondition,
 } from './repository/latest-summary.repository.js'
 import {
@@ -138,10 +136,6 @@ type CompletionRejection =
   | { outcome: 'invalid-result'; issues: string }
 
 type CompletionStep = CompletionDecision<CompletionRejection>
-
-/** 대표 요약 목록 한 행: 한 줄 요약·리비전 저장 시각과 수집 영상 정보(수집하지 않은 영상이면 null) */
-export type LatestSummaryHeadline = LatestSummaryHeadlineRow & { video: CollectedVideo | null }
-export type { SummaryPosition } from './repository/latest-summary.repository.js'
 
 /** 영상의 대표 요약: 정규화한 요약 전체·리비전 저장 시각과 수집 영상 정보(수집하지 않은 영상이면 null) */
 export type LatestVideoSummary = LatestSummaryRow & { video: CollectedVideo | null }
@@ -307,18 +301,16 @@ export class PipelineSummaryService {
     private readonly classifications: SummarizedVideoClassificationRepository,
   ) {}
 
-  /** 현재 승인 채널의 대표 요약 영상을 (리비전 저장 시각, videoId) 내림차순으로 after 다음부터 limit건 */
-  async listLatestSummaries(
-    after: SummaryPosition | null,
-    limit: number,
-  ): Promise<LatestSummaryHeadline[]> {
-    const rows = await this.repository.listLatestSummaryHeadlines(
-      after,
-      limit,
+  /** 정렬·쪽 나누기 전의 공개 피드 후보 서브쿼리 */
+  buildPublicFeedCandidates() {
+    return this.repository.buildPublicFeedCandidates(
       this.#buildApprovedChannelCondition(),
+      (videoId) => this.videos.buildVideoPublishedAtExpression(videoId),
     )
-    const videos = await this.videos.findCollectedVideos(rows.map((row) => row.videoId))
-    return rows.map((row) => ({ ...row, video: videos.get(row.videoId) ?? null }))
+  }
+
+  findCollectedVideos(videoIds: readonly string[]): Promise<Map<string, CollectedVideo>> {
+    return this.videos.findCollectedVideos(videoIds)
   }
 
   /** 현재 승인 채널 영상의 대표 요약. 요약 잡·요약 리비전이 없거나 현재 승인 채널의 영상이 아니면 null */

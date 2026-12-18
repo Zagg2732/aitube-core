@@ -22,6 +22,7 @@ import {
 } from '../../src/modules/catalog/catalog.service.js'
 import { CategoryDecisionRepository } from '../../src/modules/catalog/repository/category-decision.repository.js'
 import { FeaturedVideoRepository } from '../../src/modules/catalog/repository/featured-video.repository.js'
+import { PublicFeedRepository } from '../../src/modules/catalog/repository/public-feed.repository.js'
 import { VideoStatsRepository } from '../../src/modules/catalog/repository/video-stats.repository.js'
 import { DiscoveryController } from '../../src/modules/discovery/discovery.controller.js'
 import {
@@ -86,6 +87,8 @@ const CLASS_INJECTIONS: readonly ClassInjection[] = [
   [CatalogService, 1, FeaturedVideoRepository],
   [CatalogService, 2, VideoStatsRepository],
   [CatalogService, 3, CategoryDecisionRepository],
+  [CatalogService, 4, PublicFeedRepository],
+  [PublicFeedRepository, 1, PipelineSummaryService],
   [CatalogCategoryController, 0, CatalogCategoryService],
   [CatalogCategoryService, 0, PipelineSummaryService],
   [CatalogCategoryService, 1, CategoryDecisionRepository],

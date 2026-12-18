@@ -3,13 +3,15 @@
 import { type NormalizedSummary, VIDEO_ID_PATTERN } from '@aitube/job-contracts'
 import { describe, expect, it } from 'vitest'
 import {
-  encodePublicFeedCursor,
   PUBLIC_VIDEO_PAGE_SIZE,
-  parsePublicFeedCursor,
-  type SummaryHeadlineSource,
+  type PublicFeedRow,
   toPublicVideoDetail,
   toPublicVideoListPage,
 } from '../../../src/modules/catalog/domain/public-video.js'
+import {
+  encodePublicFeedCursor,
+  parsePublicFeedCursor,
+} from '../../../src/modules/catalog/domain/video-cursor.js'
 
 const summarizedAt = new Date('2026-12-10T00:00:00.000Z')
 
@@ -133,12 +135,14 @@ describe('공개 응답 필드(화이트리스트)', () => {
       oneLine: '합성 한 줄',
       createdAt: summarizedAt,
       video,
+      uploadDate: '2026-12-01',
+      stats: undefined,
       jobKey: 'x',
       featuredAt: summarizedAt.toISOString(),
       featuredBy: 'synthetic-admin',
       reasonText: '합성 추천 사유',
     }
-    const { items, featured } = toPublicVideoListPage([row], true, row, new Map())
+    const { items, featured } = toPublicVideoListPage([row], true, row)
     expect(items.map((item) => Object.keys(item).sort())).toEqual([
       [
         'category',
@@ -162,17 +166,18 @@ describe('공개 응답 필드(화이트리스트)', () => {
 describe('공개 목록 쪽 나누기(toPublicVideoListPage)', () => {
   it('한 쪽보다 많이 읽었으면 한 쪽만 싣고 마지막 항목의 정렬 키로 다음 커서를 만든다', () => {
     const rows = makeRows(PUBLIC_VIDEO_PAGE_SIZE + 1)
-    const page = toPublicVideoListPage(rows, true, null, new Map())
+    const page = toPublicVideoListPage(rows, true, null)
     expect(page.items).toHaveLength(PUBLIC_VIDEO_PAGE_SIZE)
-    const last = rows[PUBLIC_VIDEO_PAGE_SIZE - 1] as SummaryHeadlineSource
+    const last = rows[PUBLIC_VIDEO_PAGE_SIZE - 1]
     expect(parsePublicFeedCursor(page.nextCursor ?? '', VIDEO_ID_PATTERN)).toEqual({
-      summarizedAt: last.createdAt,
+      uploadDate: last.uploadDate,
+      viewCount: last.stats?.viewCount ?? null,
       videoId: last.videoId,
     })
   })
 
   it('딱 한 쪽이면 다음 커서가 null이다', () => {
-    const page = toPublicVideoListPage(makeRows(PUBLIC_VIDEO_PAGE_SIZE), true, null, new Map())
+    const page = toPublicVideoListPage(makeRows(PUBLIC_VIDEO_PAGE_SIZE), true, null)
     expect(page.items).toHaveLength(PUBLIC_VIDEO_PAGE_SIZE)
     expect(page.nextCursor).toBeNull()
   })
@@ -181,29 +186,33 @@ describe('공개 목록 쪽 나누기(toPublicVideoListPage)', () => {
 describe('공개 목록 추천', () => {
   it('공개 가능한 지정 영상이 첫 항목보다 오래됐어도 우선하고 목록에도 유지한다', () => {
     const rows = makeRows(2)
-    const page = toPublicVideoListPage(rows, true, rows[1], new Map())
+    const page = toPublicVideoListPage(rows, true, rows[1])
     expect(page.items).toHaveLength(2)
     expect(page.featured).toEqual({ video: page.items[1], source: 'manual' })
   })
 
   it('공개 가능한 지정 영상이 없으면 첫 항목을 추천한다', () => {
-    const page = toPublicVideoListPage(makeRows(2), true, null, new Map())
+    const page = toPublicVideoListPage(makeRows(2), true, null)
     expect(page.featured).toEqual({ video: page.items[0], source: 'latest' })
   })
 
   it('첫 쪽에 지정 영상도 목록 항목도 없으면 추천은 null이다', () => {
-    expect(toPublicVideoListPage([], true, null, new Map()).featured).toBeNull()
+    expect(toPublicVideoListPage([], true, null).featured).toBeNull()
   })
 
   it('다음 쪽은 목록에 영상이 있어도 추천이 null이다', () => {
     const rows = makeRows(1)
-    expect(toPublicVideoListPage(rows, false, rows[0], new Map()).featured).toBeNull()
+    expect(toPublicVideoListPage(rows, false, rows[0]).featured).toBeNull()
   })
 })
 
 describe('공개 목록 커서', () => {
   it('만든 커서를 다시 해석하면 같은 정렬 키다', () => {
-    const cursor = { summarizedAt, videoId: 'Public_v-01' }
+    const cursor = {
+      uploadDate: '2026-12-10',
+      viewCount: 9_007_199_254_740_993n,
+      videoId: 'Public_v-01',
+    }
     const text = encodePublicFeedCursor(cursor)
     expect(text).not.toContain('Public_v-01')
     expect(parsePublicFeedCursor(text, VIDEO_ID_PATTERN)).toEqual(cursor)
@@ -211,25 +220,39 @@ describe('공개 목록 커서', () => {
 
   it.each([
     ['빈 문자열', ''],
-    ['base64url 밖의 문자', `${encodePublicFeedCursor({ summarizedAt, videoId: 'Public_v-01' })}!`],
+    [
+      'base64url 밖의 문자',
+      `${encodePublicFeedCursor({ uploadDate: null, viewCount: null, videoId: 'Public_v-01' })}!`,
+    ],
     ['JSON이 아님', toBase64Url('not-json')],
-    ['배열 길이가 2가 아님', toBase64Url(JSON.stringify([summarizedAt.toISOString()]))],
-    ['요소가 문자열이 아님', toBase64Url(JSON.stringify([summarizedAt.getTime(), 'Public_v-01']))],
-    ['시각이 아님', toBase64Url(JSON.stringify(['어제', 'Public_v-01']))],
-    ['영상 ID 형식이 아님', toBase64Url(JSON.stringify([summarizedAt.toISOString(), 'short']))],
-    ['정규 ISO가 아닌 시각', toBase64Url(JSON.stringify(['2026-12-10', 'Public_v-01']))],
+    ['배열 길이가 3이 아님', toBase64Url(JSON.stringify([summarizedAt.toISOString()]))],
+    [
+      '조회수가 10진 정수 문자열이 아님',
+      toBase64Url(JSON.stringify(['2026-12-10', 42, 'Public_v-01'])),
+    ],
+    ['존재하지 않는 날짜', toBase64Url(JSON.stringify(['2026-02-30', null, 'Public_v-01']))],
+    [
+      '영상 ID 형식이 아님',
+      encodePublicFeedCursor({ uploadDate: null, viewCount: null, videoId: 'short' }),
+    ],
+    [
+      '일 단위가 아닌 시각',
+      toBase64Url(JSON.stringify([summarizedAt.toISOString(), null, 'Public_v-01'])),
+    ],
   ])('해석할 수 없으면 null이다: %s', (_label, text) => {
     expect(parsePublicFeedCursor(text, VIDEO_ID_PATTERN)).toBeNull()
   })
 })
 
-function makeRows(count: number): SummaryHeadlineSource[] {
+function makeRows(count: number): PublicFeedRow[] {
   return Array.from({ length: count }, (_, index) => ({
     videoId: `Public_v-${String(index).padStart(2, '0')}`,
     category: 'DEV',
     oneLine: `합성 한 줄 ${index}`,
     createdAt: new Date(summarizedAt.getTime() - index * 1000),
     video: null,
+    uploadDate: '2026-12-10',
+    stats: undefined,
   }))
 }
 

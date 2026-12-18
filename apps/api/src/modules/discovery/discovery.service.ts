@@ -547,6 +547,11 @@ export class DiscoveryVideoService {
     return this.repository.buildApprovedChannelVideoCondition(videoId)
   }
 
+  /** 승인 채널 수집 영상의 게시 시각을 우선하는 SQL 열 식 */
+  buildVideoPublishedAtExpression(videoId: AnyColumn): SQL<Date | null> {
+    return this.repository.buildVideoPublishedAtExpression(videoId)
+  }
+
   /** 수집한 영상의 제목. 수집하지 않은 영상(수동 제출 등)이면 null */
   findVideoTitle(videoId: string): Promise<string | null> {
     return this.repository.findVideoTitle(videoId)

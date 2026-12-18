@@ -296,41 +296,95 @@ describe('추천 지정', () => {
 })
 
 describe('공개 목록(getVideoList)', () => {
-  it('현재 승인 채널의 요약 있는 영상만 요약 시각 최신순(같으면 videoId 역순)으로 20건씩 주고, 빠지는 영상이 섞여도 nextCursor로 중복·누락 없이 이어 받는다', async () => {
-    // 23편: 0~18번은 1분 간격, 19~22번은 같은 요약 시각이라 videoId 역순(22·21·20·19)이고 첫 쪽 경계가 그 사이에 걸린다
-    const tiedFrom = PUBLIC_VIDEO_PAGE_SIZE - 1
+  it('서울 기준 업로드 날짜가 최신인 영상부터, 같은 날이면 조회수 순으로 주고 통계가 없으면 그날 맨 뒤다', async () => {
+    const older = feedVideoId(0)
+    const missingStats = feedVideoId(1)
+    const lowerViews = feedVideoId(2)
+    const higherViews = feedVideoId(3)
+    const uploads = [
+      [older, at(-541)],
+      [missingStats, at(-1)],
+      [lowerViews, at(-10)],
+      [higherViews, at(-540)],
+    ] as const
+    for (const [index, [videoId, publishedAt]] of uploads.entries()) {
+      await insertSummarizedVideo(videoId, oldModel, [at(5 - index)], undefined, { publishedAt })
+      await insertClassificationRevision(videoId, 'DEV')
+    }
+    await insertFeedStats(older, 1000)
+    await insertFeedStats(lowerViews, 0)
+    await insertFeedStats(higherViews, 20)
+
+    const page = await service.getVideoList(undefined)
+    expect(page.items.map((item) => [item.videoId, item.stats?.viewCount ?? null])).toEqual([
+      [higherViews, 20],
+      [lowerViews, 0],
+      [missingStats, null],
+      [older, 1000],
+    ])
+    expect(page.featured).toEqual({ video: page.items[0], source: 'latest' })
+  })
+
+  it('공개 조건을 만족하는 영상 20건을 먼저 주고 통계가 없는 경계에서 중복·누락 없이 이어 받는다', async () => {
+    const knownStatsCount = PUBLIC_VIDEO_PAGE_SIZE - 1
     for (let index = 0; index < PUBLIC_VIDEO_PAGE_SIZE + 3; index += 1) {
-      await insertSummarizedVideo(feedVideoId(index), oldModel, [at(-Math.min(index, tiedFrom))])
-      await insertClassificationRevision(feedVideoId(index), 'DEV')
+      const videoId = feedVideoId(index)
+      const publishedAt = index === 22 ? at(-541) : at(-540)
+      await insertSummarizedVideo(videoId, oldModel, [at(index)], undefined, { publishedAt })
+      await insertClassificationRevision(videoId, 'DEV')
+      if (index < knownStatsCount) await insertFeedStats(videoId, 100 - index)
     }
-    // 빠지는 영상을 정렬 사이사이와 첫 쪽 경계의 같은 요약 시각(19번)에 섞는다: 보류 채널의 영상과 채널을 모르는 수동 제출 영상.
-    // 같은 시각이면 videoId 역순이라 이들이 승인 영상보다 앞에 온다(필터가 LIMIT 뒤에 걸리면 첫 쪽이 모자란다)
+    await insertFeedStats(feedVideoId(22), 1000)
+
+    // 같은 날짜의 공개 대상보다 먼저 정렬되는 비공개 영상도 LIMIT 전에 제외한다.
     await review(otherChannelId, 'on_hold')
-    for (let index = 1; index <= tiedFrom; index += 2) {
-      await insertSummarizedVideo(hiddenVideoId('Hold', index), oldModel, [at(-index)], undefined, {
-        channel: otherChannelId,
-      })
-      await insertSummarizedVideo(hiddenVideoId('Manu', index), oldModel, [at(-index)], undefined, {
-        channel: null,
-      })
-      await insertClassificationRevision(hiddenVideoId('Hold', index), 'DEV')
-      await insertClassificationRevision(hiddenVideoId('Manu', index), 'DEV')
+    const held = 'Hold_vid-01'
+    const manual = 'Manu_vid-01'
+    await insertSummarizedVideo(held, oldModel, [at(4)], undefined, { channel: otherChannelId })
+    await insertSummarizedVideo(manual, oldModel, [at(4)], undefined, { channel: null })
+    for (const videoId of [held, manual]) {
+      await insertClassificationRevision(videoId, 'DEV')
+      await insertFeedStats(videoId, 1000)
     }
-    const expected = [
-      ...Array.from({ length: tiedFrom }, (_, index) => feedVideoId(index)),
-      ...[22, 21, 20, 19].map(feedVideoId),
-    ]
-    // 요약 없는 영상: 1세대 반복이라 요약 잡이 만들어지지 않은 전사
     await insertJob('Feed_rep-00', 'transcribe', 'large-v3', 1, at(0))
     await insertTranscriptRevision('Feed_rep-00', repetition)
 
     const first = await service.getVideoList(undefined)
-    expect(first.items).toHaveLength(PUBLIC_VIDEO_PAGE_SIZE)
+    expect(first.items.map((item) => item.videoId)).toEqual([
+      ...Array.from({ length: knownStatsCount }, (_, index) => feedVideoId(index)),
+      feedVideoId(21),
+    ])
     expect(first.nextCursor).not.toBeNull()
-    const second = await service.getVideoList(first.nextCursor ?? undefined)
-    expect(second.nextCursor).toBeNull()
 
-    expect([...first.items, ...second.items].map((item) => item.videoId)).toEqual(expected)
+    const second = await service.getVideoList(first.nextCursor ?? undefined)
+    expect(second.items.map((item) => item.videoId)).toEqual([20, 19, 22].map(feedVideoId))
+    expect(second.nextCursor).toBeNull()
+  })
+
+  it('요청 분류를 필터하고 최신 관리자 결정을 우선하며 UNCLASSIFIED와 분류 없음은 제외한다', async () => {
+    const dev = feedVideoId(1)
+    const news = feedVideoId(2)
+    const overridden = feedVideoId(3)
+    const unclassified = feedVideoId(4)
+    const undecided = feedVideoId(5)
+    for (const videoId of [dev, news, overridden, unclassified, undecided]) {
+      await insertSummarizedVideo(videoId, oldModel, [at(1)])
+    }
+    await insertClassificationRevision(dev, 'DEV')
+    await insertClassificationRevision(news, 'NEWS')
+    await insertClassificationRevision(overridden, 'DEV')
+    await insertClassificationRevision(unclassified, 'UNCLASSIFIED')
+    await categoryService.updateVideoCategory(overridden, { category: 'DEV' })
+    await categoryService.updateVideoCategory(overridden, { category: 'NEWS' })
+
+    const main = await service.getVideoList(undefined)
+    expect(main.items.map(({ videoId, category }) => [videoId, category])).toEqual([[dev, 'DEV']])
+    const newsPage = await service.getVideoList(undefined, 'NEWS')
+    expect(newsPage.items.map(({ videoId, category }) => [videoId, category])).toEqual([
+      [overridden, 'NEWS'],
+      [news, 'NEWS'],
+    ])
+    expect(newsPage.featured).toBeNull()
   })
 })
 
@@ -607,6 +661,13 @@ function sampleStats(videoId: string, viewCount: bigint) {
   return { videoId, viewCount, likeCount: null, commentCount: 1n }
 }
 
+async function insertFeedStats(videoId: string, viewCount: number): Promise<void> {
+  await pool.query(
+    'INSERT INTO catalog.video_stats (video_id, view_count, fetched_at) VALUES ($1, $2, $3)',
+    [videoId, viewCount, at(10)],
+  )
+}
+
 async function makeStatsDue(): Promise<void> {
   await pool.query(
     "UPDATE catalog.video_stats_schedule SET last_succeeded_at = NOW() - INTERVAL '13 hours'",
@@ -619,10 +680,6 @@ function at(minutes: number): Date {
 
 function feedVideoId(index: number): string {
   return `Feed_vid-${String(index).padStart(2, '0')}`
-}
-
-function hiddenVideoId(prefix: string, index: number): string {
-  return `${prefix}_vid-${String(index).padStart(2, '0')}`
 }
 
 function transcribeKey(videoId: string): string {
@@ -646,10 +703,11 @@ async function insertSummarizedVideo(
   {
     withTranscribe = true,
     channel = channelId,
-  }: { withTranscribe?: boolean; channel?: string | null } = {},
+    publishedAt = at(-60),
+  }: { withTranscribe?: boolean; channel?: string | null; publishedAt?: Date } = {},
 ): Promise<void> {
   if (withTranscribe) {
-    if (channel !== null) await insertScreenedVideo(videoId, channel)
+    if (channel !== null) await insertScreenedVideo(videoId, channel, publishedAt)
     await insertJob(videoId, 'transcribe', 'large-v3', 1, at(-120))
     await insertTranscriptRevision(videoId, null)
   }
@@ -750,9 +808,17 @@ async function insertClassificationRevision(
   const { rows } = await pool.query<{ id: number }>(
     `INSERT INTO pipeline.classification_revisions
        (job_key, generation, lease_epoch, video_id, model, prompt_version, category, runner_up, confidence, reason, digest, worker_id, created_at)
-     VALUES ($1, 1, 1, $2, $3, 'synthetic-v1', $4, 'NEWS', 'high', '합성 분류 이유', $5, 'worker-public', $6)
+     VALUES ($1, 1, 1, $2, $3, 'synthetic-v1', $4, $5, 'high', '합성 분류 이유', $6, 'worker-public', $7)
      RETURNING id::int AS id`,
-    [jobKey, videoId, oldModel, category, 'a'.repeat(64), createdAt],
+    [
+      jobKey,
+      videoId,
+      oldModel,
+      category,
+      category === 'NEWS' ? 'DEV' : 'NEWS',
+      'a'.repeat(64),
+      createdAt,
+    ],
   )
   return rows[0].id
 }
@@ -775,10 +841,14 @@ async function review(channel: string, status: ReviewStatus): Promise<void> {
   )
 }
 
-async function insertScreenedVideo(videoId: string, channel: string): Promise<void> {
+async function insertScreenedVideo(
+  videoId: string,
+  channel: string,
+  publishedAt = at(-60),
+): Promise<void> {
   await pool.query(
     "INSERT INTO discovery.channel_videos (video_id, channel_id, title, description, published_at) VALUES ($1, $2, '합성 영상 제목', '', $3)",
-    [videoId, channel, at(-60)],
+    [videoId, channel, publishedAt],
   )
 }
 

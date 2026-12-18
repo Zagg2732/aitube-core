@@ -34,28 +34,30 @@ import {
   PipelineSummaryService,
   type SummarizedVideoClassification,
   type SummarizedVideoPosition,
-  type SummaryPosition,
 } from '../pipeline/pipeline.service.js'
 import {
   VIDEO_STATS_CLIENT_FACTORY,
   type VideoStatsClientFactory,
 } from './client/youtube-video-stats.client.js'
 import {
-  encodePublicFeedCursor,
   PUBLIC_VIDEO_PAGE_SIZE,
-  type PublicFeedCursor,
-  parsePublicFeedCursor,
   type SummaryHeadlineSource,
   toPublicVideoDetail,
   toPublicVideoListPage,
 } from './domain/public-video.js'
 import { resolveVideoCategory } from './domain/video-category.js'
+import {
+  encodeAdminCategoryCursor,
+  parseAdminCategoryCursor,
+  parsePublicFeedCursor,
+} from './domain/video-cursor.js'
 import { splitVideoStatsBatches, VIDEO_STATS_INTERVAL_MS } from './domain/video-stats.js'
 import { CategoryDecisionRepository } from './repository/category-decision.repository.js'
 import {
   type FeaturedVideoRecord,
   FeaturedVideoRepository,
 } from './repository/featured-video.repository.js'
+import { PublicFeedRepository } from './repository/public-feed.repository.js'
 import { VideoStatsRepository } from './repository/video-stats.repository.js'
 
 type CategoryDecision = Awaited<ReturnType<CategoryDecisionRepository['saveDecision']>>
@@ -63,7 +65,6 @@ type AdminCategoryMatch = { position: SummarizedVideoPosition; item: AdminVideoC
 type PublicVideoSummary = LatestVideoSummary & { category: PublicVideoCategory }
 
 const ADMIN_CATEGORY_LIST_LIMIT = 50
-const PUBLIC_SUMMARY_BATCH_SIZE = PUBLIC_VIDEO_PAGE_SIZE + 1
 const MAIN_VIDEO_CATEGORY: PublicVideoCategory = 'DEV'
 const STATS_DB_RETRY_MS = 60_000
 
@@ -78,22 +79,36 @@ export class CatalogService {
     private readonly featuredVideos: FeaturedVideoRepository,
     private readonly stats: VideoStatsRepository,
     private readonly categoryDecisions: CategoryDecisionRepository,
+    private readonly publicFeed: PublicFeedRepository,
   ) {}
 
   async getVideoList(
     cursor: string | undefined,
     category = MAIN_VIDEO_CATEGORY,
   ): Promise<PublicVideoListResponse> {
-    const after = parseVideoCursor(cursor)
+    const after = cursor === undefined ? null : parsePublicFeedCursor(cursor, VIDEO_ID_PATTERN)
+    if (cursor !== undefined && after === null) {
+      throw new BadRequestException('cursor를 해석할 수 없습니다.')
+    }
     const shouldIncludeFeatured = after === null && category === MAIN_VIDEO_CATEGORY
     const [rows, manual] = await Promise.all([
-      this.#listPublicCategoryHeadlines(after, category),
+      this.publicFeed.listPublicFeed(category, after),
       shouldIncludeFeatured ? this.#findPublicFeaturedVideo() : null,
     ])
-    const videoIds = rows.slice(0, PUBLIC_VIDEO_PAGE_SIZE).map((row) => row.videoId)
-    if (manual !== null) videoIds.push(manual.videoId)
-    const stats = await this.stats.findVideoStats(videoIds)
-    return toPublicVideoListPage(rows, shouldIncludeFeatured, manual, stats)
+    const videoIds = rows.slice(0, PUBLIC_VIDEO_PAGE_SIZE).map(({ videoId }) => videoId)
+    const videos = await this.summaries.findCollectedVideos(videoIds)
+    const headlines = rows.map(({ publishedAt, ...row }) => {
+      const video = videos.get(row.videoId)
+      return {
+        ...row,
+        video: {
+          title: video?.title ?? null,
+          channelTitle: video?.channelTitle ?? null,
+          publishedAt,
+        },
+      }
+    })
+    return toPublicVideoListPage(headlines, shouldIncludeFeatured, manual)
   }
 
   async getVideo(videoId: string): Promise<PublicVideoDetail> {
@@ -128,43 +143,6 @@ export class CatalogService {
     await this.featuredVideos.markFeaturedVideoAsUnfeatured(adminId)
   }
 
-  async #listPublicCategoryHeadlines(
-    cursor: PublicFeedCursor | null,
-    category: PublicVideoCategory,
-  ): Promise<SummaryHeadlineSource[]> {
-    let after: SummaryPosition | null =
-      cursor === null ? null : { createdAt: cursor.summarizedAt, videoId: cursor.videoId }
-    const matches: SummaryHeadlineSource[] = []
-    // 다음 쪽이 있는지 알려고 같은 분류를 한 건 더 찾는다.
-    while (matches.length < PUBLIC_SUMMARY_BATCH_SIZE) {
-      const rows = await this.summaries.listLatestSummaries(after, PUBLIC_SUMMARY_BATCH_SIZE)
-      const last = rows.at(-1)
-      if (last === undefined) break
-
-      const decisions = await this.categoryDecisions.listLatestDecisions(
-        rows.map((row) => row.videoId),
-      )
-      const batchMatches = rows
-        .filter(
-          (row) =>
-            resolveVideoCategory(decisions.get(row.videoId)?.category ?? null, row.modelCategory)
-              .category === category,
-        )
-        .slice(0, PUBLIC_SUMMARY_BATCH_SIZE - matches.length)
-        .map((row) => ({
-          videoId: row.videoId,
-          category,
-          createdAt: row.createdAt,
-          oneLine: row.oneLine,
-          video: row.video,
-        }))
-      matches.push(...batchMatches)
-      if (rows.length < PUBLIC_SUMMARY_BATCH_SIZE) break
-      after = { createdAt: last.cursorTimestamp, videoId: last.videoId }
-    }
-    return matches
-  }
-
   async #findPublicVideoSummary(videoId: string): Promise<PublicVideoSummary | null> {
     const summary = await this.summaries.findLatestSummary(videoId)
     if (summary === null) return null
@@ -183,12 +161,14 @@ export class CatalogService {
     if (featured === null) return null
     const latest = await this.#findPublicVideoSummary(featured.videoId)
     if (latest === null) return null
+    const stats = await this.stats.findVideoStats([latest.videoId])
     return {
       videoId: latest.videoId,
       category: latest.category,
       createdAt: latest.createdAt,
       oneLine: latest.summary.oneLine,
       video: latest.video,
+      stats: stats.get(latest.videoId),
     }
   }
 }
@@ -204,7 +184,7 @@ export class CatalogCategoryService {
     filter?: AdminCategoryFilter,
     cursor?: string,
   ): Promise<AdminVideoCategoryListResponse> {
-    let after: SummarizedVideoPosition | null = parseVideoCursor(cursor)
+    let after: SummarizedVideoPosition | null = parseAdminVideoCursor(cursor)
     const matches: AdminCategoryMatch[] = []
     const lookaheadLimit = ADMIN_CATEGORY_LIST_LIMIT + 1
     while (matches.length < lookaheadLimit) {
@@ -230,7 +210,7 @@ export class CatalogCategoryService {
       items: page.map(({ item }) => item),
       nextCursor:
         matches.length > ADMIN_CATEGORY_LIST_LIMIT && boundary !== undefined
-          ? encodePublicFeedCursor({
+          ? encodeAdminCategoryCursor({
               summarizedAt: new Date(boundary.summarizedAt),
               videoId: boundary.videoId,
             })
@@ -357,9 +337,9 @@ function toAdminFeaturedVideo(featured: FeaturedVideoRecord): AdminFeaturedVideo
   return { ...featured, featuredAt: featured.featuredAt.toISOString() }
 }
 
-function parseVideoCursor(cursor: string | undefined) {
+function parseAdminVideoCursor(cursor: string | undefined) {
   if (cursor === undefined) return null
-  const after = parsePublicFeedCursor(cursor, VIDEO_ID_PATTERN)
+  const after = parseAdminCategoryCursor(cursor, VIDEO_ID_PATTERN)
   if (after === null) throw new BadRequestException('cursor를 해석할 수 없습니다.')
   return after
 }

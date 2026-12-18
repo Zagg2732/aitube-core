@@ -22,14 +22,15 @@ export interface PublicVideoListItem {
   /** 영상 게시 시각(ISO 8601). 수집하지 않았거나 알 수 없으면 null */
   publishedAt: string | null
   oneLine: string
-  /** 보여 주는 요약이 만들어진 시각(ISO 8601). 목록 정렬 기준 */
+  /** 보여 주는 요약이 만들어진 시각(ISO 8601) */
   summarizedAt: string
   stats: PublicVideoStats | null
 }
 
 /**
- * 공개 목록(200, GET /public/videos?category=&cursor=). 요청 분류(기본 DEV)의 공개 영상을 summarizedAt 최신순
- * (같으면 videoId 역순)으로 20건씩 준다. 마지막 쪽의 nextCursor는 null이다. 400 = 잘못된 분류·cursor·쿼리
+ * 공개 목록(200, GET /public/videos?category=&cursor=). 요청 분류(기본 DEV)의 공개 영상을 서울 기준
+ * 게시 날짜, 조회수, videoId 내림차순으로 20건씩 준다. 게시일이나 조회수가 없으면 해당 키에서 맨 뒤에 온다.
+ * 마지막 쪽의 nextCursor는 null이다. 400 = 잘못된 분류·cursor·쿼리
  */
 export interface PublicVideoListResponse {
   items: PublicVideoListItem[]

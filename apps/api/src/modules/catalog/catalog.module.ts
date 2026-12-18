@@ -17,6 +17,7 @@ import {
 } from './client/youtube-video-stats.client.js'
 import { CategoryDecisionRepository } from './repository/category-decision.repository.js'
 import { FeaturedVideoRepository } from './repository/featured-video.repository.js'
+import { PublicFeedRepository } from './repository/public-feed.repository.js'
 import { VideoStatsRepository } from './repository/video-stats.repository.js'
 
 @Module({
@@ -27,6 +28,7 @@ import { VideoStatsRepository } from './repository/video-stats.repository.js'
     CatalogCategoryService,
     CategoryDecisionRepository,
     FeaturedVideoRepository,
+    PublicFeedRepository,
     VideoStatsRepository,
   ],
 })

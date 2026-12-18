@@ -404,6 +404,13 @@ export class DiscoveryRepository {
     return sql`${selectLatestLabelStatus(channelId)} = 'approved'`
   }
 
+  buildVideoPublishedAtExpression(videoId: AnyColumn): SQL<Date | null> {
+    return sql<Date | null>`COALESCE(
+      (SELECT ${collectedVideos.publishedAt} FROM ${collectedVideos} WHERE ${collectedVideos.videoId} = ${videoId}),
+      (SELECT ${channelVideos.publishedAt} FROM ${channelVideos} WHERE ${channelVideos.videoId} = ${videoId})
+    )`.mapWith(collectedVideos.publishedAt)
+  }
+
   /** 수집한 영상(승인 채널 수집 또는 심사용 최근 업로드)의 제목. 수집하지 않은 영상이면 null */
   async findVideoTitle(videoId: string): Promise<string | null> {
     const videos = await this.findCollectedVideos([videoId])

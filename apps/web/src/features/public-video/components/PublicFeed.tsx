@@ -66,7 +66,7 @@ function FeedList({ feed, isFirstPage }: FeedListProps) {
               최신 요약
             </span>
           </h2>
-          <p className="m-0 font-bold text-[14px] text-mute">최신 요약순</p>
+          <p className="m-0 font-bold text-[14px] text-mute">업로드 최신순</p>
         </div>
         <p className="mt-4 mb-0 font-bold text-base text-ink-2">{MAIN_FEED.description}</p>
         {feed.items.length > 0 ? (

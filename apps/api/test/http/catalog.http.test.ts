@@ -1,24 +1,22 @@
-import type { AdminFeaturedVideoResponse, PublicVideoListResponse } from '@aitube/contracts'
+import type { AdminFeaturedVideoResponse } from '@aitube/contracts'
 import type { INestApplication } from '@nestjs/common'
 import { Test } from '@nestjs/testing'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { AppModule } from '../../src/app.module.js'
 import { AdminAuthService } from '../../src/modules/admin-auth/admin-auth.service.js'
-import {
-  encodePublicFeedCursor,
-  PUBLIC_VIDEO_PAGE_SIZE,
-} from '../../src/modules/catalog/domain/public-video.js'
+import { encodePublicFeedCursor } from '../../src/modules/catalog/domain/video-cursor.js'
 import { CategoryDecisionRepository } from '../../src/modules/catalog/repository/category-decision.repository.js'
 import { FeaturedVideoRepository } from '../../src/modules/catalog/repository/featured-video.repository.js'
+import { PublicFeedRepository } from '../../src/modules/catalog/repository/public-feed.repository.js'
 import { VideoStatsRepository } from '../../src/modules/catalog/repository/video-stats.repository.js'
 import {
-  type LatestSummaryHeadline,
   type LatestVideoSummary,
   PipelineSummaryService,
 } from '../../src/modules/pipeline/pipeline.service.js'
 
 const findVideoStats = vi.fn<VideoStatsRepository['findVideoStats']>()
-const listLatestSummaries = vi.fn<PipelineSummaryService['listLatestSummaries']>()
+const listPublicFeed = vi.fn<PublicFeedRepository['listPublicFeed']>()
+const findCollectedVideos = vi.fn<PipelineSummaryService['findCollectedVideos']>()
 const findLatestSummary = vi.fn<PipelineSummaryService['findLatestSummary']>()
 const findSummarizedVideoClassification =
   vi.fn<PipelineSummaryService['findSummarizedVideoClassification']>()
@@ -78,7 +76,9 @@ beforeAll(async () => {
   vi.stubEnv('ADMIN_PASSWORD', adminPassword)
   const moduleRef = await Test.createTestingModule({ imports: [AppModule] })
     .overrideProvider(PipelineSummaryService)
-    .useValue({ listLatestSummaries, findLatestSummary, findSummarizedVideoClassification })
+    .useValue({ findCollectedVideos, findLatestSummary, findSummarizedVideoClassification })
+    .overrideProvider(PublicFeedRepository)
+    .useValue({ listPublicFeed })
     .overrideProvider(VideoStatsRepository)
     .useValue({ findVideoStats })
     .overrideProvider(CategoryDecisionRepository)
@@ -95,7 +95,8 @@ beforeAll(async () => {
 
 beforeEach(() => {
   findVideoStats.mockReset().mockResolvedValue(new Map())
-  listLatestSummaries.mockReset()
+  listPublicFeed.mockReset().mockResolvedValue([])
+  findCollectedVideos.mockReset().mockResolvedValue(new Map())
   findLatestSummary.mockReset()
   listLatestDecisions.mockReset().mockResolvedValue(new Map())
   findFeaturedVideo.mockReset().mockResolvedValue(null)
@@ -108,23 +109,33 @@ afterAll(async () => {
 })
 
 describe('GET /public/videos', () => {
-  it('인증 없이 200이고, 받은 cursor를 해석해 대표 요약 읽기 위치로 넘긴다', async () => {
-    listLatestSummaries.mockResolvedValue([
+  it('인증 없이 200이고, 받은 cursor를 해석해 공개 피드 읽기 위치로 넘긴다', async () => {
+    listPublicFeed.mockResolvedValue([
       {
         videoId: 'Public_v-01',
         oneLine: '합성 한 줄 요약',
         createdAt: summarizedAt,
-        cursorTimestamp: summarizedAt.toISOString(),
-        modelCategory: 'DEV',
-        video: {
-          title: '합성 제목',
-          channelTitle: '합성 채널',
-          thumbnailUrl: 'https://example.test/thumb.jpg',
-          publishedAt: null,
-        },
+        uploadDate: '2026-12-03',
+        category: 'DEV',
+        publishedAt: new Date('2026-12-03T00:00:00.000Z'),
+        stats: undefined,
       },
     ])
-    const cursor = encodePublicFeedCursor({ summarizedAt, videoId: 'Public_v-02' })
+    findCollectedVideos.mockResolvedValue(
+      new Map([
+        [
+          'Public_v-01',
+          {
+            title: '합성 제목',
+            channelTitle: '합성 채널',
+            thumbnailUrl: 'https://example.test/thumb.jpg',
+            publishedAt: new Date('2026-12-03T00:00:00.000Z'),
+          },
+        ],
+      ]),
+    )
+    const position = { uploadDate: '2026-12-04', viewCount: 438n, videoId: 'Public_v-02' }
+    const cursor = encodePublicFeedCursor(position)
 
     const response = await fetch(`${baseUrl}/public/videos?cursor=${cursor}`)
     expect(response.status).toBe(200)
@@ -135,7 +146,7 @@ describe('GET /public/videos', () => {
           category: 'DEV',
           title: '합성 제목',
           channelTitle: '합성 채널',
-          publishedAt: null,
+          publishedAt: '2026-12-03T00:00:00.000Z',
           oneLine: '합성 한 줄 요약',
           summarizedAt: summarizedAt.toISOString(),
           stats: null,
@@ -144,39 +155,25 @@ describe('GET /public/videos', () => {
       nextCursor: null,
       featured: null,
     })
-    expect(listLatestSummaries).toHaveBeenCalledWith(
-      { createdAt: summarizedAt, videoId: 'Public_v-02' },
-      expect.any(Number),
-    )
+    expect(listPublicFeed).toHaveBeenCalledWith('DEV', position)
     expect(findFeaturedVideo).not.toHaveBeenCalled()
   })
 
   it('목록과 목록 밖의 관리자 추천에 각 영상의 공개 통계만 싣는다', async () => {
-    listLatestSummaries.mockResolvedValue([
+    listPublicFeed.mockResolvedValue([
       {
         videoId: 'Public_v-02',
         createdAt: summarizedAt,
-        cursorTimestamp: summarizedAt.toISOString(),
-        modelCategory: 'DEV',
+        uploadDate: null,
+        category: 'DEV',
         oneLine: latestSummary.summary.oneLine,
-        video: null,
+        publishedAt: null,
+        stats: { ...storedStats, likeCount: 0n },
       },
     ])
     findFeaturedVideo.mockResolvedValue(featuredVideo)
     findLatestSummary.mockResolvedValue({ ...latestSummary, modelCategory: 'NEWS' })
-    findVideoStats.mockImplementation(async (ids) => {
-      const listStats = { ...storedStats, likeCount: 0n }
-      const records = new Map<string, typeof storedStats | typeof listStats>([
-        [featuredVideo.videoId, storedStats],
-        ['Public_v-02', listStats],
-      ])
-      return new Map(
-        ids.flatMap((id) => {
-          const record = records.get(id)
-          return record === undefined ? [] : [[id, record] as const]
-        }),
-      )
-    })
+    findVideoStats.mockResolvedValue(new Map([[featuredVideo.videoId, storedStats]]))
 
     const response = await fetch(`${baseUrl}/public/videos`)
     expect(response.status).toBe(200)
@@ -205,10 +202,18 @@ describe('GET /public/videos', () => {
   })
 
   it('잘못된 cursor·공개 분류가 아닌 코드·알 수 없는 쿼리는 400이고 대표 요약을 읽지 않는다', async () => {
-    const wrongVideoId = encodePublicFeedCursor({ summarizedAt, videoId: 'short' })
+    const wrongVideoId = encodePublicFeedCursor({
+      uploadDate: null,
+      viewCount: null,
+      videoId: 'short',
+    })
+    const oldCursor = Buffer.from(
+      JSON.stringify([summarizedAt.toISOString(), 'Public_v-01']),
+    ).toString('base64url')
     for (const query of [
       'cursor=not-a-cursor!',
       `cursor=${wrongVideoId}`,
+      `cursor=${oldCursor}`,
       'cursor=a&cursor=b',
       'category=UNCLASSIFIED',
       'category=SPORTS',
@@ -217,94 +222,26 @@ describe('GET /public/videos', () => {
       const response = await fetch(`${baseUrl}/public/videos?${query}`)
       expect(response.status, query).toBe(400)
     }
-    expect(listLatestSummaries).not.toHaveBeenCalled()
+    expect(listPublicFeed).not.toHaveBeenCalled()
   })
 
-  it('기본 목록은 DEV, NEWS 목록은 관리자 결정으로 바뀐 영상까지 NEWS만 반환한다', async () => {
-    const dev = makeHeadline('Public_v-01', 'DEV')
-    const news = makeHeadline('Public_v-02', 'NEWS')
-    const overridden = makeHeadline('Public_v-03', 'DEV')
-    listLatestSummaries.mockResolvedValue([dev, news, overridden])
-    listLatestDecisions.mockResolvedValue(
-      new Map([[overridden.videoId, { category: 'NEWS', createdAt: summarizedAt }]]),
-    )
-
-    const mainResponse = await fetch(`${baseUrl}/public/videos`)
-    expect(mainResponse.status).toBe(200)
-    const main: PublicVideoListResponse = await mainResponse.json()
-    expect(main.items.map(({ videoId, category }) => ({ videoId, category }))).toEqual([
-      { videoId: dev.videoId, category: 'DEV' },
-    ])
-
-    const newsResponse = await fetch(`${baseUrl}/public/videos?category=NEWS`)
-    expect(newsResponse.status).toBe(200)
-    const newsPage: PublicVideoListResponse = await newsResponse.json()
-    expect(newsPage.items.map(({ videoId, category }) => ({ videoId, category }))).toEqual([
-      { videoId: news.videoId, category: 'NEWS' },
-      { videoId: overridden.videoId, category: 'NEWS' },
-    ])
-    expect(newsPage.featured).toBeNull()
-  })
-
-  it('최종 분류가 없거나 UNCLASSIFIED면 목록과 추천에서 빠지고 상세는 404다', async () => {
-    const unclassified = makeHeadline(featuredVideo.videoId, 'UNCLASSIFIED')
-    const undecided = makeHeadline('Public_v-02', null)
-    listLatestSummaries.mockResolvedValue([unclassified, undecided])
+  it('최종 분류가 없거나 UNCLASSIFIED면 지정 추천에서 빠지고 상세는 404다', async () => {
+    const unclassifiedId = featuredVideo.videoId
+    const undecidedId = 'Public_v-02'
     findFeaturedVideo.mockResolvedValue(featuredVideo)
     findLatestSummary.mockImplementation(async (videoId) => ({
       ...latestSummary,
       videoId,
-      modelCategory: videoId === unclassified.videoId ? unclassified.modelCategory : null,
+      modelCategory: videoId === unclassifiedId ? 'UNCLASSIFIED' : null,
     }))
 
     const response = await fetch(`${baseUrl}/public/videos`)
     expect(response.status).toBe(200)
     expect(await response.json()).toEqual({ items: [], nextCursor: null, featured: null })
-    for (const { videoId } of [unclassified, undecided]) {
+    for (const videoId of [unclassifiedId, undecidedId]) {
       const detail = await fetch(`${baseUrl}/public/videos/${videoId}`)
       expect(detail.status, videoId).toBe(404)
     }
-  })
-
-  it('첫 묶음에서 한 쪽이 차지 않으면 계속 읽고 마지막 공개 항목에서 이어 받는다', async () => {
-    const headlines = Array.from({ length: 2 * PUBLIC_VIDEO_PAGE_SIZE + 1 }, (_, index) => {
-      const videoId = `Public_v-${String(index).padStart(2, '0')}`
-      const category = index % 2 === 0 ? 'DEV' : 'NEWS'
-      const createdAt = new Date(summarizedAt.getTime() - index * 1000)
-      return {
-        ...makeHeadline(videoId, category),
-        createdAt,
-        cursorTimestamp: createdAt.toISOString(),
-      }
-    })
-    const firstBatchSize = PUBLIC_VIDEO_PAGE_SIZE + 1
-    listLatestSummaries
-      .mockResolvedValueOnce(headlines.slice(0, firstBatchSize))
-      .mockResolvedValueOnce(headlines.slice(firstBatchSize))
-      .mockResolvedValueOnce(headlines.slice(-2))
-
-    const response = await fetch(`${baseUrl}/public/videos`)
-    expect(response.status).toBe(200)
-    const first: PublicVideoListResponse = await response.json()
-    const expected = headlines.filter(({ modelCategory }) => modelCategory === 'DEV')
-    expect(first.items.map(({ videoId }) => videoId)).toEqual(
-      expected.slice(0, PUBLIC_VIDEO_PAGE_SIZE).map(({ videoId }) => videoId),
-    )
-    const boundary = expected[PUBLIC_VIDEO_PAGE_SIZE - 1]
-    expect(first.nextCursor).toBe(
-      encodePublicFeedCursor({
-        summarizedAt: boundary.createdAt,
-        videoId: boundary.videoId,
-      }),
-    )
-
-    const nextResponse = await fetch(`${baseUrl}/public/videos?cursor=${first.nextCursor}`)
-    expect(nextResponse.status).toBe(200)
-    const next: PublicVideoListResponse = await nextResponse.json()
-    expect(next.items.map(({ videoId }) => videoId)).toEqual(
-      expected.slice(-1).map(({ videoId }) => videoId),
-    )
-    expect(next.nextCursor).toBeNull()
   })
 })
 
@@ -435,20 +372,6 @@ describe('/admin/catalog/featured', () => {
     expect(markFeaturedVideoAsUnfeatured).toHaveBeenCalledWith(adminId)
   })
 })
-
-function makeHeadline(
-  videoId: string,
-  modelCategory: LatestSummaryHeadline['modelCategory'],
-): LatestSummaryHeadline {
-  return {
-    videoId,
-    modelCategory,
-    createdAt: summarizedAt,
-    cursorTimestamp: summarizedAt.toISOString(),
-    oneLine: latestSummary.summary.oneLine,
-    video: null,
-  }
-}
 
 function requestFeaturedVideo(method: string, body?: Record<string, string>): Promise<Response> {
   return fetch(`${baseUrl}/admin/catalog/featured`, {

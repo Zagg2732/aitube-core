@@ -10,6 +10,11 @@ type CategoryDecisionInsert = Pick<
   'videoId' | 'category' | 'classificationRevisionId'
 >
 
+export const latestCategoryDecisionOrder = [
+  desc(categoryDecisions.createdAt),
+  desc(categoryDecisions.id),
+]
+
 @Injectable()
 export class CategoryDecisionRepository {
   constructor(@Inject(DB) private readonly db: Database) {}
@@ -24,11 +29,7 @@ export class CategoryDecisionRepository {
         })
         .from(categoryDecisions)
         .where(inArray(categoryDecisions.videoId, videoIds))
-        .orderBy(
-          categoryDecisions.videoId,
-          desc(categoryDecisions.createdAt),
-          desc(categoryDecisions.id),
-        ),
+        .orderBy(categoryDecisions.videoId, ...latestCategoryDecisionOrder),
     )
     return new Map(rows.map(({ videoId, ...decision }) => [videoId, decision]))
   }

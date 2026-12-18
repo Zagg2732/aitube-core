@@ -1,6 +1,7 @@
-import type { PublicVideoListItem } from '@aitube/contracts'
+import type { PublicVideoCategory, PublicVideoListItem } from '@aitube/contracts'
 import Link from 'next/link'
-import { MAIN_FEED, toVideoHref } from '../model/feed-page'
+import { CATEGORY_NAMES, MAIN_CATEGORY } from '../model/category'
+import { toVideoHref } from '../model/feed-page'
 import {
   EMPTY_VALUE,
   formatLikeCount,
@@ -12,6 +13,10 @@ import { VideoThumbnail } from './VideoThumbnail'
 
 interface FeaturedStageProps {
   video: PublicVideoListItem
+}
+
+interface CategoryBadgeProps {
+  category: PublicVideoCategory
 }
 
 interface PublishedDateProps {
@@ -26,7 +31,7 @@ export function FeaturedStage({ video }: FeaturedStageProps) {
   return (
     <section
       aria-labelledby="featured-title"
-      className="bg-stage text-on-stage theme-dark:shadow-[0_1px_0_#3a3c41,0_-1px_0_#3a3c41] [&_:focus-visible]:outline-accent!"
+      className="bg-stage text-on-stage theme-dark:shadow-[0_1px_0_#3a3c41] [&_:focus-visible]:outline-accent!"
     >
       <div className="mx-auto max-w-page px-gutter">
         <div className="grid grid-cols-[minmax(0,5fr)_minmax(0,7fr)] items-start gap-10 py-10 max-lg:grid-cols-1 max-lg:gap-6 max-sm:py-6">
@@ -46,8 +51,8 @@ export function FeaturedStage({ video }: FeaturedStageProps) {
               </Link>
             </h1>
             <p className="mb-4 text-[clamp(16px,1.5vw,19px)] leading-[1.6]">{video.oneLine}</p>
-            <p className="m-0 inline-flex items-center gap-1.5 whitespace-nowrap font-black text-[12px] text-accent leading-[1.45] before:size-[7px] before:bg-accent before:content-['']">
-              {MAIN_FEED.name}
+            <p className="m-0">
+              <CategoryBadge category={video.category} />
             </p>
           </div>
         </div>
@@ -73,6 +78,21 @@ export function FeaturedStage({ video }: FeaturedStageProps) {
         </dl>
       </div>
     </section>
+  )
+}
+
+function CategoryBadge({ category }: CategoryBadgeProps) {
+  if (category === MAIN_CATEGORY) {
+    return (
+      <span className="inline-flex items-center gap-1.5 whitespace-nowrap font-black text-[12px] text-accent leading-[1.45] before:size-[7px] before:bg-accent before:content-['']">
+        {CATEGORY_NAMES[category]}
+      </span>
+    )
+  }
+  return (
+    <span className="inline-flex items-center whitespace-nowrap border-2 border-on-stage-mute px-[7px] font-black text-[12px] text-on-stage leading-[1.45]">
+      {CATEGORY_NAMES[category]}
+    </span>
   )
 }
 

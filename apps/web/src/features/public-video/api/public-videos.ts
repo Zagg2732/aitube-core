@@ -11,7 +11,7 @@ const PUBLIC_VIDEOS_REVALIDATE_SECONDS = 60
 const LOAD_FAILED_MESSAGE = '요약 목록을 불러오지 못했습니다. 잠시 뒤 다시 시도하세요.'
 const INVALID_CURSOR_MESSAGE = '쪽 주소가 올바르지 않습니다. 첫 쪽부터 다시 보세요.'
 
-/** 메인(DEV) 공개 목록 한 쪽. 400은 잘못된 커서다 */
+/** 한 분류의 공개 목록 한 쪽. 400은 잘못된 커서다(분류는 탭에 있는 값만 보낸다) */
 export function fetchPublicVideos(query: FeedQuery): Promise<ApiResult<PublicVideoListResponse>> {
   return requestPublicApi(
     {

@@ -1,5 +1,14 @@
 import { sql } from 'drizzle-orm'
-import { bigint, pgSchema, text, timestamp, uniqueIndex } from 'drizzle-orm/pg-core'
+import {
+  bigint,
+  check,
+  index,
+  integer,
+  pgSchema,
+  text,
+  timestamp,
+  uniqueIndex,
+} from 'drizzle-orm/pg-core'
 
 export const catalog = pgSchema('catalog')
 
@@ -19,4 +28,50 @@ export const featuredVideos = catalog.table(
       .on(sql`(1)`)
       .where(sql`${table.unfeaturedAt} IS NULL`),
   ],
+)
+
+export const videoStats = catalog.table(
+  'video_stats',
+  {
+    videoId: text('video_id').primaryKey(),
+    viewCount: bigint('view_count', { mode: 'bigint' }),
+    likeCount: bigint('like_count', { mode: 'bigint' }),
+    commentCount: bigint('comment_count', { mode: 'bigint' }),
+    fetchedAt: timestamp('fetched_at', { withTimezone: true }),
+    missingSince: timestamp('missing_since', { withTimezone: true }),
+  },
+  (table) => [
+    check(
+      'video_stats_sample_state_check',
+      sql`
+        (${table.fetchedAt} IS NULL AND ${table.viewCount} IS NULL
+          AND ${table.likeCount} IS NULL AND ${table.commentCount} IS NULL
+          AND ${table.missingSince} IS NOT NULL)
+        OR (${table.fetchedAt} IS NOT NULL AND ${table.viewCount} IS NOT NULL)
+      `,
+    ),
+  ],
+)
+
+export const videoStatsHistory = catalog.table(
+  'video_stats_history',
+  {
+    id: bigint('id', { mode: 'bigint' }).primaryKey().generatedAlwaysAsIdentity(),
+    videoId: text('video_id').notNull(),
+    viewCount: bigint('view_count', { mode: 'bigint' }).notNull(),
+    likeCount: bigint('like_count', { mode: 'bigint' }),
+    commentCount: bigint('comment_count', { mode: 'bigint' }),
+    fetchedAt: timestamp('fetched_at', { withTimezone: true }).notNull(),
+  },
+  (table) => [index('video_stats_history_video_fetched_idx').on(table.videoId, table.fetchedAt)],
+)
+
+export const videoStatsSchedule = catalog.table(
+  'video_stats_schedule',
+  {
+    id: integer('id').primaryKey(),
+    lastSucceededAt: timestamp('last_succeeded_at', { withTimezone: true }),
+    lastFailedAt: timestamp('last_failed_at', { withTimezone: true }),
+  },
+  (table) => [check('video_stats_schedule_singleton_check', sql`${table.id} = 1`)],
 )

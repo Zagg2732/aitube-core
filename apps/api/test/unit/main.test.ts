@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ApiConfigError } from '../../src/common/config/api-config.js'
 import { HTTP_CONFIG } from '../../src/common/config/api-config.module.js'
 import { bootstrap } from '../../src/main.js'
+import { CatalogStatsSchedulerService } from '../../src/modules/catalog/catalog.service.js'
 import {
   PipelineCollectionSchedulerService,
   PipelineReconcilerService,
@@ -15,6 +16,7 @@ const UNREACHABLE_DATABASE_URL = 'postgres://synth:synth@127.0.0.1:1/aitube'
 let app: INestApplicationContext | undefined
 
 /** relay 루프 시작 지점. 어느 경로로 등록·기동되든 부팅 훅이 불리면 잡힌다 */
+const statsBoot = vi.spyOn(CatalogStatsSchedulerService.prototype, 'onApplicationBootstrap')
 const relayBoot = vi.spyOn(PipelineRelayService.prototype, 'onApplicationBootstrap')
 
 afterEach(async () => {
@@ -22,6 +24,7 @@ afterEach(async () => {
   app = undefined
   vi.unstubAllEnvs()
   relayBoot.mockClear()
+  statsBoot.mockClear()
 })
 
 describe('ROLE별 기동(main.ts bootstrap)', () => {
@@ -35,6 +38,7 @@ describe('ROLE별 기동(main.ts bootstrap)', () => {
     expect(() => app?.get(PipelineRelayService, { strict: false })).toThrow()
     expect(() => app?.get(PipelineReconcilerService, { strict: false })).toThrow()
     expect(() => app?.get(PipelineCollectionSchedulerService, { strict: false })).toThrow()
+    expect(() => app?.get(CatalogStatsSchedulerService, { strict: false })).toThrow()
     expect(relayBoot).not.toHaveBeenCalled()
   })
 
@@ -47,6 +51,7 @@ describe('ROLE별 기동(main.ts bootstrap)', () => {
     expect(app.get(PipelineReconcilerService).running).toBe(true)
     expect(app.get(PipelineCollectionSchedulerService).running).toBe(true)
     expect(relayBoot).toHaveBeenCalledOnce()
+    expect(statsBoot).toHaveBeenCalledOnce()
   })
 
   it('ROLE=jobs인데 REDIS_URL이 없으면 기동이 실패한다(fail-closed)', async () => {
@@ -86,6 +91,7 @@ function stubEnv(env: Record<string, string>): void {
   vi.stubEnv('HOST', '127.0.0.1')
   vi.stubEnv('PORT', '0')
   vi.stubEnv('REDIS_URL', '')
+  vi.stubEnv('YOUTUBE_API_KEY', '')
   vi.stubEnv('RELAY_INTERVAL_MS', '60000')
   for (const [name, value] of Object.entries(env)) vi.stubEnv(name, value)
 }

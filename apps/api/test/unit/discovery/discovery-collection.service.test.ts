@@ -6,10 +6,9 @@ import { Test, type TestingModule } from '@nestjs/testing'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DatabaseModule } from '../../../src/common/database/database.module.js'
 import { MongoModule } from '../../../src/common/mongo/mongo.module.js'
-import {
-  YOUTUBE_CLIENT_FACTORY,
-  YouTubeQuotaExceededError,
-} from '../../../src/modules/discovery/client/youtube-discovery.client.js'
+import { YouTubeQuotaExceededError } from '../../../src/common/youtube/youtube-list.client.js'
+import { YouTubeRawLogRepository } from '../../../src/common/youtube/youtube-raw-log.repository.js'
+import { YOUTUBE_CLIENT_FACTORY } from '../../../src/modules/discovery/client/youtube-discovery.client.js'
 import { DiscoveryCollectionModule } from '../../../src/modules/discovery/discovery.module.js'
 import {
   COLLECTION_SLEEP,
@@ -20,7 +19,6 @@ import {
   type StartedCollection,
 } from '../../../src/modules/discovery/repository/channel-collection.repository.js'
 import { DiscoveryRepository } from '../../../src/modules/discovery/repository/discovery.repository.js'
-import { YouTubeRawLogRepository } from '../../../src/modules/discovery/repository/youtube-raw-log.repository.js'
 
 const API_KEY = 'synthetic-collect-key-0001'
 const NOW = new Date('2026-12-15T09:00:00.000Z')

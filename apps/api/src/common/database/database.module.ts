@@ -5,6 +5,7 @@ import type { DatabaseConfig } from '../config/api-config.js'
 import { ApiConfigModule, DATABASE_CONFIG } from '../config/api-config.module.js'
 
 export type Database = NodePgDatabase
+export type DatabaseTransaction = Parameters<Parameters<Database['transaction']>[0]>[0]
 
 /** Drizzle 인스턴스 DI 토큰: `@Inject(DB) db: Database` */
 export const DB = Symbol('DB')

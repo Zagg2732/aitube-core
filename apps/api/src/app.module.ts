@@ -5,7 +5,7 @@ import { ApiConfigModule } from './common/config/api-config.module.js'
 import { DatabaseModule } from './common/database/database.module.js'
 import { MongoModule } from './common/mongo/mongo.module.js'
 import { AdminAuthModule } from './modules/admin-auth/admin-auth.module.js'
-import { CatalogModule } from './modules/catalog/catalog.module.js'
+import { CatalogModule, CatalogStatsSchedulerModule } from './modules/catalog/catalog.module.js'
 import { DiscoveryModule } from './modules/discovery/discovery.module.js'
 import { HealthModule } from './modules/health/health.module.js'
 import {
@@ -45,10 +45,16 @@ export class AppModule {}
 
 /**
  * ROLE=jobs 조립: HTTP 없이 애플리케이션 컨텍스트로 띄워 outbox relay, 고아 잡 reconciler, 승인 5분 예약 실행기(채널 수집 기능 호출)를 실행한다.
- * HTTP·관리자 설정을 만들지 않는다. 채널 수집의 Mongo(원본 로그)는 실행 때 연결하고 YouTube 키는 실행 때 읽는다.
+ * HTTP·관리자 설정을 만들지 않는다. 채널 수집과 영상 통계 수집의 Mongo(원본 로그)는 실행 때 연결한다.
  * DB 풀은 jobs 크기(DATABASE_POOL_MAX_JOBS)를 쓴다.
  */
 @Module({
-  imports: [DatabaseModule, MongoModule, PipelineRelayModule, PipelineCollectionSchedulerModule],
+  imports: [
+    DatabaseModule,
+    MongoModule,
+    PipelineRelayModule,
+    PipelineCollectionSchedulerModule,
+    CatalogStatsSchedulerModule,
+  ],
 })
 export class JobsAppModule {}

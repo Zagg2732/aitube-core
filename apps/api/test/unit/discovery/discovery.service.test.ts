@@ -9,16 +9,16 @@ import { DbWriteError } from '../../../src/common/database/db-write.js'
 import { MongoModule } from '../../../src/common/mongo/mongo.module.js'
 import {
   RawLogSaveError,
-  YOUTUBE_CLIENT_FACTORY,
   YouTubeQuotaExceededError,
-} from '../../../src/modules/discovery/client/youtube-discovery.client.js'
+} from '../../../src/common/youtube/youtube-list.client.js'
+import { YouTubeRawLogRepository } from '../../../src/common/youtube/youtube-raw-log.repository.js'
+import { YOUTUBE_CLIENT_FACTORY } from '../../../src/modules/discovery/client/youtube-discovery.client.js'
 import { DiscoveryModule } from '../../../src/modules/discovery/discovery.module.js'
 import {
   DiscoveryService,
   MISSING_API_KEY_MESSAGE,
 } from '../../../src/modules/discovery/discovery.service.js'
 import { DiscoveryRepository } from '../../../src/modules/discovery/repository/discovery.repository.js'
-import { YouTubeRawLogRepository } from '../../../src/modules/discovery/repository/youtube-raw-log.repository.js'
 import { syntheticChannel } from '../../fixtures/youtube/channels.js'
 
 const API_KEY = 'synthetic-ingest-key-0001'

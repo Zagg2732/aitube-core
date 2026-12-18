@@ -62,6 +62,7 @@ import {
   RECONCILE_CONFIG,
   RELAY_CONFIG,
 } from '../../common/config/api-config.module.js'
+import type { DatabaseTransaction } from '../../common/database/database.module.js'
 import { DbWriteError } from '../../common/database/db-write.js'
 import {
   type CollectedVideo,
@@ -307,6 +308,13 @@ export class PipelineSummaryService {
       this.videos.findCollectedVideos([videoId]),
     ])
     return summary === null ? null : { ...summary, video: videos.get(videoId) ?? null }
+  }
+
+  listLatestSummaryVideoIds(transaction: DatabaseTransaction): Promise<string[]> {
+    return this.repository.listLatestSummaryVideoIds(
+      transaction,
+      this.#buildApprovedChannelCondition(),
+    )
   }
 
   #buildApprovedChannelCondition(): VideoCondition {

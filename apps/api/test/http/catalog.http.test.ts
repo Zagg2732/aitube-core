@@ -6,11 +6,13 @@ import { AppModule } from '../../src/app.module.js'
 import { AdminAuthService } from '../../src/modules/admin-auth/admin-auth.service.js'
 import { encodePublicFeedCursor } from '../../src/modules/catalog/domain/public-video.js'
 import { FeaturedVideoRepository } from '../../src/modules/catalog/repository/featured-video.repository.js'
+import { VideoStatsRepository } from '../../src/modules/catalog/repository/video-stats.repository.js'
 import {
   type LatestVideoSummary,
   PipelineSummaryService,
 } from '../../src/modules/pipeline/pipeline.service.js'
 
+const findVideoStats = vi.fn<VideoStatsRepository['findVideoStats']>()
 const listLatestSummaries = vi.fn<PipelineSummaryService['listLatestSummaries']>()
 const findLatestSummary = vi.fn<PipelineSummaryService['findLatestSummary']>()
 const findFeaturedVideo = vi.fn<FeaturedVideoRepository['findFeaturedVideo']>()
@@ -19,6 +21,15 @@ const markFeaturedVideoAsUnfeatured =
   vi.fn<FeaturedVideoRepository['markFeaturedVideoAsUnfeatured']>()
 
 const summarizedAt = new Date('2026-12-10T00:00:00.000Z')
+const fetchedAt = new Date('2026-12-11T00:00:00.000Z')
+const storedStats = {
+  viewCount: 438n,
+  likeCount: null,
+  commentCount: 12n,
+  fetchedAt,
+  missingSince: fetchedAt,
+}
+const publicStats = { viewCount: 438, likeCount: null, fetchedAt: fetchedAt.toISOString() }
 const adminId = 'synthetic-admin'
 const adminPassword = 'synthetic-password-0001'
 const featuredVideo = {
@@ -59,6 +70,8 @@ beforeAll(async () => {
   const moduleRef = await Test.createTestingModule({ imports: [AppModule] })
     .overrideProvider(PipelineSummaryService)
     .useValue({ listLatestSummaries, findLatestSummary })
+    .overrideProvider(VideoStatsRepository)
+    .useValue({ findVideoStats })
     .overrideProvider(FeaturedVideoRepository)
     .useValue({ findFeaturedVideo, saveFeaturedVideo, markFeaturedVideoAsUnfeatured })
     .compile()
@@ -70,6 +83,7 @@ beforeAll(async () => {
 })
 
 beforeEach(() => {
+  findVideoStats.mockReset().mockResolvedValue(new Map())
   listLatestSummaries.mockReset()
   findLatestSummary.mockReset()
   findFeaturedVideo.mockReset().mockResolvedValue(null)
@@ -109,6 +123,7 @@ describe('GET /public/videos', () => {
           publishedAt: null,
           oneLine: '합성 한 줄 요약',
           summarizedAt: summarizedAt.toISOString(),
+          stats: null,
         },
       ],
       nextCursor: null,
@@ -121,10 +136,10 @@ describe('GET /public/videos', () => {
     expect(findFeaturedVideo).not.toHaveBeenCalled()
   })
 
-  it('첫 쪽의 관리자 추천은 무인증으로 공개 목록 형식만 반환한다', async () => {
+  it('목록과 목록 밖의 관리자 추천에 각 영상의 공개 통계만 싣는다', async () => {
     listLatestSummaries.mockResolvedValue([
       {
-        videoId: latestSummary.videoId,
+        videoId: 'Public_v-02',
         createdAt: summarizedAt,
         oneLine: latestSummary.summary.oneLine,
         video: null,
@@ -132,6 +147,19 @@ describe('GET /public/videos', () => {
     ])
     findFeaturedVideo.mockResolvedValue(featuredVideo)
     findLatestSummary.mockResolvedValue(latestSummary)
+    findVideoStats.mockImplementation(async (ids) => {
+      const listStats = { ...storedStats, likeCount: 0n }
+      const records = new Map<string, typeof storedStats | typeof listStats>([
+        [featuredVideo.videoId, storedStats],
+        ['Public_v-02', listStats],
+      ])
+      return new Map(
+        ids.flatMap((id) => {
+          const record = records.get(id)
+          return record === undefined ? [] : [[id, record] as const]
+        }),
+      )
+    })
 
     const response = await fetch(`${baseUrl}/public/videos`)
     expect(response.status).toBe(200)
@@ -142,9 +170,10 @@ describe('GET /public/videos', () => {
       publishedAt: null,
       oneLine: '합성 한 줄 요약',
       summarizedAt: summarizedAt.toISOString(),
+      stats: publicStats,
     }
     expect(await response.json()).toEqual({
-      items: [video],
+      items: [{ ...video, videoId: 'Public_v-02', stats: { ...publicStats, likeCount: 0 } }],
       nextCursor: null,
       featured: { video, source: 'manual' },
     })
@@ -166,8 +195,9 @@ describe('GET /public/videos', () => {
 })
 
 describe('GET /public/videos/:videoId', () => {
-  it('인증 없이 200과 상세 계약을 준다', async () => {
+  it('인증 없이 200과 공개 통계를 포함한 상세 계약을 준다', async () => {
     findLatestSummary.mockResolvedValue(latestSummary)
+    findVideoStats.mockResolvedValue(new Map([[latestSummary.videoId, storedStats]]))
     const response = await fetch(`${baseUrl}/public/videos/Public_v-01`)
     expect(response.status).toBe(200)
     expect(await response.json()).toEqual({
@@ -176,6 +206,7 @@ describe('GET /public/videos/:videoId', () => {
       channelTitle: null,
       publishedAt: null,
       summarizedAt: summarizedAt.toISOString(),
+      stats: publicStats,
       oneLine: '합성 한 줄 요약',
       keyPoints: ['합성 핵심'],
       details: [{ startSec: 1, content: '합성 상세' }],

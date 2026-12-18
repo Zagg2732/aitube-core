@@ -34,17 +34,25 @@ import type { AnyColumn, SQL } from 'drizzle-orm'
 import type { YouTubeConfig } from '../../common/config/api-config.js'
 import { YOUTUBE_CONFIG } from '../../common/config/api-config.module.js'
 import { DbWriteError } from '../../common/database/db-write.js'
+import {
+  RawLogSaveError,
+  YouTubePageTokenExpiredError,
+  YouTubeQuotaExceededError,
+} from '../../common/youtube/youtube-list.client.js'
+import {
+  RAW_LOG_TTL_SECONDS,
+  type RawLogMetadata,
+  RawLogReadError,
+  YouTubeRawLogRepository,
+} from '../../common/youtube/youtube-raw-log.repository.js'
 import type { YouTubeChannel, YouTubePlaylistItem } from './client/youtube.types.js'
 import {
   type FetchedList,
-  RawLogSaveError,
   toRecentVideo,
   toUploadEntry,
   toVideoFacts,
   YOUTUBE_CLIENT_FACTORY,
   type YouTubeClientFactory,
-  YouTubePageTokenExpiredError,
-  YouTubeQuotaExceededError,
 } from './client/youtube-discovery.client.js'
 import {
   COLLECTION_MAX_VIDEOS,
@@ -86,12 +94,6 @@ import {
   toChannelProfile,
   type VerdictLabelRow,
 } from './repository/discovery-row.mapper.js'
-import {
-  RAW_LOG_TTL_SECONDS,
-  type RawLogMetadata,
-  RawLogReadError,
-  YouTubeRawLogRepository,
-} from './repository/youtube-raw-log.repository.js'
 
 /** pipeline 관리자 목록과 대표 요약에 붙이는 수집 영상 정보 */
 /** pipeline 채널 수집 기능·예약 실행기가 다루는 값(DiscoveryCollectionService) */

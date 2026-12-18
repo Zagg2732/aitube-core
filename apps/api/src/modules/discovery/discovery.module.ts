@@ -1,6 +1,6 @@
 import { setTimeout as delay } from 'node:timers/promises'
 import { Module } from '@nestjs/common'
-import { ApiConfigModule } from '../../common/config/api-config.module.js'
+import { YouTubeModule } from '../../common/youtube/youtube.module.js'
 import { createYouTubeClient, YOUTUBE_CLIENT_FACTORY } from './client/youtube-discovery.client.js'
 import { DiscoveryController } from './discovery.controller.js'
 import {
@@ -11,7 +11,6 @@ import {
 } from './discovery.service.js'
 import { ChannelCollectionRepository } from './repository/channel-collection.repository.js'
 import { DiscoveryRepository } from './repository/discovery.repository.js'
-import { YouTubeRawLogRepository } from './repository/youtube-raw-log.repository.js'
 
 /**
  * 수집 영상·승인 채널 조회(Postgres만, YouTube 설정·Mongo 없음). 다른 기능에는 DiscoveryVideoService를 공개한다
@@ -24,12 +23,9 @@ import { YouTubeRawLogRepository } from './repository/youtube-raw-log.repository
 export class DiscoveryVideoModule {}
 
 @Module({
-  imports: [ApiConfigModule.forFeature('youtube')],
-  providers: [
-    YouTubeRawLogRepository,
-    { provide: YOUTUBE_CLIENT_FACTORY, useValue: createYouTubeClient },
-  ],
-  exports: [ApiConfigModule, YouTubeRawLogRepository, YOUTUBE_CLIENT_FACTORY],
+  imports: [YouTubeModule],
+  providers: [{ provide: YOUTUBE_CLIENT_FACTORY, useValue: createYouTubeClient }],
+  exports: [YouTubeModule, YOUTUBE_CLIENT_FACTORY],
 })
 class DiscoveryYouTubeModule {}
 

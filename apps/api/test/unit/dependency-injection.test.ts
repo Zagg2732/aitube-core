@@ -7,14 +7,19 @@ import { Test, type TestingModule } from '@nestjs/testing'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { AppModule, JobsAppModule } from '../../src/app.module.js'
 import { DatabaseModule } from '../../src/common/database/database.module.js'
+import { YouTubeRawLogRepository } from '../../src/common/youtube/youtube-raw-log.repository.js'
 import { AdminAuthController } from '../../src/modules/admin-auth/admin-auth.controller.js'
 import { AdminAuthService } from '../../src/modules/admin-auth/admin-auth.service.js'
 import {
   CatalogController,
   CatalogFeaturedVideoController,
 } from '../../src/modules/catalog/catalog.controller.js'
-import { CatalogService } from '../../src/modules/catalog/catalog.service.js'
+import {
+  CatalogService,
+  CatalogStatsSchedulerService,
+} from '../../src/modules/catalog/catalog.service.js'
 import { FeaturedVideoRepository } from '../../src/modules/catalog/repository/featured-video.repository.js'
+import { VideoStatsRepository } from '../../src/modules/catalog/repository/video-stats.repository.js'
 import { DiscoveryController } from '../../src/modules/discovery/discovery.controller.js'
 import {
   DiscoveryCollectionService,
@@ -23,7 +28,6 @@ import {
 } from '../../src/modules/discovery/discovery.service.js'
 import { ChannelCollectionRepository } from '../../src/modules/discovery/repository/channel-collection.repository.js'
 import { DiscoveryRepository } from '../../src/modules/discovery/repository/discovery.repository.js'
-import { YouTubeRawLogRepository } from '../../src/modules/discovery/repository/youtube-raw-log.repository.js'
 import { HealthController } from '../../src/modules/health/health.controller.js'
 import { HealthService } from '../../src/modules/health/health.service.js'
 import { WorkerAuthGuard } from '../../src/modules/pipeline/guard/worker-auth.guard.js'
@@ -76,6 +80,7 @@ const CLASS_INJECTIONS: readonly ClassInjection[] = [
   [CatalogFeaturedVideoController, 0, CatalogService],
   [CatalogService, 0, PipelineSummaryService],
   [CatalogService, 1, FeaturedVideoRepository],
+  [CatalogService, 2, VideoStatsRepository],
   [PipelineSummaryService, 0, LatestSummaryRepository],
   [PipelineSummaryService, 1, DiscoveryVideoService],
   [WorkerAuthGuard, 0, PipelineWorkerService],
@@ -88,6 +93,11 @@ const CLASS_INJECTIONS: readonly ClassInjection[] = [
 
 /** ROLE=jobs(JobsAppModule)에서만 등록되는 클래스 주입 */
 const JOBS_CLASS_INJECTIONS: readonly ClassInjection[] = [
+  [CatalogStatsSchedulerService, 0, VideoStatsRepository],
+  [CatalogStatsSchedulerService, 1, PipelineSummaryService],
+  [CatalogStatsSchedulerService, 2, YouTubeRawLogRepository],
+  [PipelineSummaryService, 0, LatestSummaryRepository],
+  [PipelineSummaryService, 1, DiscoveryVideoService],
   [PipelineRelayService, 0, PipelineRepository],
   [PipelineReconcilerService, 0, PipelineRepository],
   [PipelineCollectionSchedulerService, 0, PipelineChannelCollectionService],

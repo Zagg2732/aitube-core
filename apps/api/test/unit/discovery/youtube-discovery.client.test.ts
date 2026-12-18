@@ -4,9 +4,11 @@ import {
   RawLogIncompleteError,
   RawLogSaveError,
   type RawLogSink,
+  YouTubeQuotaExceededError,
+} from '../../../src/common/youtube/youtube-list.client.js'
+import {
   toRecentVideo,
   YouTubeDiscoveryClient,
-  YouTubeQuotaExceededError,
 } from '../../../src/modules/discovery/client/youtube-discovery.client.js'
 import { DISCOVERY_SEARCH_DEFAULTS } from '../../../src/modules/discovery/domain/discovery-search.js'
 

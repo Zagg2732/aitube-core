@@ -34,7 +34,7 @@ const SUFFIX_SUBDIRS: Readonly<Record<string, string>> = {
 }
 /** domain/이 import하면 안 되는 I/O 역할 폴더(B-4) */
 const IO_SUBDIRS = ['repository', 'schema', 'client']
-const COMMON_SUBDIRS = ['config', 'database', 'http', 'mongo', 'util']
+const COMMON_SUBDIRS = ['config', 'database', 'http', 'mongo', 'util', 'youtube']
 /** 기능 루트 파일 역할: module은 필수, controller·service는 필요할 때만 */
 const MODULE_ROOT_ROLES = ['module', 'controller', 'service']
 /** process.env를 읽을 수 있는 유일한 위치 */
@@ -242,6 +242,7 @@ describe('apps/api 구조 규칙 — 합성 위반 사례 자체 검증', () => 
       file('modules/discovery/dto/discovery-preview.dto.ts'),
       file('modules/jobs/jobs.module.ts'),
       file('common/config/api-config.ts'),
+      file('common/youtube/youtube-list.client.ts'),
       file('modules/discovery/domain/channel-filter.ts'),
       file('modules/discovery/repository/discovery.repository.ts'),
       file('modules/discovery/repository/discovery-row.mapper.ts'),
@@ -284,7 +285,7 @@ describe('apps/api 구조 규칙 — 합성 위반 사례 자체 검증', () => 
       'modules/review/dto/review.request.ts: dto/ 파일은 *.dto.ts만 허용',
       'modules/review/index.ts: 앱 내부 배럴(index.ts) 금지',
       'controllers/app-extra.controller.ts: src 루트 허용 폴더(common·modules) 밖',
-      'common/misc.ts: common/<config|database|http|mongo|util>/x.ts 형식 아님',
+      'common/misc.ts: common/<config|database|http|mongo|util|youtube>/x.ts 형식 아님',
       'modules/catalog/catalog.module.ts: 모듈 파일 누락',
     ])
   })

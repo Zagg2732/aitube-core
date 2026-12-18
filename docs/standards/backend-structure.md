@@ -25,13 +25,14 @@
 ```text
 apps/api/
 ├── src/
-│   ├── main.ts                 # 서버 진입점(ROLE 분기): ROLE=api(기본) → AppModule HTTP 앱 listen(경로별 JSON 본문 한도 configureBodyParsers), ROLE=jobs → JobsAppModule 앱 컨텍스트(HTTP 없음, outbox relay·고아 잡 reconciler·승인 채널 수집 예약 실행기)
+│   ├── main.ts                 # 서버 진입점(ROLE 분기): ROLE=api(기본) → AppModule HTTP 앱 listen(경로별 JSON 본문 한도 configureBodyParsers), ROLE=jobs → JobsAppModule 앱 컨텍스트(HTTP 없음, outbox relay·고아 잡 reconciler·승인 채널 수집 예약·공개 영상 통계 수집)
 │   ├── cli.ts                  # 운영 명령(db:migrate·discovery:*·worker:register·worker:revoke·settings:summary-model·jobs:failed·jobs:retry·jobs:rerun): 명령별 최소 모듈로 애플리케이션 컨텍스트
-│   ├── app.module.ts           # 조립만: AppModule(ROLE=api, 모듈·전역 provider APP_PIPE 등)과 JobsAppModule(ROLE=jobs, DatabaseModule·MongoModule + 기능의 relay·reconciler·수집 예약 실행기 모듈)
+│   ├── app.module.ts           # 조립만: AppModule(ROLE=api, 모듈·전역 provider APP_PIPE 등)과 JobsAppModule(ROLE=jobs, DatabaseModule·MongoModule + PipelineRelayModule·PipelineCollectionSchedulerModule·CatalogStatsSchedulerModule)
 │   ├── common/                 # 횡단 인프라(도메인 지식 없음)
 │   │   ├── config/             # 환경 설정: process.env를 읽는 유일한 위치, 타입 지정 설정 provider
 │   │   ├── database/           # Postgres Pool·Drizzle 토큰, 마이그레이션 실행, DB 쓰기 오류
 │   │   ├── mongo/              # MongoClient 토큰(부팅 시 미연결), Mongo 오류 정제
+│   │   ├── youtube/            # YouTube Data API 전송·원본 로그(Mongo), 기능별 응답 매핑은 각 기능 client/
 │   │   ├── http/               # 기능 지식이 없는 범용 필터·가드·인터셉터·미들웨어(필요 시)
 │   │   └── util/               # 도메인 무관 순수 유틸(필요 시)
 │   └── modules/
@@ -51,18 +52,18 @@ apps/api/
 ```
 
 - `src` 루트에는 `main.ts`, `cli.ts`, `app.module.ts`만 둔다. 루트 폴더는 `common/`과 `modules/`뿐이다.
-- **역할(ROLE)**: 같은 빌드를 `ROLE=api`(기본, HTTP 서버, relay 없음)와 `ROLE=jobs`(HTTP 없이 애플리케이션 컨텍스트, outbox relay·reconciler 실행)로 띄운다. 역할별 루트 모듈은 새 루트 파일 없이 `app.module.ts`에 두고(`AppModule`·`JobsAppModule`), 기능은 역할별 모듈을 `<기능>.module.ts` 안에 나눠 export한다(예: `PipelineModule`(api)·`PipelineRelayModule`·`PipelineCollectionSchedulerModule`(jobs)). 알 수 없는 ROLE은 모듈을 만들기 전에 기동 실패한다.
+- **역할(ROLE)**: 같은 빌드를 `ROLE=api`(기본, HTTP 서버, relay 없음)와 `ROLE=jobs`(HTTP 없이 애플리케이션 컨텍스트, outbox relay·reconciler·승인 채널 수집 예약·공개 영상 통계 수집 실행)로 띄운다. 역할별 루트 모듈은 새 루트 파일 없이 `app.module.ts`에 두고(`AppModule`·`JobsAppModule`), 기능은 역할별 모듈을 `<기능>.module.ts` 안에 나눠 export한다(예: `PipelineModule`(api)·`PipelineRelayModule`·`PipelineCollectionSchedulerModule`·`CatalogStatsSchedulerModule`(jobs)). 알 수 없는 ROLE은 모듈을 만들기 전에 기동 실패한다.
 - **기능 모듈**(`src/modules/`):
   - `status`·`health`: 상태·헬스 확인.
   - `admin-auth`: 관리자 로그인·세션, `AdminAuthGuard`.
   - `discovery`: 채널·영상 수집과 1차 판정, 관리자 검토, 승인 채널 수집의 YouTube 단계·수집 기록(승인 예약·수집 실행·수집 영상).
   - `pipeline`: 데이터 수집·정제·관리자 제어(전사·요약 잡, 워커 내부 API, outbox relay·reconciler, 채널 수집 기능·승인 예약 실행기, 관리자 잡·결과 화면·승인 채널 목록 API). 진입점은 관리자·워커용뿐이다. `GET /admin/discovery/channels/approved`는 잡 집계를 붙이므로 URL은 discovery 아래지만 pipeline(`PipelineApprovedChannelController`)이 제공한다(discovery → pipeline 의존을 만들지 않는다).
-  - `catalog`: 일반 사용자에게 보이는 공개 카탈로그(무인증 공개 진입점, [§7.1](#71-공개-카탈로그-api-modulescatalog)). 이후 추천 영상 지정·영상 통계·검색이 여기에 쌓인다.
+  - `catalog`: 일반 사용자에게 보이는 공개 카탈로그(무인증 공개 진입점, [§7.1](#71-공개-카탈로그-api-modulescatalog)). 추천 영상 지정과 공개 영상 통계를 소유하고, 검색도 이 기능에 추가한다.
 - 전역 기술 계층 폴더(`controllers/`, `services/`, `repositories/`, `entities/`, `utils/`, `helpers/`, `shared/` 등)는 만들지 않는다.
 - 기능 폴더 하위에는 `dto/`·`domain/`·`repository/`·`schema/`·`client/`·`guard/`·`pipe/`만 쓴다(모두 단수형). 필요할 때만 만들고 한 단계까지만 둔다(`modules/<기능>/<역할>/x.ts`). 빈 폴더는 두지 않는다.
 - 기능 루트에는 `<기능>.{module,controller,service}.ts`만 둔다. 모듈 파일은 필수이고 Controller·Service는 필요할 때만 둔다. 수집처럼 큰 흐름도 별도 루트 서비스 파일이 아니라 `<기능>.service.ts` 안에 둔다.
 - **Guard·Pipe 소유**: 특정 기능의 규칙(인증·권한·그 기능 입력 변환)을 아는 Guard·Pipe는 그 기능의 `guard/<이름>.guard.ts`·`pipe/<이름>.pipe.ts`에 둔다. `common/http/`에는 기능 이름·기능 서비스를 모르는 범용 HTTP 컴포넌트만 둔다. 요청 DTO 검증은 AppModule에 등록한 전역 `APP_PIPE`(`ValidationPipe`)가 맡고, 기능 Pipe로 옮기거나 중복 등록하지 않는다.
-- 앱 내부 배럴(`index.ts`)과 범용 `CommonModule`·`SharedModule`을 두지 않는다. 공용 인프라는 역할별 모듈(`DatabaseModule`, `MongoModule`, `ApiConfigModule`)로 나눈다.
+- 앱 내부 배럴(`index.ts`)과 범용 `CommonModule`·`SharedModule`을 두지 않는다. 공용 인프라는 역할별 모듈(`DatabaseModule`, `MongoModule`, `YouTubeModule`, `ApiConfigModule`)로 나눈다.
 
 ## 3. 계층별 책임
 
@@ -122,7 +123,7 @@ apps/api/
 
 - `api-config.ts`: 환경 읽기 함수와 설정 타입을 둔다. 함수는 `env` 인자(기본 `process.env`)로 순수 테스트가 가능하다.
 - `api-config.module.ts`: `ApiConfigModule.forFeature('http' | 'database' | 'mongo' | 'youtube' | 'adminAuth' | 'redis' | 'relay' | 'reconcile' | 'lease')`로 **필요한 설정 provider만** 등록한다. 토큰은 `HTTP_CONFIG`·`DATABASE_CONFIG`·`MONGO_CONFIG`·`YOUTUBE_CONFIG`·`ADMIN_AUTH_CONFIG`·`REDIS_CONFIG`·`RELAY_CONFIG`·`RECONCILE_CONFIG`·`LEASE_CONFIG`이다.
-- 소비 위치: `DatabaseModule`(database), `MongoModule`(mongo), `DiscoveryModule`(youtube), `AdminAuthModule`(adminAuth), `PipelineModule`(lease, ROLE=api의 워커 claim·heartbeat), `PipelineRelayModule`(redis·relay·reconcile, ROLE=jobs만), `DiscoveryCollectionModule`(youtube, ROLE=jobs의 채널 수집), `AppModule`(http, `main.ts`가 `app.get(HTTP_CONFIG)`로 읽음). `main.ts`는 `readRole()`로 ROLE을 읽는다.
+- 소비 위치: `DatabaseModule`(database), `MongoModule`(mongo), `AdminAuthModule`(adminAuth), `PipelineModule`(lease, ROLE=api의 워커 claim·heartbeat), `PipelineRelayModule`(redis·relay·reconcile, ROLE=jobs만), `AppModule`(http, `main.ts`가 `app.get(HTTP_CONFIG)`로 읽음). `YouTubeModule`(`common/youtube/`)은 `YOUTUBE_CONFIG`와 원본 로그 저장소를 제공한다. `DiscoveryModule`·`DiscoveryCollectionModule`의 수집 서비스와 `CatalogStatsSchedulerModule`(ROLE=jobs)의 통계 수집 서비스가 이 토큰을 주입받는다. `main.ts`는 `readRole()`로 ROLE을 읽는다.
 - 환경 전체를 한 번에 검증하지 않는다. 각 설정은 그 설정을 쓰는 컨텍스트에서만 읽는다. `db:migrate` 컨텍스트는 HTTP·Mongo·YouTube·Redis 설정을 만들지 않고, HTTP 서버(ROLE=api)·재평가는 YouTube 키·Redis 설정을 요구하지 않고, `worker:*`·`settings:*`·`jobs:*` CLI는 DB 설정만 쓴다(lease 설정 불필요).
 - 값 규칙:
 
@@ -132,7 +133,7 @@ apps/api/
 | `PORT`                       | 비면 `3001`. 0~65535 정수만(0은 임의 포트), 그 밖은 부팅 실패                                                    |
 | `DATABASE_URL`               | 비면 로컬 Compose 값. 드라이버가 받는 형식을 그대로 넘긴다(새 파서로 제한하지 않음)                              |
 | `MONGODB_URI`                | 비면 로컬 Compose 값. 드라이버에 그대로 넘긴다                                                                   |
-| `YOUTUBE_API_KEY`            | 앞뒤 공백 제거, 비면 `null`. 수집 명령만 실행 시점에 요구하고 없으면 기존 안내로 실패                            |
+| `YOUTUBE_API_KEY`            | 앞뒤 공백 제거, 비면 `null`. 수집 실행 시점에만 필요하며, 없으면 수집하지 않음                                   |
 | `ROLE`                       | 비면 `api`. `api`·`jobs` 외의 값은 기동 실패                                                                     |
 | `DATABASE_POOL_MAX_API`      | ROLE=api(와 ROLE 없는 CLI)의 pg 풀 최대 연결 수. 비면 10, 1~100 정수                                             |
 | `DATABASE_POOL_MAX_JOBS`     | ROLE=jobs의 pg 풀 최대 연결 수. 비면 2, 1~100 정수                                                               |
@@ -150,7 +151,7 @@ apps/api/
 
 ## 6. 인프라 라이프사이클
 
-- Postgres Pool·MongoClient·Redis(BullMQ 큐)는 부팅 때 연결하지 않는다. 각 쓰는 쪽이 첫 사용 때 연결하고(Redis는 첫 발행 때), 모듈·provider의 `onApplicationShutdown`이 닫는다. relay·reconciler·수집 예약 실행기 루프는 `beforeApplicationShutdown`에서 먼저 멈춰 진행 중 배치·주기를 끝낸 뒤 큐 연결이 닫힌다.
+- Postgres Pool·MongoClient·Redis(BullMQ 큐)는 부팅 때 연결하지 않는다. 각 쓰는 쪽이 첫 사용 때 연결하고(Redis는 첫 발행 때), 모듈·provider의 `onApplicationShutdown`이 닫는다. relay·reconciler·채널 수집 예약·영상 통계 수집 루프는 `beforeApplicationShutdown`에서 먼저 멈춰 진행 중 배치·주기를 끝낸 뒤 큐 연결이 닫힌다.
 - 수집 순서는 키 확인 → Postgres 사전 점검 → Mongo 연결·인덱스 확인 → 외부 API이다. 원본 저장에 실패하면 가공 데이터를 쓰지 않는다(fail-closed).
 - Mongo·DB 오류는 `common/`의 정제 함수(`common/mongo/mongo-error.ts` 등)로 자격 증명을 지운 메시지만 내보내고, 원본 예외를 `cause`로 붙이지 않는다.
 - CLI 명령은 그 명령에 필요한 모듈만 import한 애플리케이션 컨텍스트로 실행한다.

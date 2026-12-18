@@ -1,6 +1,13 @@
 // 공개(무인증) 영상 피드·상세 계약: GET /public/videos(목록)·GET /public/videos/:videoId(상세).
 // apps/api가 만들고 apps/web 공개 화면이 소비한다. 관리자 계약을 재사용하지 않는다(운영 필드가 공개 응답으로 새지 않게 따로 둔다).
 
+export interface PublicVideoStats {
+  viewCount: number
+  likeCount: number | null
+  /** YouTube에서 마지막으로 수치를 받은 시각(ISO 8601) */
+  fetchedAt: string
+}
+
 /** 공개 목록의 영상 하나 */
 export interface PublicVideoListItem {
   videoId: string
@@ -13,6 +20,7 @@ export interface PublicVideoListItem {
   oneLine: string
   /** 보여 주는 요약이 만들어진 시각(ISO 8601). 목록 정렬 기준 */
   summarizedAt: string
+  stats: PublicVideoStats | null
 }
 
 /**
@@ -61,6 +69,7 @@ export interface PublicVideoDetail {
   channelTitle: string | null
   publishedAt: string | null
   summarizedAt: string
+  stats: PublicVideoStats | null
   oneLine: string
   keyPoints: string[]
   details: PublicSummaryDetail[]

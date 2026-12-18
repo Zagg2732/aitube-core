@@ -5,11 +5,20 @@
 // 없는 전사, 수동 제출 영상). 합성 영상 ID·워커·채널·요약만 쓴다.
 import { randomUUID } from 'node:crypto'
 import type { INestApplication } from '@nestjs/common'
-import { Test } from '@nestjs/testing'
+import { Test, type TestingModule } from '@nestjs/testing'
 import pg from 'pg'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { AppModule } from '../../src/app.module.js'
-import { CatalogService } from '../../src/modules/catalog/catalog.service.js'
+import { YouTubeRawLogRepository } from '../../src/common/youtube/youtube-raw-log.repository.js'
+import { CatalogStatsSchedulerModule } from '../../src/modules/catalog/catalog.module.js'
+import {
+  CatalogService,
+  CatalogStatsSchedulerService,
+} from '../../src/modules/catalog/catalog.service.js'
+import {
+  VIDEO_STATS_CLIENT_FACTORY,
+  type YouTubeVideoStatsClient,
+} from '../../src/modules/catalog/client/youtube-video-stats.client.js'
 import { PUBLIC_VIDEO_PAGE_SIZE } from '../../src/modules/catalog/domain/public-video.js'
 import { DiscoveryService } from '../../src/modules/discovery/discovery.service.js'
 import { PipelineService } from '../../src/modules/pipeline/pipeline.service.js'
@@ -38,6 +47,9 @@ const reasonCodes = {
 type ReviewStatus = keyof typeof reasonCodes
 const repetition = { startSec: 1, endSec: 6, firstSegmentIndex: 1, repeats: 5 }
 
+const fetchVideoStats = vi.fn<YouTubeVideoStatsClient['fetchVideoStats']>()
+let schedulerModule: TestingModule
+let statsScheduler: CatalogStatsSchedulerService
 let app: INestApplication
 let service: CatalogService
 let pipelineService: PipelineService
@@ -45,9 +57,19 @@ let discoveryService: DiscoveryService
 
 beforeAll(async () => {
   vi.stubEnv('DATABASE_URL', testDatabaseUrl)
+  vi.stubEnv('YOUTUBE_API_KEY', 'synthetic-video-stats-key')
   try {
     const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile()
     app = moduleRef.createNestApplication({ logger: false })
+    schedulerModule = await Test.createTestingModule({
+      imports: [AppModule, CatalogStatsSchedulerModule],
+    })
+      .overrideProvider(YouTubeRawLogRepository)
+      .useValue({ ensureIndexes: async () => {} })
+      .overrideProvider(VIDEO_STATS_CLIENT_FACTORY)
+      .useValue(() => ({ fetchVideoStats }))
+      .compile()
+    statsScheduler = schedulerModule.get(CatalogStatsSchedulerService)
   } finally {
     vi.unstubAllEnvs()
   }
@@ -58,7 +80,13 @@ beforeAll(async () => {
 })
 
 beforeEach(async () => {
-  await pool.query('TRUNCATE catalog.featured_videos')
+  await pool.query(
+    'TRUNCATE catalog.featured_videos, catalog.video_stats, catalog.video_stats_history',
+  )
+  await pool.query(
+    'UPDATE catalog.video_stats_schedule SET last_succeeded_at = NULL, last_failed_at = NULL',
+  )
+  fetchVideoStats.mockReset()
   await pool.query('TRUNCATE pipeline.dispatch_outbox, pipeline.jobs, pipeline.workers CASCADE')
   await pool.query('TRUNCATE discovery.channel_candidates CASCADE')
   await pool.query(
@@ -71,6 +99,7 @@ beforeEach(async () => {
 })
 
 afterAll(async () => {
+  await schedulerModule?.close()
   await app?.close()
   await pool.end()
 })
@@ -298,6 +327,7 @@ describe('영상 정보', () => {
         publishedAt: at(-60).toISOString(),
         oneLine: '합성 요약 1세대',
         summarizedAt: at(2).toISOString(),
+        stats: null,
       },
     ])
     expect(await service.getVideo('Info_vid-01')).toMatchObject({
@@ -307,6 +337,177 @@ describe('영상 정보', () => {
     })
   })
 })
+
+describe('공개 영상 통계 수집', () => {
+  it('공개 대상만 요청하고, 연속 누락 시 최초 시각과 기존 수치를 유지하며 재등장하면 누락을 해제한다', async () => {
+    const knownId = 'Feed_vid-00'
+    const newId = 'Feed_vid-01'
+    await insertSummarizedVideo(knownId, oldModel, [at(1)])
+    await insertSummarizedVideo(newId, oldModel, [at(2)])
+    await review(otherChannelId, 'approved')
+    await insertSummarizedVideo('Rev_vid-001', oldModel, [at(3)], undefined, {
+      channel: otherChannelId,
+    })
+    await review(otherChannelId, 'rejected')
+    await insertScreenedVideo('No_summary1', channelId)
+
+    fetchVideoStats.mockResolvedValueOnce({
+      samples: [sampleStats(knownId, 400n)],
+      missingIds: [newId],
+      fetchedAt: at(10),
+    })
+    await statsScheduler.runVideoStatsCycle()
+    expect(fetchVideoStats).toHaveBeenCalledWith([knownId, newId])
+    expect((await service.getVideo(newId)).stats).toBeNull()
+    const { rows: firstMissing } = await pool.query(
+      `SELECT view_count, like_count, comment_count, fetched_at, missing_since
+       FROM catalog.video_stats WHERE video_id = $1`,
+      [newId],
+    )
+    expect(firstMissing).toEqual([
+      {
+        view_count: null,
+        like_count: null,
+        comment_count: null,
+        fetched_at: null,
+        missing_since: at(10),
+      },
+    ])
+
+    await makeStatsDue()
+    fetchVideoStats.mockResolvedValueOnce({
+      samples: [],
+      missingIds: [knownId, newId],
+      fetchedAt: at(20),
+    })
+    await statsScheduler.runVideoStatsCycle()
+    await makeStatsDue()
+    fetchVideoStats.mockResolvedValueOnce({
+      samples: [],
+      missingIds: [knownId, newId],
+      fetchedAt: at(30),
+    })
+    await statsScheduler.runVideoStatsCycle()
+    const { rows: missing } = await pool.query(
+      'SELECT video_id, missing_since FROM catalog.video_stats ORDER BY video_id',
+    )
+    expect(missing).toEqual([
+      { video_id: knownId, missing_since: at(20) },
+      { video_id: newId, missing_since: at(10) },
+    ])
+    expect((await service.getVideo(knownId)).stats).toEqual({
+      viewCount: 400,
+      likeCount: null,
+      fetchedAt: at(10).toISOString(),
+    })
+
+    await makeStatsDue()
+    fetchVideoStats.mockResolvedValueOnce({
+      samples: [sampleStats(knownId, 490n), sampleStats(newId, 0n)],
+      missingIds: [],
+      fetchedAt: at(40),
+    })
+    await statsScheduler.runVideoStatsCycle()
+    const { rows: latest } = await pool.query(
+      'SELECT video_id, view_count, missing_since FROM catalog.video_stats ORDER BY video_id',
+    )
+    expect(latest).toEqual([
+      { video_id: knownId, view_count: '490', missing_since: null },
+      { video_id: newId, view_count: '0', missing_since: null },
+    ])
+    const { rows: history } = await pool.query(
+      'SELECT video_id, view_count, fetched_at FROM catalog.video_stats_history ORDER BY fetched_at, video_id',
+    )
+    expect(history).toEqual([
+      { video_id: knownId, view_count: '400', fetched_at: at(10) },
+      { video_id: knownId, view_count: '490', fetched_at: at(40) },
+      { video_id: newId, view_count: '0', fetched_at: at(40) },
+    ])
+  })
+
+  it.each([
+    ['수집 시각만 있음', null, null, null, at(10), at(20)],
+    ['조회수만 있음', 1, null, null, null, at(20)],
+    ['미수집 상태에 좋아요 수가 있음', null, 1, null, null, at(20)],
+    ['미수집 상태에 댓글 수가 있음', null, null, 1, null, at(20)],
+    ['미수집 상태에 누락 시각이 없음', null, null, null, null, null],
+  ])(
+    '현재 통계는 잘못된 상태를 거부한다: %s',
+    async (_label, viewCount, likeCount, commentCount, fetchedAt, missingSince) => {
+      await expect(
+        pool.query(
+          `INSERT INTO catalog.video_stats
+       (video_id, view_count, like_count, comment_count, fetched_at, missing_since)
+       VALUES ($1, $2, $3, $4, $5, $6)`,
+          ['Feed_vid-00', viewCount, likeCount, commentCount, fetchedAt, missingSince],
+        ),
+      ).rejects.toMatchObject({ code: '23514', constraint: 'video_stats_sample_state_check' })
+    },
+  )
+
+  it('이력 INSERT가 실패한 묶음은 현재 값도 되돌리고 다음 묶음은 커밋한다', async () => {
+    for (let index = 0; index <= 50; index += 1) {
+      await insertSummarizedVideo(feedVideoId(index), oldModel, [at(1)])
+    }
+    fetchVideoStats.mockImplementation(async (ids) => ({
+      samples: ids.map((videoId) => sampleStats(videoId, videoId === feedVideoId(0) ? 999n : 250n)),
+      missingIds: [],
+      fetchedAt: at(10),
+    }))
+    await pool.query(
+      'ALTER TABLE catalog.video_stats_history ADD CONSTRAINT reject_test_sample CHECK (view_count <> 999)',
+    )
+    try {
+      await statsScheduler.runVideoStatsCycle()
+      for (const table of ['video_stats', 'video_stats_history']) {
+        const { rows } = await pool.query(`SELECT video_id FROM catalog.${table}`)
+        expect(rows).toEqual([{ video_id: feedVideoId(50) }])
+      }
+      const { rows } = await pool.query(
+        'SELECT last_succeeded_at, last_failed_at FROM catalog.video_stats_schedule',
+      )
+      expect(rows).toEqual([{ last_succeeded_at: null, last_failed_at: expect.any(Date) }])
+      // 다른 jobs가 실패 직후 시작해도 이미 시도한 주기는 다시 실행하지 않는다.
+      await statsScheduler.runVideoStatsCycle()
+      expect(fetchVideoStats).toHaveBeenCalledTimes(2)
+    } finally {
+      await pool.query('ALTER TABLE catalog.video_stats_history DROP CONSTRAINT reject_test_sample')
+    }
+  })
+
+  it('같은 시각에 다른 DB 세션이 수집을 확인해도 한 세션만 외부 API를 호출한다', async () => {
+    const id = 'Feed_vid-00'
+    await insertSummarizedVideo(id, oldModel, [at(1)])
+    const entered = Promise.withResolvers<void>()
+    const finish = Promise.withResolvers<void>()
+    fetchVideoStats.mockImplementation(async () => {
+      entered.resolve()
+      await finish.promise
+      return { samples: [sampleStats(id, 77n)], missingIds: [], fetchedAt: at(10) }
+    })
+
+    const first = statsScheduler.runVideoStatsCycle()
+    try {
+      await Promise.race([entered.promise, first])
+      await statsScheduler.runVideoStatsCycle()
+    } finally {
+      finish.resolve()
+      await first
+    }
+    await statsScheduler.runVideoStatsCycle()
+    expect(fetchVideoStats).toHaveBeenCalledTimes(1)
+  })
+})
+
+function sampleStats(videoId: string, viewCount: bigint) {
+  return { videoId, viewCount, likeCount: null, commentCount: 1n }
+}
+
+async function makeStatsDue(): Promise<void> {
+  await pool.query(
+    "UPDATE catalog.video_stats_schedule SET last_succeeded_at = NOW() - INTERVAL '13 hours'",
+  )
+}
 
 function at(minutes: number): Date {
   return new Date(t0 + minutes * MINUTE)

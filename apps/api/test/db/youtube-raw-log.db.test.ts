@@ -1,17 +1,15 @@
 // YouTube 원본 로그(MongoDB) DB 통합 테스트. npm run verify:db가 임시 mongo를 띄우고 AITUBE_TEST_MONGODB_URI를 넘겨 실행한다.
 import { type CommandStartedEvent, MongoClient, ObjectId } from 'mongodb'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import {
-  RawLogSaveError,
-  YouTubeDiscoveryClient,
-} from '../../src/modules/discovery/client/youtube-discovery.client.js'
+import { RawLogSaveError } from '../../src/common/youtube/youtube-list.client.js'
 import {
   RAW_LOG_COLLECTION,
   RAW_LOG_DB,
   RAW_LOG_TTL_SECONDS,
   type RawLogDocument,
   YouTubeRawLogRepository,
-} from '../../src/modules/discovery/repository/youtube-raw-log.repository.js'
+} from '../../src/common/youtube/youtube-raw-log.repository.js'
+import { YouTubeDiscoveryClient } from '../../src/modules/discovery/client/youtube-discovery.client.js'
 import { type OpenedRawLog, openRawLog } from '../support/raw-log.js'
 
 /** 원본 응답 문서에 실리면 안 되는 요청 헤더 */

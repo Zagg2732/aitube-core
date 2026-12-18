@@ -7,6 +7,10 @@ import { MongoClient } from 'mongodb'
 import pg from 'pg'
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DbWriteError } from '../../src/common/database/db-write.js'
+import {
+  RAW_LOG_COLLECTION,
+  RAW_LOG_DB,
+} from '../../src/common/youtube/youtube-raw-log.repository.js'
 import { YouTubeDiscoveryClient } from '../../src/modules/discovery/client/youtube-discovery.client.js'
 import {
   type ChannelInput,
@@ -20,10 +24,6 @@ import {
   type RunSuccessSummary,
 } from '../../src/modules/discovery/repository/discovery.repository.js'
 import type { EvaluatedChannel } from '../../src/modules/discovery/repository/discovery-row.mapper.js'
-import {
-  RAW_LOG_COLLECTION,
-  RAW_LOG_DB,
-} from '../../src/modules/discovery/repository/youtube-raw-log.repository.js'
 import {
   channelCandidates,
   channelVideos,

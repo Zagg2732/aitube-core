@@ -15,6 +15,7 @@ import { ObjectId } from 'mongodb'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { AppModule } from '../../src/app.module.js'
 import { MONGO_CLIENT, MONGO_URI } from '../../src/common/mongo/mongo.module.js'
+import { RAW_LOG_TTL_SECONDS } from '../../src/common/youtube/youtube-raw-log.repository.js'
 import {
   YOUTUBE_CLIENT_FACTORY,
   YouTubeDiscoveryClient,
@@ -32,7 +33,6 @@ import type {
   HumanLabelRow,
   VideoRow,
 } from '../../src/modules/discovery/repository/discovery-row.mapper.js'
-import { RAW_LOG_TTL_SECONDS } from '../../src/modules/discovery/repository/youtube-raw-log.repository.js'
 import { PipelineChannelCollectionService } from '../../src/modules/pipeline/pipeline.service.js'
 import { PipelineRepository } from '../../src/modules/pipeline/repository/pipeline.repository.js'
 import { syntheticChannel } from '../fixtures/youtube/channels.js'

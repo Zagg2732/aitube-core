@@ -1,6 +1,6 @@
 // DB 테스트 공용: 지정 URI로 원본 로그 저장소를 만들고 연결·인덱스 확인(ensureIndexes)까지 마친다.
 import { MongoClient, type MongoClientOptions } from 'mongodb'
-import { YouTubeRawLogRepository } from '../../src/modules/discovery/repository/youtube-raw-log.repository.js'
+import { YouTubeRawLogRepository } from '../../src/common/youtube/youtube-raw-log.repository.js'
 
 export interface OpenedRawLog {
   repository: YouTubeRawLogRepository

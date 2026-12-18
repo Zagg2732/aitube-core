@@ -5,6 +5,7 @@ import type {
   PublicVideoDetail,
   PublicVideoListItem,
   PublicVideoListResponse,
+  PublicVideoStats,
 } from '@aitube/contracts'
 
 /** 다음 쪽의 시작 위치: 이전 쪽 마지막 항목의 정렬 키(summarizedAt, videoId) */
@@ -51,6 +52,14 @@ export interface VideoSummarySource {
   video: CollectedVideoSource | null
 }
 
+export interface VideoStatsSource {
+  viewCount: bigint
+  likeCount: bigint | null
+  fetchedAt: Date
+}
+
+type VideoStatsById = ReadonlyMap<string, VideoStatsSource>
+
 /** 공개 목록 한 쪽의 영상 수 */
 export const PUBLIC_VIDEO_PAGE_SIZE = 20
 
@@ -61,22 +70,26 @@ export function toPublicVideoListPage(
   rows: readonly SummaryHeadlineSource[],
   isFirstPage: boolean,
   manual: SummaryHeadlineSource | null,
+  stats: VideoStatsById,
 ): PublicVideoListResponse {
   const page = rows.slice(0, PUBLIC_VIDEO_PAGE_SIZE)
   const last = page.at(-1)
   const hasNextPage = rows.length > PUBLIC_VIDEO_PAGE_SIZE && last !== undefined
-  const items = page.map(toPublicVideoListItem)
+  const items = page.map((row) => toPublicVideoListItem(row, stats.get(row.videoId)))
   return {
     items,
     nextCursor: hasNextPage
       ? encodePublicFeedCursor({ summarizedAt: last.createdAt, videoId: last.videoId })
       : null,
-    featured: selectFeaturedVideo(isFirstPage, manual, items[0]),
+    featured: selectFeaturedVideo(isFirstPage, manual, items[0], stats),
   }
 }
 
 /** 공개 상세. 수집하지 않은 영상이면 영상 정보가 null이다 */
-export function toPublicVideoDetail(source: VideoSummarySource): PublicVideoDetail {
+export function toPublicVideoDetail(
+  source: VideoSummarySource,
+  stats: VideoStatsSource | undefined,
+): PublicVideoDetail {
   const { summary, video } = source
   return {
     videoId: source.videoId,
@@ -84,6 +97,7 @@ export function toPublicVideoDetail(source: VideoSummarySource): PublicVideoDeta
     channelTitle: video?.channelTitle ?? null,
     publishedAt: video?.publishedAt?.toISOString() ?? null,
     summarizedAt: source.createdAt.toISOString(),
+    stats: toPublicVideoStats(stats),
     oneLine: summary.oneLine,
     keyPoints: summary.keyPoints,
     details: summary.details.map((detail) => ({ startSec: detail.start, content: detail.content })),
@@ -132,14 +146,19 @@ function selectFeaturedVideo(
   isFirstPage: boolean,
   manual: SummaryHeadlineSource | null,
   latest: PublicVideoListItem | undefined,
+  stats: VideoStatsById,
 ): PublicVideoListResponse['featured'] {
   if (!isFirstPage) return null
-  if (manual !== null) return { video: toPublicVideoListItem(manual), source: 'manual' }
+  if (manual !== null)
+    return { video: toPublicVideoListItem(manual, stats.get(manual.videoId)), source: 'manual' }
   if (latest !== undefined) return { video: latest, source: 'latest' }
   return null
 }
 
-function toPublicVideoListItem(row: SummaryHeadlineSource): PublicVideoListItem {
+function toPublicVideoListItem(
+  row: SummaryHeadlineSource,
+  stats: VideoStatsSource | undefined,
+): PublicVideoListItem {
   return {
     videoId: row.videoId,
     title: row.video?.title ?? null,
@@ -147,6 +166,16 @@ function toPublicVideoListItem(row: SummaryHeadlineSource): PublicVideoListItem 
     publishedAt: row.video?.publishedAt?.toISOString() ?? null,
     oneLine: row.oneLine,
     summarizedAt: row.createdAt.toISOString(),
+    stats: toPublicVideoStats(stats),
+  }
+}
+
+function toPublicVideoStats(stats: VideoStatsSource | undefined): PublicVideoStats | null {
+  if (stats === undefined) return null
+  return {
+    viewCount: Number(stats.viewCount),
+    likeCount: stats.likeCount === null ? null : Number(stats.likeCount),
+    fetchedAt: stats.fetchedAt.toISOString(),
   }
 }
 

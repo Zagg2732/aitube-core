@@ -1,9 +1,9 @@
-// YouTube API 원본 응답 로그(MongoDB `youtube_api_raw`). 수집 명령(DiscoveryService)이 가공 전에 저장한다(fail-closed).
+// YouTube API 원본 응답 로그(MongoDB `youtube_api_raw`). YouTube 수집이 가공 전에 저장한다(fail-closed).
 import { Inject, Injectable } from '@nestjs/common'
 import { type Collection, type MongoClient, ObjectId, type WithId } from 'mongodb'
-import { MONGO_CLIENT, MONGO_URI } from '../../../common/mongo/mongo.module.js'
-import { sanitizeMongoMessage } from '../../../common/mongo/mongo-error.js'
-import type { RawLogEntry, RawLogSink } from '../client/youtube-discovery.client.js'
+import { MONGO_CLIENT, MONGO_URI } from '../mongo/mongo.module.js'
+import { sanitizeMongoMessage } from '../mongo/mongo-error.js'
+import type { RawLogEntry, RawLogSink } from './youtube-list.client.js'
 
 export type RawLogDocument = RawLogEntry & { entityIds: string[] }
 
@@ -25,7 +25,7 @@ export class RawLogReadError extends Error {}
 
 /**
  * MongoModule의 MongoClient로 원본을 저장한다. 앱 부팅 때는 연결하지 않고,
- * 수집 명령(DiscoveryService)이 API 호출 전에 ensureIndexes()를 명시적으로 호출해 연결·인덱스 생성·TTL 검증을 마친다.
+ * YouTube 수집이 API 호출 전에 ensureIndexes()를 명시적으로 호출해 연결·인덱스 생성·TTL 검증을 마친다.
  * 클라이언트 종료는 MongoModule이 앱 종료 때 한다.
  */
 @Injectable()

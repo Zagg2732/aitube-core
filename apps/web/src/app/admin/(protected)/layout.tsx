@@ -2,6 +2,7 @@ import { redirect } from 'next/navigation'
 import { Suspense } from 'react'
 import { readAdminSessionState } from '@/features/admin-auth/api/session'
 import { logoutAction } from '@/features/admin-auth/api/session-actions'
+import { CategoriesNavLink } from '@/features/catalog/components/CategoriesNavLink'
 import { ApprovedChannelsNavLink } from '@/features/discovery/components/ApprovedChannelsNavLink'
 import { ChannelJudgmentNavLink } from '@/features/discovery/components/ChannelJudgmentNavLink'
 import { JobsNavLink } from '@/features/pipeline/components/JobsNavLink'
@@ -27,6 +28,7 @@ export default async function ProtectedAdminLayout({ children }: LayoutProps<'/a
           <ChannelJudgmentNavLink />
           <ApprovedChannelsNavLink />
           <JobsNavLink />
+          <CategoriesNavLink />
           {UPCOMING_NAV_LABELS.map((label) => (
             <span key={label} className="flex justify-between px-3 py-2 text-zinc-400">
               {label}

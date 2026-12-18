@@ -1,5 +1,5 @@
 import { Inject, Injectable } from '@nestjs/common'
-import { desc, eq, getTableName, sql } from 'drizzle-orm'
+import { type AnyColumn, desc, eq, getTableName, sql } from 'drizzle-orm'
 import { type Database, DB } from '../../../common/database/database.module.js'
 import { dbWrite } from '../../../common/database/db-write.js'
 import { classificationRevisions, summaryRevisions } from '../schema/pipeline.schema.js'
@@ -48,21 +48,7 @@ export class SummarizedVideoClassificationRepository {
       .orderBy(summaryRevisions.videoId, desc(summaryRevisions.createdAt))
       .as('summarized_video')
 
-    const classification = this.db
-      .select({
-        id: classificationRevisions.id,
-        category: classificationRevisions.category,
-        runnerUp: classificationRevisions.runnerUp,
-        reason: classificationRevisions.reason,
-        model: classificationRevisions.model,
-        promptVersion: classificationRevisions.promptVersion,
-        createdAt: classificationRevisions.createdAt,
-      })
-      .from(classificationRevisions)
-      .where(eq(classificationRevisions.videoId, summarized.videoId))
-      .orderBy(desc(classificationRevisions.createdAt), desc(classificationRevisions.id))
-      .limit(1)
-      .as('latest_classification')
+    const classification = selectLatestVideoClassification(this.db, summarized.videoId)
 
     return dbWrite(getTableName(summaryRevisions), '요약된 영상 분류 조회', () =>
       this.db
@@ -105,4 +91,22 @@ export class SummarizedVideoClassificationRepository {
         AND ${summaryRevisions.createdAt} < ${timestamp} + INTERVAL '1 millisecond'
     ), ${timestamp})`
   }
+}
+
+export function selectLatestVideoClassification(db: Database, videoId: AnyColumn) {
+  return db
+    .select({
+      id: classificationRevisions.id,
+      category: classificationRevisions.category,
+      runnerUp: classificationRevisions.runnerUp,
+      reason: classificationRevisions.reason,
+      model: classificationRevisions.model,
+      promptVersion: classificationRevisions.promptVersion,
+      createdAt: classificationRevisions.createdAt,
+    })
+    .from(classificationRevisions)
+    .where(eq(classificationRevisions.videoId, videoId))
+    .orderBy(desc(classificationRevisions.createdAt), desc(classificationRevisions.id))
+    .limit(1)
+    .as('latest_classification')
 }

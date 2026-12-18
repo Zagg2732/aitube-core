@@ -3,6 +3,7 @@ import type {
   AdminFeaturedVideo,
   AdminVideoCategory,
   AdminVideoCategoryListResponse,
+  PublicVideoCategory,
   PublicVideoDetail,
   PublicVideoListResponse,
   UpdateAdminFeaturedVideoRequest,
@@ -29,9 +30,11 @@ import {
 } from '../../common/youtube/youtube-list.client.js'
 import { YouTubeRawLogRepository } from '../../common/youtube/youtube-raw-log.repository.js'
 import {
+  type LatestVideoSummary,
   PipelineSummaryService,
   type SummarizedVideoClassification,
   type SummarizedVideoPosition,
+  type SummaryPosition,
 } from '../pipeline/pipeline.service.js'
 import {
   VIDEO_STATS_CLIENT_FACTORY,
@@ -40,6 +43,7 @@ import {
 import {
   encodePublicFeedCursor,
   PUBLIC_VIDEO_PAGE_SIZE,
+  type PublicFeedCursor,
   parsePublicFeedCursor,
   type SummaryHeadlineSource,
   toPublicVideoDetail,
@@ -56,8 +60,11 @@ import { VideoStatsRepository } from './repository/video-stats.repository.js'
 
 type CategoryDecision = Awaited<ReturnType<CategoryDecisionRepository['saveDecision']>>
 type AdminCategoryMatch = { position: SummarizedVideoPosition; item: AdminVideoCategory }
+type PublicVideoSummary = LatestVideoSummary & { category: PublicVideoCategory }
 
 const ADMIN_CATEGORY_LIST_LIMIT = 50
+const PUBLIC_SUMMARY_BATCH_SIZE = PUBLIC_VIDEO_PAGE_SIZE + 1
+const MAIN_VIDEO_CATEGORY: PublicVideoCategory = 'DEV'
 const STATS_DB_RETRY_MS = 60_000
 
 /**
@@ -70,29 +77,28 @@ export class CatalogService {
     private readonly summaries: PipelineSummaryService,
     private readonly featuredVideos: FeaturedVideoRepository,
     private readonly stats: VideoStatsRepository,
+    private readonly categoryDecisions: CategoryDecisionRepository,
   ) {}
 
-  /** 공개 목록 한 쪽(요약 시각 최신순 20건). 400 = 해석할 수 없는 cursor */
-  async getVideoList(cursor: string | undefined): Promise<PublicVideoListResponse> {
+  async getVideoList(
+    cursor: string | undefined,
+    category = MAIN_VIDEO_CATEGORY,
+  ): Promise<PublicVideoListResponse> {
     const after = parseVideoCursor(cursor)
-    // 다음 쪽이 있는지 알려고 한 건 더 읽는다
+    const shouldIncludeFeatured = after === null && category === MAIN_VIDEO_CATEGORY
     const [rows, manual] = await Promise.all([
-      this.summaries.listLatestSummaries(
-        after === null ? null : { createdAt: after.summarizedAt, videoId: after.videoId },
-        PUBLIC_VIDEO_PAGE_SIZE + 1,
-      ),
-      after === null ? this.#findPublicFeaturedVideo() : null,
+      this.#listPublicCategoryHeadlines(after, category),
+      shouldIncludeFeatured ? this.#findPublicFeaturedVideo() : null,
     ])
     const videoIds = rows.slice(0, PUBLIC_VIDEO_PAGE_SIZE).map((row) => row.videoId)
     if (manual !== null) videoIds.push(manual.videoId)
     const stats = await this.stats.findVideoStats(videoIds)
-    return toPublicVideoListPage(rows, after === null, manual, stats)
+    return toPublicVideoListPage(rows, shouldIncludeFeatured, manual, stats)
   }
 
-  /** 공개 상세. 404 = 대표 요약이 없는 영상(잡·요약 리비전 없음) */
   async getVideo(videoId: string): Promise<PublicVideoDetail> {
-    const summary = await this.summaries.findLatestSummary(videoId)
-    if (summary === null) throw new NotFoundException('공개된 요약이 없는 영상입니다.')
+    const summary = await this.#findPublicVideoSummary(videoId)
+    if (summary === null) throw new NotFoundException('공개할 수 없는 영상입니다.')
     const stats = await this.stats.findVideoStats([videoId])
     return toPublicVideoDetail(summary, stats.get(videoId))
   }
@@ -106,7 +112,7 @@ export class CatalogService {
     { videoId, reasonText }: UpdateAdminFeaturedVideoRequest,
     adminId: string,
   ): Promise<AdminFeaturedVideo> {
-    if ((await this.summaries.findLatestSummary(videoId)) === null) {
+    if ((await this.#findPublicVideoSummary(videoId)) === null) {
       throw new ConflictException('공개 피드에 표시할 수 없는 영상입니다.')
     }
     const featured = await this.featuredVideos.saveFeaturedVideo({
@@ -122,13 +128,64 @@ export class CatalogService {
     await this.featuredVideos.markFeaturedVideoAsUnfeatured(adminId)
   }
 
+  async #listPublicCategoryHeadlines(
+    cursor: PublicFeedCursor | null,
+    category: PublicVideoCategory,
+  ): Promise<SummaryHeadlineSource[]> {
+    let after: SummaryPosition | null =
+      cursor === null ? null : { createdAt: cursor.summarizedAt, videoId: cursor.videoId }
+    const matches: SummaryHeadlineSource[] = []
+    // 다음 쪽이 있는지 알려고 같은 분류를 한 건 더 찾는다.
+    while (matches.length < PUBLIC_SUMMARY_BATCH_SIZE) {
+      const rows = await this.summaries.listLatestSummaries(after, PUBLIC_SUMMARY_BATCH_SIZE)
+      const last = rows.at(-1)
+      if (last === undefined) break
+
+      const decisions = await this.categoryDecisions.listLatestDecisions(
+        rows.map((row) => row.videoId),
+      )
+      const batchMatches = rows
+        .filter(
+          (row) =>
+            resolveVideoCategory(decisions.get(row.videoId)?.category ?? null, row.modelCategory)
+              .category === category,
+        )
+        .slice(0, PUBLIC_SUMMARY_BATCH_SIZE - matches.length)
+        .map((row) => ({
+          videoId: row.videoId,
+          category,
+          createdAt: row.createdAt,
+          oneLine: row.oneLine,
+          video: row.video,
+        }))
+      matches.push(...batchMatches)
+      if (rows.length < PUBLIC_SUMMARY_BATCH_SIZE) break
+      after = { createdAt: last.cursorTimestamp, videoId: last.videoId }
+    }
+    return matches
+  }
+
+  async #findPublicVideoSummary(videoId: string): Promise<PublicVideoSummary | null> {
+    const summary = await this.summaries.findLatestSummary(videoId)
+    if (summary === null) return null
+
+    const decisions = await this.categoryDecisions.listLatestDecisions([videoId])
+    const { category } = resolveVideoCategory(
+      decisions.get(videoId)?.category ?? null,
+      summary.modelCategory,
+    )
+    if (category === null || category === 'UNCLASSIFIED') return null
+    return { ...summary, category }
+  }
+
   async #findPublicFeaturedVideo(): Promise<SummaryHeadlineSource | null> {
     const featured = await this.featuredVideos.findFeaturedVideo()
     if (featured === null) return null
-    const latest = await this.summaries.findLatestSummary(featured.videoId)
+    const latest = await this.#findPublicVideoSummary(featured.videoId)
     if (latest === null) return null
     return {
       videoId: latest.videoId,
+      category: latest.category,
       createdAt: latest.createdAt,
       oneLine: latest.summary.oneLine,
       video: latest.video,

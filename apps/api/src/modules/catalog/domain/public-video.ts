@@ -2,6 +2,7 @@
 // 입력은 pipeline 대표 요약 읽기 결과(PipelineSummaryService)이고, 공개 경계라 계약 필드를 하나씩 옮겨 만든다
 // (읽기 결과를 펼쳐 싣지 않는다: 요약 모델·시도 횟수·생성 시각 등 운영 값이 새지 않게).
 import type {
+  PublicVideoCategory,
   PublicVideoDetail,
   PublicVideoListItem,
   PublicVideoListResponse,
@@ -24,6 +25,7 @@ export interface CollectedVideoSource {
 /** 대표 요약 목록 한 행(pipeline 읽기 결과). createdAt = 요약 리비전 저장 시각 */
 export interface SummaryHeadlineSource {
   videoId: string
+  category: PublicVideoCategory
   oneLine: string
   createdAt: Date
   video: CollectedVideoSource | null
@@ -47,6 +49,7 @@ export interface SummaryContentSource {
 /** 영상의 대표 요약(pipeline 읽기 결과) */
 export interface VideoSummarySource {
   videoId: string
+  category: PublicVideoCategory
   createdAt: Date
   summary: SummaryContentSource
   video: CollectedVideoSource | null
@@ -68,7 +71,7 @@ export const PUBLIC_VIDEO_PAGE_SIZE = 20
  */
 export function toPublicVideoListPage(
   rows: readonly SummaryHeadlineSource[],
-  isFirstPage: boolean,
+  shouldIncludeFeatured: boolean,
   manual: SummaryHeadlineSource | null,
   stats: VideoStatsById,
 ): PublicVideoListResponse {
@@ -81,7 +84,7 @@ export function toPublicVideoListPage(
     nextCursor: hasNextPage
       ? encodePublicFeedCursor({ summarizedAt: last.createdAt, videoId: last.videoId })
       : null,
-    featured: selectFeaturedVideo(isFirstPage, manual, items[0], stats),
+    featured: selectFeaturedVideo(shouldIncludeFeatured, manual, items[0], stats),
   }
 }
 
@@ -93,6 +96,7 @@ export function toPublicVideoDetail(
   const { summary, video } = source
   return {
     videoId: source.videoId,
+    category: source.category,
     title: video?.title ?? null,
     channelTitle: video?.channelTitle ?? null,
     publishedAt: video?.publishedAt?.toISOString() ?? null,
@@ -143,12 +147,12 @@ export function parsePublicFeedCursor(
 }
 
 function selectFeaturedVideo(
-  isFirstPage: boolean,
+  shouldIncludeFeatured: boolean,
   manual: SummaryHeadlineSource | null,
   latest: PublicVideoListItem | undefined,
   stats: VideoStatsById,
 ): PublicVideoListResponse['featured'] {
-  if (!isFirstPage) return null
+  if (!shouldIncludeFeatured) return null
   if (manual !== null)
     return { video: toPublicVideoListItem(manual, stats.get(manual.videoId)), source: 'manual' }
   if (latest !== undefined) return { video: latest, source: 'latest' }
@@ -161,6 +165,7 @@ function toPublicVideoListItem(
 ): PublicVideoListItem {
   return {
     videoId: row.videoId,
+    category: row.category,
     title: row.video?.title ?? null,
     channelTitle: row.video?.channelTitle ?? null,
     publishedAt: row.video?.publishedAt?.toISOString() ?? null,

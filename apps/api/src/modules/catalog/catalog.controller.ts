@@ -43,7 +43,7 @@ export class CatalogController {
   /** 공개 목록 한 쪽(요약 시각 최신순 20건, 다음 쪽은 nextCursor) */
   @Get()
   getVideoList(@Query() query: PublicVideoListQuery): Promise<PublicVideoListResponse> {
-    return this.catalogService.getVideoList(query.cursor)
+    return this.catalogService.getVideoList(query.cursor, query.category)
   }
 
   /** 공개 상세(대표 요약 본문과 영상 정보) */

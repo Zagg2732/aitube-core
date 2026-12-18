@@ -2,18 +2,12 @@ import { z } from 'zod'
 import { summaryModelSchema } from './job.js'
 
 export type ClassificationCategory = (typeof CLASSIFICATION_CATEGORIES)[number]
+export type PublicVideoCategory = (typeof PUBLIC_VIDEO_CATEGORIES)[number]
 export type ClassifyJobInput = z.infer<typeof classifyJobInputSchema>
 export type ClassificationResult = z.infer<typeof classificationResultSchema>
 
-export const CLASSIFICATION_CATEGORIES = [
-  'DEV',
-  'NEWS',
-  'WORK',
-  'CREATE',
-  'TALK',
-  'ETC',
-  'UNCLASSIFIED',
-] as const
+export const PUBLIC_VIDEO_CATEGORIES = ['DEV', 'NEWS', 'WORK', 'CREATE', 'TALK', 'ETC'] as const
+export const CLASSIFICATION_CATEGORIES = [...PUBLIC_VIDEO_CATEGORIES, 'UNCLASSIFIED'] as const
 
 const classificationCategorySchema = z.enum(CLASSIFICATION_CATEGORIES)
 const classificationText = {

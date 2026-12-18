@@ -85,6 +85,7 @@ const CLASS_INJECTIONS: readonly ClassInjection[] = [
   [CatalogService, 0, PipelineSummaryService],
   [CatalogService, 1, FeaturedVideoRepository],
   [CatalogService, 2, VideoStatsRepository],
+  [CatalogService, 3, CategoryDecisionRepository],
   [CatalogCategoryController, 0, CatalogCategoryService],
   [CatalogCategoryService, 0, PipelineSummaryService],
   [CatalogCategoryService, 1, CategoryDecisionRepository],

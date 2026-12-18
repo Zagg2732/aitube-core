@@ -42,6 +42,7 @@ const video = {
 
 const detailKeys = [
   'aiTech',
+  'category',
   'channelTitle',
   'details',
   'generalTech',
@@ -61,6 +62,7 @@ describe('공개 응답 필드(화이트리스트)', () => {
     const detail = toPublicVideoDetail(
       {
         videoId: 'Public_v-01',
+        category: 'DEV',
         createdAt: summarizedAt,
         summary: storedSummary,
         video,
@@ -88,7 +90,13 @@ describe('공개 응답 필드(화이트리스트)', () => {
       missingSince: summarizedAt,
     }
     const detail = toPublicVideoDetail(
-      { videoId: 'Public_v-01', createdAt: summarizedAt, summary: storedSummary, video },
+      {
+        videoId: 'Public_v-01',
+        category: 'DEV',
+        createdAt: summarizedAt,
+        summary: storedSummary,
+        video,
+      },
       stats,
     )
     expect(detail.stats).toEqual({
@@ -99,7 +107,12 @@ describe('공개 응답 필드(화이트리스트)', () => {
   })
 
   it('상세의 영상 정보·시각은 ISO 문자열이고, 수집하지 않은 영상은 영상 정보가 null이다', () => {
-    const source = { videoId: 'Public_v-01', createdAt: summarizedAt, summary: storedSummary }
+    const source = {
+      videoId: 'Public_v-01',
+      category: 'DEV' as const,
+      createdAt: summarizedAt,
+      summary: storedSummary,
+    }
     expect(toPublicVideoDetail({ ...source, video }, undefined)).toMatchObject({
       title: '합성 영상 제목',
       channelTitle: '합성 채널',
@@ -116,6 +129,7 @@ describe('공개 응답 필드(화이트리스트)', () => {
   it('목록 항목은 계약 필드 집합만 갖는다(행에 다른 값이 있어도 옮기지 않는다)', () => {
     const row = {
       videoId: 'Public_v-01',
+      category: 'DEV' as const,
       oneLine: '합성 한 줄',
       createdAt: summarizedAt,
       video,
@@ -126,7 +140,16 @@ describe('공개 응답 필드(화이트리스트)', () => {
     }
     const { items, featured } = toPublicVideoListPage([row], true, row, new Map())
     expect(items.map((item) => Object.keys(item).sort())).toEqual([
-      ['channelTitle', 'oneLine', 'publishedAt', 'stats', 'summarizedAt', 'title', 'videoId'],
+      [
+        'category',
+        'channelTitle',
+        'oneLine',
+        'publishedAt',
+        'stats',
+        'summarizedAt',
+        'title',
+        'videoId',
+      ],
     ])
     expect(items[0]).toMatchObject({
       title: '합성 영상 제목',
@@ -203,6 +226,7 @@ describe('공개 목록 커서', () => {
 function makeRows(count: number): SummaryHeadlineSource[] {
   return Array.from({ length: count }, (_, index) => ({
     videoId: `Public_v-${String(index).padStart(2, '0')}`,
+    category: 'DEV',
     oneLine: `합성 한 줄 ${index}`,
     createdAt: new Date(summarizedAt.getTime() - index * 1000),
     video: null,

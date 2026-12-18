@@ -195,6 +195,7 @@ describe('추천 지정', () => {
   it('같은 영상의 사유를 갱신해도 이력이 새로 쌓이고 해제 후 이전 행들이 남는다', async () => {
     const videoId = 'Feed_vid-00'
     await insertSummarizedVideo(videoId, oldModel, [at(1)])
+    await insertClassificationRevision(videoId, 'DEV')
 
     await service.updateFeaturedVideo({ videoId, reasonText: '첫 추천' }, 'admin-first')
     await service.updateFeaturedVideo({ videoId, reasonText: '다시 추천' }, 'admin-second')
@@ -262,6 +263,8 @@ describe('추천 지정', () => {
     await review(otherChannelId, 'approved')
     await insertSummarizedVideo(manualId, oldModel, [at(1)], undefined, { channel: otherChannelId })
     await insertSummarizedVideo(latestId, oldModel, [at(2)])
+    await insertClassificationRevision(manualId, 'DEV')
+    await insertClassificationRevision(latestId, 'DEV')
     await service.updateFeaturedVideo({ videoId: manualId }, 'admin-first')
     expect((await service.getVideoList(undefined)).featured).toMatchObject({
       source: 'manual',
@@ -298,6 +301,7 @@ describe('공개 목록(getVideoList)', () => {
     const tiedFrom = PUBLIC_VIDEO_PAGE_SIZE - 1
     for (let index = 0; index < PUBLIC_VIDEO_PAGE_SIZE + 3; index += 1) {
       await insertSummarizedVideo(feedVideoId(index), oldModel, [at(-Math.min(index, tiedFrom))])
+      await insertClassificationRevision(feedVideoId(index), 'DEV')
     }
     // 빠지는 영상을 정렬 사이사이와 첫 쪽 경계의 같은 요약 시각(19번)에 섞는다: 보류 채널의 영상과 채널을 모르는 수동 제출 영상.
     // 같은 시각이면 videoId 역순이라 이들이 승인 영상보다 앞에 온다(필터가 LIMIT 뒤에 걸리면 첫 쪽이 모자란다)
@@ -309,6 +313,8 @@ describe('공개 목록(getVideoList)', () => {
       await insertSummarizedVideo(hiddenVideoId('Manu', index), oldModel, [at(-index)], undefined, {
         channel: null,
       })
+      await insertClassificationRevision(hiddenVideoId('Hold', index), 'DEV')
+      await insertClassificationRevision(hiddenVideoId('Manu', index), 'DEV')
     }
     const expected = [
       ...Array.from({ length: tiedFrom }, (_, index) => feedVideoId(index)),
@@ -337,6 +343,10 @@ describe('현재 승인 채널', () => {
       channel: otherChannelId,
     })
     await insertSummarizedVideo('Man_vid-001', oldModel, [at(0)], undefined, { channel: null })
+    await insertClassificationRevision('Scr_vid-001', 'DEV')
+    await insertClassificationRevision('Col_vid-001', 'DEV')
+    await insertClassificationRevision('New_chn-001', 'DEV')
+    await insertClassificationRevision('Man_vid-001', 'DEV')
 
     const { items } = await service.getVideoList(undefined)
     expect(items.map((item) => item.videoId)).toEqual(['Scr_vid-001', 'Col_vid-001'])
@@ -349,6 +359,7 @@ describe('현재 승인 채널', () => {
 
   it('최신 판정이 보류·거절·심사 초기화면 목록·상세에서 사라지고, 다시 승인하면 다시 보인다', async () => {
     await insertSummarizedVideo('Rev_vid-001', oldModel, [at(1)])
+    await insertClassificationRevision('Rev_vid-001', 'DEV')
 
     for (const status of ['on_hold', 'rejected', 'reset'] as const) {
       await review(channelId, status)
@@ -369,6 +380,7 @@ describe('현재 승인 채널', () => {
 describe('대표 요약', () => {
   it('같은 요약 잡에 세대가 여럿이면 최신 세대 요약을 목록과 상세 모두에 싣는다', async () => {
     await insertSummarizedVideo('Gen_vid-001', oldModel, [at(1), at(5)])
+    await insertClassificationRevision('Gen_vid-001', 'DEV')
 
     const { items } = await service.getVideoList(undefined)
     expect(items).toEqual([
@@ -382,6 +394,7 @@ describe('대표 요약', () => {
     // 예전 모델 요약 잡은 리비전이 더 늦게 저장됐어도 대표 잡이 아니다
     await insertSummarizedVideo('Rep_vid-001', oldModel, [at(9)], at(2))
     await insertSummarizedVideo('Rep_vid-001', newModel, [at(3)], at(4), { withTranscribe: false })
+    await insertClassificationRevision('Rep_vid-001', 'DEV')
 
     const admin = await pipelineService.getVideoResult('Rep_vid-001', {})
     const detail = await service.getVideo('Rep_vid-001')
@@ -404,11 +417,13 @@ describe('대표 요약', () => {
 describe('영상 정보', () => {
   it('영상의 제목·채널 이름·게시 시각을 목록과 상세에 싣는다', async () => {
     await insertSummarizedVideo('Info_vid-01', oldModel, [at(2)])
+    await insertClassificationRevision('Info_vid-01', 'DEV')
 
     const { items } = await service.getVideoList(undefined)
     expect(items).toEqual([
       {
         videoId: 'Info_vid-01',
+        category: 'DEV',
         title: '합성 영상 제목',
         channelTitle: '합성 채널',
         publishedAt: at(-60).toISOString(),
@@ -431,6 +446,8 @@ describe('공개 영상 통계 수집', () => {
     const newId = 'Feed_vid-01'
     await insertSummarizedVideo(knownId, oldModel, [at(1)])
     await insertSummarizedVideo(newId, oldModel, [at(2)])
+    await insertClassificationRevision(knownId, 'DEV')
+    await insertClassificationRevision(newId, 'DEV')
     await review(otherChannelId, 'approved')
     await insertSummarizedVideo('Rev_vid-001', oldModel, [at(3)], undefined, {
       channel: otherChannelId,

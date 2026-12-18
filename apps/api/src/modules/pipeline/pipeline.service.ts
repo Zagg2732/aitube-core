@@ -17,14 +17,19 @@ import type {
 import {
   ATTEMPTS_EXHAUSTED_FAILURE_KIND,
   type ClaimGranted,
+  type ClassificationResult,
+  type ClassifyJobInput,
+  type ClassifyJobParams,
   COMPLETE_REJECTION_STATUS,
   type CompleteReceipt,
   type CompleteRejection,
+  classifyJobKey,
   type DispatchPayload,
   FAIL_REJECTION_STATUS,
   type FailReceipt,
   type FailRejection,
   type HeartbeatResponse,
+  jobResultSchemas,
   LEASE_REJECTION_STATUS,
   LEASE_REJECTIONS,
   type LeaseRejectionBody,
@@ -139,11 +144,13 @@ export type LatestVideoSummary = LatestSummaryRow & { video: CollectedVideo | nu
 type ResultParseError =
   | NonNullable<ReturnType<typeof transcriptResultSchema.safeParse>['error']>
   | NonNullable<ReturnType<typeof summaryResultSchema.safeParse>['error']>
+  | NonNullable<ReturnType<typeof jobResultSchemas.classify.safeParse>['error']>
 
 /** 잠그기 전에 잡 종류의 결과 계약으로 파싱·정규화한 결과(실패면 위반 위치만) */
 type ParsedResult =
   | { transcript: NormalizedTranscript }
   | { summary: NormalizedSummary }
+  | { classification: ClassificationResult }
   | { issues: string }
 
 /** 리비전·영수증에 쓰는 complete 요청 값(토큰은 해시, 시각은 판정에 쓴 서버 시계 값) */
@@ -164,6 +171,7 @@ const MAX_LOGGED_ISSUES = 5
 
 /** summarize 잡의 job_key 접두사(summarizeJobKey). jobs_params_check가 접두사와 잡 종류를 맞춰 둔다 */
 const SUMMARIZE_JOB_KEY_PREFIX = 'summarize-'
+const CLASSIFY_JOB_KEY_PREFIX = 'classify-'
 
 /** 관리자 잡 목록의 최대 영상 수 */
 const ADMIN_JOB_LIST_LIMIT = 50
@@ -766,9 +774,10 @@ export class PipelineLeaseService {
     const leaseToken = generateSecretToken()
     const result = await this.repository.claimJob<ClaimRejection>(jobKey, (job) => {
       const now = this.clock.now()
+      const deadlineKind = job?.kind === 'classify' ? 'summarize' : job?.kind
       const decision = decideClaim(job, body.generation, now, {
         ttlMs: this.config.ttlMs,
-        deadlineMs: job === null ? 0 : this.config.deadlineMs[job.kind],
+        deadlineMs: deadlineKind === undefined ? 0 : this.config.deadlineMs[deadlineKind],
       })
       if (decision.outcome === 'exhausted') {
         return {
@@ -811,6 +820,10 @@ export class PipelineLeaseService {
       params: claimed.params,
     }
     if (claimed.kind === 'transcribe') return granted as ClaimGranted
+    if (claimed.kind === 'classify') {
+      const input = await this.#loadClassifyInput(claimed.videoId)
+      return { ...granted, input } as ClaimGranted
+    }
     const input = await this.#loadSummarizeInput(claimed.params as SummarizeJobParams)
     return { ...granted, input } as ClaimGranted
   }
@@ -874,10 +887,24 @@ export class PipelineLeaseService {
       })),
     }
   }
+  /** 요약과 영상 정보는 요약 입력과 같이 claim 커밋 뒤 읽는다. */
+  async #loadClassifyInput(videoId: string): Promise<ClassifyJobInput> {
+    const [{ oneLine, keyPoints }, video] = await Promise.all([
+      this.repository.loadLatestSummaryForClassification(videoId),
+      this.videos.findVideoText(videoId),
+    ])
+    return {
+      title: video?.title ?? '',
+      description: video?.description ?? '',
+      oneLine,
+      keyPoints,
+      examples: [],
+    }
+  }
 }
 
 /**
- * 워커 complete(ROLE=api 내부 API). 결과 리비전·영수증·잡 COMPLETED·후속 summarize 잡·outbox를 한 트랜잭션에서 쓴다.
+ * 워커 complete(ROLE=api 내부 API). 결과 리비전·영수증·잡 COMPLETED·후속 잡·outbox를 한 트랜잭션에서 쓴다.
  * - digest 재계산(422)·결과 계약 파싱·전사 반복 판정은 잠그기 전에 한다(16MB 본문의 CPU 작업이 행 잠금을 오래 잡지 않게).
  *   잡 종류는 job_key 접두사로 정한다(jobs_params_check가 접두사와 종류를 맞춰 둔다).
  * - 판정은 잡 행을 FOR UPDATE로 잠근 뒤 주입된 서버 시계 값 하나로 한다(lease 판정과 같은 규칙).
@@ -906,9 +933,7 @@ export class PipelineCompletionService {
       this.#logger.warn(`complete 거절(digest-invalid): ${context}`)
       throw createCompleteRejectionError('digest-invalid')
     }
-    const kind: PipelineJobKind = jobKey.startsWith(SUMMARIZE_JOB_KEY_PREFIX)
-      ? 'summarize'
-      : 'transcribe'
+    const kind = getCompletionJobKind(jobKey)
     const parsed = parseResult(kind, body.result)
     const repetition =
       'transcript' in parsed ? findTranscriptRepetition(parsed.transcript.segments) : null
@@ -936,6 +961,8 @@ export class PipelineCompletionService {
         const locked = job as LockedJob
         const input = { ...claim, at: now }
         if ('summary' in parsed) return decideSummaryWrite(locked, parsed.summary, input)
+        if ('classification' in parsed)
+          return decideClassificationWrite(locked, parsed.classification, input)
         return decideTranscriptWrite(locked, parsed.transcript, repetition, summaryModel, input)
       },
     )
@@ -1130,8 +1157,20 @@ function createLeaseRejectionError(body: LeaseRejectionBody): HttpException {
   return new HttpException(body, LEASE_REJECTION_STATUS[body.reason])
 }
 
+function getCompletionJobKind(jobKey: string): PipelineJobKind {
+  if (jobKey.startsWith(CLASSIFY_JOB_KEY_PREFIX)) return 'classify'
+  if (jobKey.startsWith(SUMMARIZE_JOB_KEY_PREFIX)) return 'summarize'
+  return 'transcribe'
+}
+
 /** 잡 종류의 결과 계약으로 파싱하고 정규화한다 */
 function parseResult(kind: PipelineJobKind, result: Record<string, unknown>): ParsedResult {
+  if (kind === 'classify') {
+    const parsed = jobResultSchemas.classify.safeParse(result)
+    return parsed.success
+      ? { classification: parsed.data }
+      : { issues: summarizeIssues(parsed.error) }
+  }
   if (kind === 'summarize') {
     const parsed = summaryResultSchema.safeParse(result)
     return parsed.success
@@ -1152,7 +1191,7 @@ function summarizeIssues(error: ResultParseError): string {
     .join(',')
 }
 
-/** summarize 결과: 요약 모델이 잡의 모델과 같으면 요약 리비전을 쓴다(후속 잡 없음) */
+/** summarize 결과: 요약 모델이 잡의 모델과 같으면 요약 리비전과 후속 분류 잡을 쓴다 */
 function decideSummaryWrite(
   job: LockedJob,
   summary: NormalizedSummary,
@@ -1162,6 +1201,7 @@ function decideSummaryWrite(
   if (summary.model !== params.summaryModel) {
     return { reject: { outcome: 'invalid-result', issues: 'model:잡의 요약 모델과 다름' } }
   }
+  const classifyParams = { videoId: params.videoId, classificationModel: params.summaryModel }
   return {
     write: {
       revision: {
@@ -1171,6 +1211,39 @@ function decideSummaryWrite(
         videoId: params.videoId,
         summaryModel: params.summaryModel,
         summary,
+        digest: input.digest,
+        workerId: input.workerId,
+      },
+      leaseTokenHash: input.leaseTokenHash,
+      at: input.at,
+      followUp: {
+        jobKey: classifyJobKey(classifyParams),
+        kind: 'classify',
+        videoId: params.videoId,
+        params: classifyParams,
+      },
+    },
+  }
+}
+
+function decideClassificationWrite(
+  job: LockedJob,
+  classification: ClassificationResult,
+  input: CompletionInput,
+): CompletionStep {
+  const { videoId, classificationModel } = job.params as ClassifyJobParams
+  if (classification.model !== classificationModel) {
+    return { reject: { outcome: 'invalid-result', issues: 'model:잡의 분류 모델과 다름' } }
+  }
+  const { attempts: _attempts, ...decision } = classification
+  return {
+    write: {
+      revision: {
+        kind: 'classify',
+        generation: input.generation,
+        leaseEpoch: input.leaseEpoch,
+        videoId,
+        ...decision,
         digest: input.digest,
         workerId: input.workerId,
       },
@@ -1254,15 +1327,16 @@ function createFailRejectionError(reason: FailRejection): HttpException {
   return new HttpException({ reason }, FAIL_REJECTION_STATUS[reason])
 }
 
-/** 승인 로그의 후속 잡 표시(transcribe만 후속 summarize 잡을 만든다). 반복은 구간 시각·횟수만 싣는다(전사 문장 없음) */
+/** 승인 로그의 후속 잡 표시. 반복은 구간 시각·횟수만 싣는다(전사 문장 없음) */
 function describeFollowUp(
   kind: PipelineJobKind,
   isFollowUpQueued: boolean,
   repetition: TranscriptRepetition | null,
 ): string {
-  if (kind === 'summarize') return ''
+  if (kind === 'classify') return ''
   if (repetition !== null) {
     return ` 반복 감지로 요약 건너뜀(${repetition.startSec}~${repetition.endSec}초, ${repetition.repeats}회)`
   }
-  return isFollowUpQueued ? ' 후속 summarize 대기' : ' 후속 summarize 진행 중이라 그대로'
+  const followUp = kind === 'transcribe' ? 'summarize' : 'classify'
+  return isFollowUpQueued ? ` 후속 ${followUp} 대기` : ` 후속 ${followUp} 진행 중이라 그대로`
 }

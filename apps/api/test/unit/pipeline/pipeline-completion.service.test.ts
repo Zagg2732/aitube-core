@@ -99,7 +99,7 @@ describe('complete 서비스(PipelineCompletionService)', () => {
     ])
   })
 
-  it('요약 승인: createdAt을 UTC 정수 ms로 정규화해 요약 리비전만 쓰고 후속 잡은 없다', async () => {
+  it('요약 승인: createdAt을 UTC 정수 ms로 정규화해 요약 리비전을 쓴다', async () => {
     const { service, decisions } = createService(summarizeSnapshot())
     const input = summary()
     await service.completeJob('worker-a', summarizeKey, completeBody(input))
@@ -120,7 +120,12 @@ describe('complete 서비스(PipelineCompletionService)', () => {
           },
           leaseTokenHash: sha256(leaseToken),
           at: new Date(t0 + 1_000),
-          followUp: null,
+          followUp: {
+            jobKey: 'classify-Synth_vid-1-gemma4%3A12b',
+            kind: 'classify',
+            videoId: 'Synth_vid-1',
+            params: { videoId: 'Synth_vid-1', classificationModel: 'gemma4:12b' },
+          },
         },
       },
     ])

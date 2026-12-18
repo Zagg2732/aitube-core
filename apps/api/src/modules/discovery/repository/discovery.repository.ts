@@ -80,6 +80,11 @@ export interface ApprovedChannelRow {
   collectedVideoIds: string[]
 }
 
+export interface VideoText {
+  title: string
+  description: string
+}
+
 /** 수집한 영상의 표시 정보 */
 export interface CollectedVideo {
   title: string
@@ -403,6 +408,23 @@ export class DiscoveryRepository {
   async findVideoTitle(videoId: string): Promise<string | null> {
     const videos = await this.findCollectedVideos([videoId])
     return videos.get(videoId)?.title ?? null
+  }
+
+  /** 분류용 원본 제목·설명은 승인 채널 수집 값을 우선한다. */
+  async findVideoText(videoId: string): Promise<VideoText | null> {
+    return dbWrite(getTableName(channelVideos), '영상 제목·설명 조회', async () => {
+      const [collected] = await this.#db
+        .select({ title: collectedVideos.title, description: collectedVideos.description })
+        .from(collectedVideos)
+        .where(eq(collectedVideos.videoId, videoId))
+      if (collected) return collected
+
+      const [screened] = await this.#db
+        .select({ title: channelVideos.title, description: channelVideos.description })
+        .from(channelVideos)
+        .where(eq(channelVideos.videoId, videoId))
+      return screened ?? null
+    })
   }
 
   /**

@@ -3,6 +3,7 @@ import type {
   DispatchPayload,
   JobFailureKind,
   JobFailureStage,
+  NormalizedSummary,
   NormalizedTranscript,
 } from '@aitube/job-contracts'
 import { Inject, Injectable } from '@nestjs/common'
@@ -15,6 +16,7 @@ import {
   inArray,
   isNull,
   lte,
+  ne,
   notExists,
   or,
   type SQL,
@@ -183,11 +185,11 @@ export class PipelineRepository {
       this.#db
         .selectDistinctOn([jobs.videoId, jobs.kind], {
           videoId: jobs.videoId,
-          kind: jobs.kind,
+          kind: sql<Exclude<PipelineJobKind, 'classify'>>`${jobs.kind}`,
           state: jobs.state,
         })
         .from(jobs)
-        .where(inArray(jobs.videoId, videoIds))
+        .where(and(inArray(jobs.videoId, videoIds), ne(jobs.kind, 'classify')))
         .orderBy(jobs.videoId, jobs.kind, desc(jobs.updatedAt), asc(jobs.jobKey)),
     )
     for (const row of rows) {
@@ -648,6 +650,24 @@ export class PipelineRepository {
         .limit(1),
     )
     return (revision as NonNullable<typeof revision>).transcript
+  }
+
+  /** classify 잡은 요약 리비전을 쓰는 트랜잭션에서 생기므로 영상의 요약이 있다. */
+  async loadLatestSummaryForClassification(
+    videoId: string,
+  ): Promise<Pick<NormalizedSummary, 'oneLine' | 'keyPoints'>> {
+    const [summary] = await dbWrite(getTableName(summaryRevisions), '분류 입력 요약 조회', () =>
+      this.#db
+        .select({
+          oneLine: sql<NormalizedSummary['oneLine']>`${summaryRevisions.summary}->>'oneLine'`,
+          keyPoints: sql<NormalizedSummary['keyPoints']>`${summaryRevisions.summary}->'keyPoints'`,
+        })
+        .from(summaryRevisions)
+        .where(eq(summaryRevisions.videoId, videoId))
+        .orderBy(desc(summaryRevisions.createdAt), desc(summaryRevisions.id))
+        .limit(1),
+    )
+    return summary as NonNullable<typeof summary>
   }
 
   /** 토큰 해시가 일치하고 폐기되지 않은(enabled) 워커의 ID. 없으면 null */

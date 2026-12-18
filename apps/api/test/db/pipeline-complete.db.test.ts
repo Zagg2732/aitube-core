@@ -57,6 +57,7 @@ let tokenB: string
 const videoId = 'Complete_v1'
 const jobKey = `transcribe-${videoId}-large-v3`
 const summarizeKey = `summarize-${videoId}-large-v3--gemma4%3A12b`
+const classifyKey = `classify-${videoId}-gemma4%3A12b`
 
 beforeAll(async () => {
   vi.stubEnv('DATABASE_URL', testDatabaseUrl)
@@ -79,7 +80,7 @@ beforeEach(async () => {
   await pool.query('DROP TRIGGER IF EXISTS fail_injection ON pipeline.dispatch_outbox')
   await pool.query('DROP TRIGGER IF EXISTS fail_injection ON pipeline.completion_receipts')
   await pool.query(
-    'TRUNCATE pipeline.completion_receipts, pipeline.transcript_revisions, pipeline.summary_revisions, pipeline.dispatch_outbox, pipeline.jobs, pipeline.workers',
+    'TRUNCATE pipeline.completion_receipts, pipeline.transcript_revisions, pipeline.summary_revisions, pipeline.classification_revisions, pipeline.dispatch_outbox, pipeline.jobs, pipeline.workers',
   )
   await pool.query('UPDATE pipeline.pipeline_settings SET summary_model = $1', [
     DEFAULT_SUMMARY_MODEL,
@@ -439,17 +440,9 @@ describe('DB 제약', () => {
 })
 
 describe('요약(summarize) complete', () => {
-  /** 전사 완료로 후속 summarize 잡을 만든 뒤 그 잡의 lease를 받아 돌려준다 */
-  async function claimSummarize() {
-    const transcribeLease = await claim(tokenA)
-    expect((await complete(tokenA, transcribeLease)).status).toBe(200)
-    return claim(tokenA, summarizeKey)
-  }
-
-  it('요약 complete 정상: 요약 리비전·영수증·COMPLETED만 기록하고 후속 잡은 없으며, 같은 lease·digest 재전송은 같은 영수증이다', async () => {
+  it('요약 complete가 리비전·영수증과 같은 모델의 classify 잡·outbox를 기록하고 재전송은 기존 영수증을 준다', async () => {
     const lease = await claimSummarize()
-    const jobsBefore = await count('pipeline.jobs')
-    const outboxBefore = await count('pipeline.dispatch_outbox')
+    await pool.query('UPDATE pipeline.pipeline_settings SET summary_model = $1', ['qwen3/vl:8b'])
     const input = summaryResult()
 
     nowMs = t0 + 10_000
@@ -505,8 +498,18 @@ describe('요약(summarize) complete', () => {
       lease_expires_at: null,
       deadline_at: null,
     })
-    expect(await count('pipeline.jobs')).toBe(jobsBefore)
-    expect(await count('pipeline.dispatch_outbox')).toBe(outboxBefore)
+    const followUp = await pool.query(
+      "SELECT job_key, state, generation, params FROM pipeline.jobs WHERE kind = 'classify'",
+    )
+    expect(followUp.rows).toEqual([
+      {
+        job_key: classifyKey,
+        state: 'QUEUED',
+        generation: 1,
+        params: { videoId, classificationModel: DEFAULT_SUMMARY_MODEL },
+      },
+    ])
+    expect(await outboxGenerations(classifyKey)).toEqual([1])
 
     // 같은 lease·같은 digest 재전송(만료 뒤에도 같은 영수증, 리비전 1개)
     nowMs = t0 + 2 * DEADLINE
@@ -515,6 +518,7 @@ describe('요약(summarize) complete', () => {
     expect(await replay.json()).toEqual(receipt)
     expect(await count('pipeline.summary_revisions')).toBe(1)
     expect(await count('pipeline.completion_receipts', 'job_key = $1', [summarizeKey])).toBe(1)
+    expect(await outboxGenerations(classifyKey)).toEqual([1])
   })
 
   it('summarize claim은 전사 리비전 세그먼트를 초 단위로 싣고, 수집하지 않은 영상의 제목은 빈 문자열이다', async () => {
@@ -579,6 +583,102 @@ describe('요약(summarize) complete', () => {
   })
 })
 
+describe('분류(classify)', () => {
+  it('claim은 수집한 영상 제목·설명과 요약·핵심 포인트 및 빈 예시를 싣는다', async () => {
+    const channelId = 'UC_synthetic_classify'
+    await pool.query(
+      `INSERT INTO discovery.channel_candidates (channel_id, title, description, hidden_subscriber_count, decision, reasons, signals, rule_version, evaluated_at)
+       VALUES ($1, '합성 채널', '', FALSE, 'pass', '[]', '{}', 'synthetic', NOW())`,
+      [channelId],
+    )
+    try {
+      await pool.query(
+        "INSERT INTO discovery.channel_videos (video_id, channel_id, title, description) VALUES ($1, $2, '합성 제목', '합성 설명')",
+        [videoId, channelId],
+      )
+      const lease = await claimClassify()
+      expect(lease.kind).toBe('classify')
+      expect(lease).toHaveProperty('input', {
+        title: '합성 제목',
+        description: '합성 설명',
+        oneLine: summaryResult().oneLine,
+        keyPoints: summaryResult().keyPoints,
+        examples: [],
+      })
+    } finally {
+      await pool.query('DELETE FROM discovery.channel_candidates WHERE channel_id = $1', [
+        channelId,
+      ])
+    }
+  })
+
+  it('complete는 분류 리비전·영수증을 쓰고 후속 잡을 만들지 않는다', async () => {
+    const lease = await claimClassify()
+    const result = classificationResult()
+    const response = await complete(tokenA, lease, result, {}, classifyKey)
+    expect(response.status).toBe(200)
+    const receipt = completeReceiptSchema.parse(await response.json())
+    expect(receipt).toMatchObject({
+      jobKey: classifyKey,
+      generation: lease.generation,
+      leaseEpoch: lease.leaseEpoch,
+      digest: resultDigest(result),
+    })
+    const revisions = await pool.query(
+      `SELECT id::int AS id, job_key, generation, lease_epoch, video_id, model, prompt_version,
+              category, runner_up, confidence, reason, digest, worker_id, created_at
+       FROM pipeline.classification_revisions`,
+    )
+    expect(revisions.rows).toEqual([
+      {
+        id: receipt.revisionId,
+        job_key: classifyKey,
+        generation: lease.generation,
+        lease_epoch: lease.leaseEpoch,
+        video_id: videoId,
+        model: result.model,
+        prompt_version: result.promptVersion,
+        category: result.category,
+        runner_up: result.runnerUp,
+        confidence: result.confidence,
+        reason: result.reason,
+        digest: receipt.digest,
+        worker_id: 'worker-a',
+        created_at: new Date(receipt.completedAt),
+      },
+    ])
+    const receipts = await pool.query(
+      `SELECT revision_id, summary_revision_id, classification_revision_id::int AS classification_revision_id
+       FROM pipeline.completion_receipts WHERE job_key = $1`,
+      [classifyKey],
+    )
+    expect(receipts.rows).toEqual([
+      {
+        revision_id: null,
+        summary_revision_id: null,
+        classification_revision_id: receipt.revisionId,
+      },
+    ])
+    expect(await jobRow(classifyKey)).toEqual({ state: 'COMPLETED', generation: 1, attempt: 1 })
+    expect(await count('pipeline.jobs')).toBe(3)
+    expect(await count('pipeline.dispatch_outbox')).toBe(3)
+  })
+
+  it('같은 분류 complete를 재전송하면 기존 영수증을 주고 리비전은 한 행이다', async () => {
+    const lease = await claimClassify()
+    const result = classificationResult()
+    const first = await complete(tokenA, lease, result, {}, classifyKey)
+    expect(first.status).toBe(200)
+
+    nowMs = t0 + 2 * DEADLINE
+    const replay = await complete(tokenA, lease, result, {}, classifyKey)
+    expect(replay.status).toBe(200)
+    expect(await replay.json()).toEqual(await first.json())
+    expect(await count('pipeline.classification_revisions')).toBe(1)
+    expect(await count('pipeline.completion_receipts', 'job_key = $1', [classifyKey])).toBe(1)
+  })
+})
+
 describe('재전사(rerun)', () => {
   it('COMPLETED 전사는 요약이 끝난 뒤 세대 2로 다시 대기하고, 2세대 전사 완료가 요약을 세대 2로 다시 만들어 리비전이 세대별로 쌓인다', async () => {
     const failure = app.get(PipelineFailureService)
@@ -593,6 +693,7 @@ describe('재전사(rerun)', () => {
     // 요약 잡 키는 끝났어도 재전사 대상이 아니다
     await expect(failure.rerunTranscribeJob(summarizeKey)).rejects.toBeInstanceOf(JobRetryError)
     expect(await generations()).toEqual([
+      { job_key: classifyKey, state: 'QUEUED', generation: 1 },
       { job_key: summarizeKey, state: 'COMPLETED', generation: 1 },
       { job_key: jobKey, state: 'COMPLETED', generation: 1 },
     ])
@@ -667,6 +768,30 @@ describe('재전사(rerun)', () => {
     expect(await outboxGenerations(jobKey)).toEqual([1, 2])
   })
 })
+
+async function claimSummarize() {
+  const transcribeLease = await claim(tokenA)
+  expect((await complete(tokenA, transcribeLease)).status).toBe(200)
+  return claim(tokenA, summarizeKey)
+}
+
+async function claimClassify() {
+  const summaryLease = await claimSummarize()
+  expect((await complete(tokenA, summaryLease, summaryResult(), {}, summarizeKey)).status).toBe(200)
+  return claim(tokenA, classifyKey)
+}
+
+function classificationResult() {
+  return {
+    model: DEFAULT_SUMMARY_MODEL,
+    promptVersion: 'synthetic-v1',
+    category: 'DEV',
+    runnerUp: 'WORK',
+    confidence: 'mid',
+    reason: '합성 에이전트 실습을 다룬다.',
+    attempts: 1,
+  }
+}
 
 function sha256(value: string) {
   return createHash('sha256').update(value).digest('hex')

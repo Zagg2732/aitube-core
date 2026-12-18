@@ -1,11 +1,20 @@
 import type { TranscriptRepetition } from '@aitube/contracts'
-import type { NormalizedSummary, NormalizedTranscript } from '@aitube/job-contracts'
+import type {
+  ClassificationResult,
+  NormalizedSummary,
+  NormalizedTranscript,
+} from '@aitube/job-contracts'
 import { Inject, Injectable } from '@nestjs/common'
 import { and, eq, getTableName, inArray } from 'drizzle-orm'
-import { type Database, DB } from '../../../common/database/database.module.js'
+import {
+  type Database,
+  type DatabaseTransaction,
+  DB,
+} from '../../../common/database/database.module.js'
 import { DbWriteError, pgErrorCode } from '../../../common/database/db-write.js'
 import type { StoredReceipt } from '../domain/completion.js'
 import {
+  classificationRevisions,
   completionReceipts,
   dispatchOutbox,
   jobs,
@@ -65,21 +74,22 @@ export interface SummaryRevisionWrite {
   workerId: string
 }
 
+type ClassificationRevisionWrite = Omit<ClassificationResult, 'attempts'> & {
+  kind: 'classify'
+  generation: number
+  leaseEpoch: number
+  videoId: string
+  digest: string
+  workerId: string
+}
+
 /** complete 승인 때 쓰는 값(시각은 판정에 쓴 서버 시계 값) */
-export type CompletionWrite =
-  | {
-      revision: TranscribeRevisionWrite
-      leaseTokenHash: string
-      at: Date
-      /** 같은 트랜잭션에서 대기시킬 후속 잡(없으면 만들고, 끝난 잡이면 새 세대로, 진행 중이면 그대로 둔다). 반복 전사면 null */
-      followUp: NewJob | null
-    }
-  | {
-      revision: SummaryRevisionWrite
-      leaseTokenHash: string
-      at: Date
-      followUp: null
-    }
+export interface CompletionWrite {
+  revision: TranscribeRevisionWrite | SummaryRevisionWrite | ClassificationRevisionWrite
+  leaseTokenHash: string
+  at: Date
+  followUp: NewJob | null
+}
 
 /** 판정: write면 쓰고 커밋, replay면 기존 영수증을 그대로, reject면 아무것도 쓰지 않는다 */
 export type CompletionDecision<R> = { write: CompletionWrite } | { replay: true } | { reject: R }
@@ -92,7 +102,7 @@ type CompletionDecider<R> = (
   snapshot: CompletionSnapshot,
 ) => CompletionDecision<R> | Promise<CompletionDecision<R>>
 
-/** 영수증 테이블 행(전사·요약 리비전 ID 중 하나만 채워진다) */
+/** 영수증 테이블 행(전사·요약·분류 리비전 ID 중 하나만 채워진다) */
 interface RawReceiptRow {
   jobKey: string
   generation: number
@@ -100,8 +110,14 @@ interface RawReceiptRow {
   digest: string
   revisionId: number | null
   summaryRevisionId: number | null
+  classificationRevisionId: number | null
   completedAt: Date
 }
+
+type ReceiptRevisionIds = Pick<
+  RawReceiptRow,
+  'revisionId' | 'summaryRevisionId' | 'classificationRevisionId'
+>
 
 const receiptColumns = {
   jobKey: completionReceipts.jobKey,
@@ -110,6 +126,7 @@ const receiptColumns = {
   digest: completionReceipts.digest,
   revisionId: completionReceipts.revisionId,
   summaryRevisionId: completionReceipts.summaryRevisionId,
+  classificationRevisionId: completionReceipts.classificationRevisionId,
   completedAt: completionReceipts.completedAt,
 }
 
@@ -130,7 +147,7 @@ export class JobCompletionRepository {
    * 1. 잡 행 `SELECT … FOR UPDATE`(claim·heartbeat·다른 complete와 같은 잠금이라 차례로 판정된다)
    * 2. 같은 세대 영수증(+ 리비전의 워커)과 현재 요약 모델 설정을 읽는다(잠금 뒤라 앞선 complete의 커밋을 본다)
    * 3. decide 판정 → reject면 아무것도 쓰지 않음, replay면 기존 영수증
-   * 4. write면 리비전 INSERT(전사/요약) → 영수증 INSERT → 잡 COMPLETED·lease 정리 → (후속 잡이 있으면) 후속 잡 INSERT,
+   * 4. write면 리비전 INSERT(전사·요약·분류) → 영수증 INSERT → 잡 COMPLETED·lease 정리 → (후속 잡이 있으면) 후속 잡 INSERT,
    *    같은 키가 끝난(COMPLETED·FAILED·CANCELLED) 잡이면 새 세대·attempt 0으로 다시 대기(재전사 뒤 요약 재생성), 진행 중이면 그대로
    *    → 새로 만들었거나 다시 대기시켰을 때만 outbox INSERT → 커밋. 후속 잡 키는 파라미터와 1:1이라 이미 있는 잡의 파라미터는 다시 대조하지 않는다.
    * 어느 단계든 실패하면 전부 롤백된다. DB 오류는 DbWriteError(테이블·코드만)로 바꾼다.
@@ -154,6 +171,7 @@ export class JobCompletionRepository {
                 leaseTokenHash: completionReceipts.leaseTokenHash,
                 transcriptWorkerId: transcriptRevisions.workerId,
                 summaryWorkerId: summaryRevisions.workerId,
+                classificationWorkerId: classificationRevisions.workerId,
               })
               .from(completionReceipts)
               .leftJoin(
@@ -163,6 +181,10 @@ export class JobCompletionRepository {
               .leftJoin(
                 summaryRevisions,
                 eq(summaryRevisions.id, completionReceipts.summaryRevisionId),
+              )
+              .leftJoin(
+                classificationRevisions,
+                eq(classificationRevisions.id, completionReceipts.classificationRevisionId),
               )
               .where(
                 and(
@@ -178,7 +200,9 @@ export class JobCompletionRepository {
                 leaseEpoch: storedRow.leaseEpoch,
                 leaseTokenHash: storedRow.leaseTokenHash,
                 digest: storedRow.digest,
-                workerId: (storedRow.transcriptWorkerId ?? storedRow.summaryWorkerId) as string,
+                workerId: (storedRow.transcriptWorkerId ??
+                  storedRow.summaryWorkerId ??
+                  storedRow.classificationWorkerId) as string,
               },
             }
           : null
@@ -204,23 +228,7 @@ export class JobCompletionRepository {
         }
 
         const { write } = decision
-        let revisionId: number | null = null
-        let summaryRevisionId: number | null = null
-        if (write.revision.kind === 'transcribe') {
-          const { kind: _kind, ...revisionValues } = write.revision
-          const [revision] = await tx
-            .insert(transcriptRevisions)
-            .values({ jobKey, ...revisionValues, createdAt: write.at })
-            .returning({ id: transcriptRevisions.id })
-          revisionId = (revision as NonNullable<typeof revision>).id
-        } else {
-          const { kind: _kind, ...revisionValues } = write.revision
-          const [revision] = await tx
-            .insert(summaryRevisions)
-            .values({ jobKey, ...revisionValues, createdAt: write.at })
-            .returning({ id: summaryRevisions.id })
-          summaryRevisionId = (revision as NonNullable<typeof revision>).id
-        }
+        const revisionIds = await insertCompletionRevision(tx, jobKey, write)
         const [receipt] = await tx
           .insert(completionReceipts)
           .values({
@@ -229,8 +237,7 @@ export class JobCompletionRepository {
             leaseEpoch: write.revision.leaseEpoch,
             leaseTokenHash: write.leaseTokenHash,
             digest: write.revision.digest,
-            revisionId,
-            summaryRevisionId,
+            ...revisionIds,
             completedAt: write.at,
           })
           .returning(receiptColumns)
@@ -274,14 +281,48 @@ export class JobCompletionRepository {
   }
 }
 
-/** 영수증 행을 응답용 ReceiptRow로 변환한다(CHECK로 둘 중 정확히 하나가 채워진다) */
+async function insertCompletionRevision(
+  tx: DatabaseTransaction,
+  jobKey: string,
+  write: CompletionWrite,
+): Promise<Partial<ReceiptRevisionIds>> {
+  const createdAt = write.at
+  switch (write.revision.kind) {
+    case 'transcribe': {
+      const { kind: _kind, ...revision } = write.revision
+      const [row] = await tx
+        .insert(transcriptRevisions)
+        .values({ jobKey, ...revision, createdAt })
+        .returning({ id: transcriptRevisions.id })
+      return { revisionId: (row as NonNullable<typeof row>).id }
+    }
+    case 'summarize': {
+      const { kind: _kind, ...revision } = write.revision
+      const [row] = await tx
+        .insert(summaryRevisions)
+        .values({ jobKey, ...revision, createdAt })
+        .returning({ id: summaryRevisions.id })
+      return { summaryRevisionId: (row as NonNullable<typeof row>).id }
+    }
+    case 'classify': {
+      const { kind: _kind, ...revision } = write.revision
+      const [row] = await tx
+        .insert(classificationRevisions)
+        .values({ jobKey, ...revision, createdAt })
+        .returning({ id: classificationRevisions.id })
+      return { classificationRevisionId: (row as NonNullable<typeof row>).id }
+    }
+  }
+}
+
+/** 영수증 행을 응답용 ReceiptRow로 변환한다(CHECK로 셋 중 정확히 하나가 채워진다) */
 function toReceiptRow(row: RawReceiptRow): ReceiptRow {
   return {
     jobKey: row.jobKey,
     generation: row.generation,
     leaseEpoch: row.leaseEpoch,
     digest: row.digest,
-    revisionId: (row.revisionId ?? row.summaryRevisionId) as number,
+    revisionId: (row.revisionId ?? row.summaryRevisionId ?? row.classificationRevisionId) as number,
     completedAt: row.completedAt,
   }
 }

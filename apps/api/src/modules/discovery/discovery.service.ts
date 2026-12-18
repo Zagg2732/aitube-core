@@ -88,6 +88,7 @@ import {
   type CollectedVideo,
   DiscoveryRepository,
   type RunFailure,
+  type VideoText,
 } from './repository/discovery.repository.js'
 import {
   type HumanLabelRow,
@@ -549,6 +550,10 @@ export class DiscoveryVideoService {
   /** 수집한 영상의 제목. 수집하지 않은 영상(수동 제출 등)이면 null */
   findVideoTitle(videoId: string): Promise<string | null> {
     return this.repository.findVideoTitle(videoId)
+  }
+
+  findVideoText(videoId: string): Promise<VideoText | null> {
+    return this.repository.findVideoText(videoId)
   }
 
   /** 수집한 영상의 표시 정보. 수집하지 않은 영상은 빠진다 */

@@ -1,6 +1,10 @@
 // Postgres `pipeline` 스키마 테이블 정의(Drizzle). 마이그레이션 SQL은 drizzle-kit generate로 apps/api/drizzle/에 만든다.
 import type { TranscriptRepetition } from '@aitube/contracts'
 import {
+  CLASSIFICATION_CATEGORIES,
+  type ClassificationResult,
+  type ClassifyJobParams,
+  classificationDecisionSchema,
   JOB_FAILURE_KINDS,
   JOB_FAILURE_STAGES,
   JOB_KEY_MAX_LENGTH,
@@ -32,7 +36,7 @@ import {
 
 export type JobState = (typeof JOB_STATES)[number]
 export type PipelineJobKind = (typeof PIPELINE_JOB_KINDS)[number]
-type PipelineJobParams = TranscribeJobParams | SummarizeJobParams
+type PipelineJobParams = TranscribeJobParams | SummarizeJobParams | ClassifyJobParams
 
 /** params CHECK가 대조하는 jobs 열 */
 interface JobParamsColumns {
@@ -41,8 +45,11 @@ interface JobParamsColumns {
   params: SQLWrapper
 }
 
-// classify의 API 실행 경로와 저장 제약은 같은 변경에서 열어야 한다.
-const PIPELINE_JOB_KINDS = ['transcribe', 'summarize'] as const satisfies readonly JobKind[]
+const PIPELINE_JOB_KINDS = [
+  'transcribe',
+  'summarize',
+  'classify',
+] as const satisfies readonly JobKind[]
 
 export const pipelineSchema = pgSchema('pipeline')
 
@@ -107,7 +114,7 @@ export const jobs = pipelineSchema.table(
     updatedAt: timestamptz('updated_at').notNull().defaultNow(),
   },
   (table) => [
-    // 생성되는 두 키 형식(transcribe·summarize)의 문자만 허용한다. 큐 계약(콜론·공백 없음, 200자 이하)보다 좁다
+    // 생성되는 잡 키 형식의 문자만 허용한다. 큐 계약(콜론·공백 없음, 200자 이하)보다 좁다
     check(
       'jobs_job_key_check',
       sql`${table.jobKey} ~ '^[A-Za-z0-9._%-]+$' AND CHAR_LENGTH(${table.jobKey}) <= ${sql.raw(String(JOB_KEY_MAX_LENGTH))}`,
@@ -116,7 +123,7 @@ export const jobs = pipelineSchema.table(
     check('jobs_video_id_check', sql`${table.videoId} ~ '^[A-Za-z0-9_-]{11}$'`),
     check(
       'jobs_params_check',
-      sql`CASE WHEN JSONB_TYPEOF(${table.params}) <> 'object' THEN FALSE WHEN ${table.kind} = 'transcribe' THEN ${transcribeParamsCheck(table)} WHEN ${table.kind} = 'summarize' THEN ${summarizeParamsCheck(table)} ELSE FALSE END`,
+      sql`CASE WHEN JSONB_TYPEOF(${table.params}) <> 'object' THEN FALSE WHEN ${table.kind} = 'transcribe' THEN ${transcribeParamsCheck(table)} WHEN ${table.kind} = 'summarize' THEN ${summarizeParamsCheck(table)} WHEN ${table.kind} = 'classify' THEN ${classifyParamsCheck(table)} ELSE FALSE END`,
     ),
     check('jobs_state_check', sql`${table.state} IN (${inList(JOB_STATES)})`),
     check('jobs_generation_check', sql`${table.generation} >= 1`),
@@ -262,9 +269,54 @@ export const summaryRevisions = pipelineSchema.table(
   ],
 )
 
+/** 분류 리비전은 승인된 complete마다 추가하며 이후 수정하지 않는다. */
+export const classificationRevisions = pipelineSchema.table(
+  'classification_revisions',
+  {
+    id: bigint('id', { mode: 'number' }).primaryKey().generatedAlwaysAsIdentity(),
+    jobKey: text('job_key')
+      .notNull()
+      .references(() => jobs.jobKey),
+    generation: integer('generation').notNull(),
+    leaseEpoch: integer('lease_epoch').notNull(),
+    videoId: text('video_id').notNull(),
+    model: text('model').notNull(),
+    promptVersion: text('prompt_version').notNull(),
+    category: text('category').$type<ClassificationResult['category']>().notNull(),
+    runnerUp: text('runner_up').$type<ClassificationResult['category']>(),
+    confidence: text('confidence').$type<ClassificationResult['confidence']>().notNull(),
+    reason: text('reason').notNull(),
+    digest: text('digest').notNull(),
+    workerId: text('worker_id')
+      .notNull()
+      .references(() => workers.workerId),
+    createdAt: timestamptz('created_at').notNull(),
+  },
+  (table) => [
+    unique('classification_revisions_job_generation_unique').on(table.jobKey, table.generation),
+    index('classification_revisions_video_id_idx').on(table.videoId),
+    check('classification_revisions_digest_check', sql`${table.digest} ~ '^[0-9a-f]{64}$'`),
+    check(
+      'classification_revisions_category_check',
+      sql`${table.category} IN (${inList(CLASSIFICATION_CATEGORIES)})`,
+    ),
+    check(
+      'classification_revisions_runner_up_check',
+      sql`${table.runnerUp} IN (${inList(CLASSIFICATION_CATEGORIES)}) AND ${table.runnerUp} <> ${table.category}`,
+    ),
+    check(
+      'classification_revisions_confidence_check',
+      sql`${table.confidence} IN (${inList(classificationDecisionSchema.shape.confidence.options)})`,
+    ),
+    check('classification_revisions_model_check', summaryModelCheck(table.model)),
+    check('classification_revisions_prompt_version_check', sql`${table.promptVersion} <> ''`),
+    check('classification_revisions_reason_check', sql`BTRIM(${table.reason}) <> ''`),
+  ],
+)
+
 /**
  * 완료 영수증: 잡·세대마다 1행. complete 재전송(커밋 뒤 응답 유실)에 같은 세대·epoch·토큰·digest면 이 행을 그대로 다시 돌려준다.
- * lease 토큰은 SHA-256 해시만 둔다. revision_id(전사)와 summary_revision_id(요약) 중 정확히 하나만 채운다.
+ * lease 토큰은 SHA-256 해시만 둔다. 전사·요약·분류 리비전 ID 중 정확히 하나만 채운다.
  * complete 응답은 이 행을 그대로 내보내므로 세대·epoch도 영수증 계약(1 이상)을 CHECK로 지킨다.
  */
 export const completionReceipts = pipelineSchema.table(
@@ -283,6 +335,9 @@ export const completionReceipts = pipelineSchema.table(
     summaryRevisionId: bigint('summary_revision_id', { mode: 'number' })
       .unique('completion_receipts_summary_revision_id_unique')
       .references(() => summaryRevisions.id),
+    classificationRevisionId: bigint('classification_revision_id', { mode: 'number' })
+      .unique('completion_receipts_classification_revision_id_unique')
+      .references(() => classificationRevisions.id),
     completedAt: timestamptz('completed_at').notNull(),
   },
   (table) => [
@@ -294,7 +349,7 @@ export const completionReceipts = pipelineSchema.table(
     check('completion_receipts_digest_check', sql`${table.digest} ~ '^[0-9a-f]{64}$'`),
     check(
       'completion_receipts_revision_xor_check',
-      sql`(${table.revisionId} IS NOT NULL) <> (${table.summaryRevisionId} IS NOT NULL)`,
+      sql`NUM_NONNULLS(${table.revisionId}, ${table.summaryRevisionId}, ${table.classificationRevisionId}) = 1`,
     ),
     check('completion_receipts_generation_check', sql`${table.generation} >= 1`),
     check('completion_receipts_lease_epoch_check', sql`${table.leaseEpoch} >= 1`),
@@ -337,4 +392,11 @@ function transcribeParamsCheck(columns: JobParamsColumns): SQL {
 function summarizeParamsCheck(columns: JobParamsColumns): SQL {
   const { jobKey, videoId, params } = columns
   return sql`(${params} ?& ARRAY['videoId', 'transcriptJobKey', 'summaryModel'] AND ${params} - ARRAY['videoId', 'transcriptJobKey', 'summaryModel'] = '{}'::JSONB AND ${params} -> 'videoId' = TO_JSONB(${videoId}) AND JSONB_TYPEOF(${params} -> 'transcriptJobKey') = 'string' AND (${params} ->> 'transcriptJobKey') ~ '^transcribe-[A-Za-z0-9_-]{11}-[a-z0-9]+([._-][a-z0-9]+)*$' AND CHAR_LENGTH(${params} ->> 'transcriptJobKey') <= ${sql.raw(String(JOB_KEY_MAX_LENGTH))} AND STRPOS(${params} ->> 'transcriptJobKey', 'transcribe-' || ${videoId} || '-') = 1 AND JSONB_TYPEOF(${params} -> 'summaryModel') = 'string' AND ${summaryModelCheck(sql`(${params} ->> 'summaryModel')`)} AND STRPOS(${jobKey}, 'summarize-') = 1)`
+}
+
+/** 분류 잡 키는 영상 ID와 요약 모델 계약을 따르는 분류 모델 이름으로 결정된다. */
+function classifyParamsCheck(columns: JobParamsColumns): SQL {
+  const { jobKey, videoId, params } = columns
+  const classificationModel = sql`(${params} ->> 'classificationModel')`
+  return sql`(${params} ?& ARRAY['videoId', 'classificationModel'] AND ${params} - ARRAY['videoId', 'classificationModel'] = '{}'::JSONB AND ${params} -> 'videoId' = TO_JSONB(${videoId}) AND JSONB_TYPEOF(${params} -> 'classificationModel') = 'string' AND ${summaryModelCheck(classificationModel)} AND ${jobKey} = 'classify-' || ${videoId} || '-' || REPLACE(REPLACE(${classificationModel}, ':', '%3A'), '/', '%2F'))`
 }

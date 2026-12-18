@@ -26,6 +26,7 @@ import { JobCompletionRepository } from './repository/job-completion.repository.
 import { LatestSummaryRepository } from './repository/latest-summary.repository.js'
 import { PipelineRepository } from './repository/pipeline.repository.js'
 import { PipelineSettingsRepository } from './repository/pipeline-settings.repository.js'
+import { SummarizedVideoClassificationRepository } from './repository/summarized-video-classification.repository.js'
 
 /** 판정 시각: api 프로세스 시스템 시계(시험에서 overrideProvider로 바꾼다) */
 const clockProvider = { provide: LEASE_CLOCK, useValue: systemClock }
@@ -46,12 +47,16 @@ const clockProvider = { provide: LEASE_CLOCK, useValue: systemClock }
 export class PipelineChannelCollectionModule {}
 
 /**
- * 공개 카탈로그(CatalogModule)가 읽는 영상별 대표 요약(PipelineSummaryService)만. HTTP·lease 설정·큐 없음.
+ * 카탈로그(CatalogModule)가 읽는 영상별 요약과 모델 분류(PipelineSummaryService). HTTP·lease 설정·큐 없음.
  * 수집 영상 정보는 DiscoveryVideoModule로 붙인다(catalog는 discovery를 직접 import하지 않는다, B-2)
  */
 @Module({
   imports: [DiscoveryVideoModule],
-  providers: [PipelineSummaryService, LatestSummaryRepository],
+  providers: [
+    PipelineSummaryService,
+    LatestSummaryRepository,
+    SummarizedVideoClassificationRepository,
+  ],
   exports: [PipelineSummaryService],
 })
 export class PipelineSummaryModule {}

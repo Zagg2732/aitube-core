@@ -122,6 +122,11 @@ import {
   PipelineRepository,
 } from './repository/pipeline.repository.js'
 import { PipelineSettingsRepository } from './repository/pipeline-settings.repository.js'
+import {
+  SummarizedVideoClassificationRepository,
+  type SummarizedVideoClassificationRow,
+  type SummarizedVideoPosition,
+} from './repository/summarized-video-classification.repository.js'
 import type { PipelineJobKind } from './schema/pipeline.schema.js'
 
 type ClaimRejection = Exclude<ClaimDecision, { outcome: 'granted' }>
@@ -139,6 +144,11 @@ export type LatestSummaryHeadline = LatestSummaryHeadlineRow & { video: Collecte
 
 /** 영상의 대표 요약: 정규화한 요약 전체·리비전 저장 시각과 수집 영상 정보(수집하지 않은 영상이면 null) */
 export type LatestVideoSummary = LatestSummaryRow & { video: CollectedVideo | null }
+
+export type SummarizedVideoClassification = SummarizedVideoClassificationRow & {
+  video: CollectedVideo | null
+}
+export type { SummarizedVideoPosition } from './repository/summarized-video-classification.repository.js'
 
 /** 결과 계약 파싱 오류(zod는 api의 직접 의존성이 아니라 계약 스키마에서 타입을 얻는다) */
 type ResultParseError =
@@ -293,6 +303,7 @@ export class PipelineSummaryService {
   constructor(
     private readonly repository: LatestSummaryRepository,
     private readonly videos: DiscoveryVideoService,
+    private readonly classifications: SummarizedVideoClassificationRepository,
   ) {}
 
   /** 현재 승인 채널의 대표 요약 영상을 (리비전 저장 시각, videoId) 내림차순으로 after 다음부터 limit건 */
@@ -323,6 +334,26 @@ export class PipelineSummaryService {
       transaction,
       this.#buildApprovedChannelCondition(),
     )
+  }
+
+  /** 관리자 분류 목록은 승인 여부와 관계없이 모든 요약 리비전을 대상으로 한다. */
+  async listSummarizedVideoClassifications(
+    after: SummarizedVideoPosition | null,
+    limit: number,
+  ): Promise<SummarizedVideoClassification[]> {
+    const rows = await this.classifications.listSummarizedVideoClassifications(after, limit)
+    if (rows.length === 0) return []
+    const videos = await this.videos.findCollectedVideos(rows.map((row) => row.videoId))
+    return rows.map((row) => ({ ...row, video: videos.get(row.videoId) ?? null }))
+  }
+
+  async findSummarizedVideoClassification(
+    videoId: string,
+  ): Promise<SummarizedVideoClassification | null> {
+    const row = await this.classifications.findSummarizedVideoClassification(videoId)
+    if (row === null) return null
+    const videos = await this.videos.findCollectedVideos([videoId])
+    return { ...row, video: videos.get(videoId) ?? null }
   }
 
   #buildApprovedChannelCondition(): VideoCondition {

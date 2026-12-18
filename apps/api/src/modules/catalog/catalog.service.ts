@@ -1,8 +1,12 @@
 import type {
+  AdminCategoryFilter,
   AdminFeaturedVideo,
+  AdminVideoCategory,
+  AdminVideoCategoryListResponse,
   PublicVideoDetail,
   PublicVideoListResponse,
   UpdateAdminFeaturedVideoRequest,
+  UpdateAdminVideoCategoryRequest,
 } from '@aitube/contracts'
 import { VIDEO_ID_PATTERN } from '@aitube/job-contracts'
 import {
@@ -24,25 +28,36 @@ import {
   YouTubeQuotaExceededError,
 } from '../../common/youtube/youtube-list.client.js'
 import { YouTubeRawLogRepository } from '../../common/youtube/youtube-raw-log.repository.js'
-import { PipelineSummaryService } from '../pipeline/pipeline.service.js'
+import {
+  PipelineSummaryService,
+  type SummarizedVideoClassification,
+  type SummarizedVideoPosition,
+} from '../pipeline/pipeline.service.js'
 import {
   VIDEO_STATS_CLIENT_FACTORY,
   type VideoStatsClientFactory,
 } from './client/youtube-video-stats.client.js'
 import {
+  encodePublicFeedCursor,
   PUBLIC_VIDEO_PAGE_SIZE,
   parsePublicFeedCursor,
   type SummaryHeadlineSource,
   toPublicVideoDetail,
   toPublicVideoListPage,
 } from './domain/public-video.js'
+import { resolveVideoCategory } from './domain/video-category.js'
 import { splitVideoStatsBatches, VIDEO_STATS_INTERVAL_MS } from './domain/video-stats.js'
+import { CategoryDecisionRepository } from './repository/category-decision.repository.js'
 import {
   type FeaturedVideoRecord,
   FeaturedVideoRepository,
 } from './repository/featured-video.repository.js'
 import { VideoStatsRepository } from './repository/video-stats.repository.js'
 
+type CategoryDecision = Awaited<ReturnType<CategoryDecisionRepository['saveDecision']>>
+type AdminCategoryMatch = { position: SummarizedVideoPosition; item: AdminVideoCategory }
+
+const ADMIN_CATEGORY_LIST_LIMIT = 50
 const STATS_DB_RETRY_MS = 60_000
 
 /**
@@ -59,10 +74,7 @@ export class CatalogService {
 
   /** 공개 목록 한 쪽(요약 시각 최신순 20건). 400 = 해석할 수 없는 cursor */
   async getVideoList(cursor: string | undefined): Promise<PublicVideoListResponse> {
-    const after = cursor === undefined ? null : parsePublicFeedCursor(cursor, VIDEO_ID_PATTERN)
-    if (cursor !== undefined && after === null) {
-      throw new BadRequestException('cursor를 해석할 수 없습니다.')
-    }
+    const after = parseVideoCursor(cursor)
     // 다음 쪽이 있는지 알려고 한 건 더 읽는다
     const [rows, manual] = await Promise.all([
       this.summaries.listLatestSummaries(
@@ -121,6 +133,66 @@ export class CatalogService {
       oneLine: latest.summary.oneLine,
       video: latest.video,
     }
+  }
+}
+
+@Injectable()
+export class CatalogCategoryService {
+  constructor(
+    private readonly summaries: PipelineSummaryService,
+    private readonly categoryDecisions: CategoryDecisionRepository,
+  ) {}
+
+  async getCategoryList(
+    filter?: AdminCategoryFilter,
+    cursor?: string,
+  ): Promise<AdminVideoCategoryListResponse> {
+    let after: SummarizedVideoPosition | null = parseVideoCursor(cursor)
+    const matches: AdminCategoryMatch[] = []
+    const lookaheadLimit = ADMIN_CATEGORY_LIST_LIMIT + 1
+    while (matches.length < lookaheadLimit) {
+      const videos = await this.summaries.listSummarizedVideoClassifications(after, lookaheadLimit)
+      const last = videos.at(-1)
+      if (last === undefined) break
+      const decisions = await this.categoryDecisions.listLatestDecisions(
+        videos.map((video) => video.videoId),
+      )
+      const batchMatches = videos
+        .map((video) => ({
+          position: video,
+          item: toAdminVideoCategory(video, decisions.get(video.videoId)),
+        }))
+        .filter(({ item }) => filter === undefined || (item.category ?? 'none') === filter)
+      matches.push(...batchMatches.slice(0, lookaheadLimit - matches.length))
+      if (videos.length < lookaheadLimit) break
+      after = last
+    }
+    const page = matches.slice(0, ADMIN_CATEGORY_LIST_LIMIT)
+    const boundary = page.at(-1)?.position
+    return {
+      items: page.map(({ item }) => item),
+      nextCursor:
+        matches.length > ADMIN_CATEGORY_LIST_LIMIT && boundary !== undefined
+          ? encodePublicFeedCursor({
+              summarizedAt: new Date(boundary.summarizedAt),
+              videoId: boundary.videoId,
+            })
+          : null,
+    }
+  }
+
+  async updateVideoCategory(
+    videoId: string,
+    { category }: UpdateAdminVideoCategoryRequest,
+  ): Promise<AdminVideoCategory> {
+    const video = await this.summaries.findSummarizedVideoClassification(videoId)
+    if (video === null) throw new NotFoundException('요약이 없는 영상입니다.')
+    const decision = await this.categoryDecisions.saveDecision({
+      videoId,
+      category,
+      classificationRevisionId: video.classification?.id ?? null,
+    })
+    return toAdminVideoCategory(video, decision)
   }
 }
 
@@ -226,4 +298,36 @@ function formatStatsFailure(error: unknown): string {
 
 function toAdminFeaturedVideo(featured: FeaturedVideoRecord): AdminFeaturedVideo {
   return { ...featured, featuredAt: featured.featuredAt.toISOString() }
+}
+
+function parseVideoCursor(cursor: string | undefined) {
+  if (cursor === undefined) return null
+  const after = parsePublicFeedCursor(cursor, VIDEO_ID_PATTERN)
+  if (after === null) throw new BadRequestException('cursor를 해석할 수 없습니다.')
+  return after
+}
+
+function toAdminVideoCategory(
+  video: SummarizedVideoClassification,
+  decision: CategoryDecision | undefined,
+): AdminVideoCategory {
+  const classification = video.classification
+  return {
+    videoId: video.videoId,
+    title: video.video?.title ?? null,
+    channelTitle: video.video?.channelTitle ?? null,
+    ...resolveVideoCategory(decision?.category ?? null, classification?.category ?? null),
+    modelClassification:
+      classification === null
+        ? null
+        : {
+            category: classification.category,
+            runnerUp: classification.runnerUp,
+            reason: classification.reason,
+            model: classification.model,
+            promptVersion: classification.promptVersion,
+            createdAt: classification.createdAt.toISOString(),
+          },
+    decidedAt: decision?.createdAt.toISOString() ?? null,
+  }
 }

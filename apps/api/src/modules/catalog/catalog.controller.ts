@@ -1,5 +1,7 @@
 import type {
   AdminFeaturedVideoResponse,
+  AdminVideoCategoryListResponse,
+  AdminVideoCategoryResponse,
   PublicVideoDetail,
   PublicVideoListResponse,
 } from '@aitube/contracts'
@@ -17,9 +19,14 @@ import {
   UseGuards,
 } from '@nestjs/common'
 import { AdminAuthGuard } from '../admin-auth/guard/admin-auth.guard.js'
-import { CatalogService } from './catalog.service.js'
+import { CatalogCategoryService, CatalogService } from './catalog.service.js'
 import { UpdateFeaturedVideoDto } from './dto/featured-video.dto.js'
 import { PublicVideoListQuery, PublicVideoParams } from './dto/public-video.dto.js'
+import {
+  AdminVideoCategoryListQuery,
+  AdminVideoCategoryParams,
+  UpdateVideoCategoryDto,
+} from './dto/video-category.dto.js'
 
 interface AdminRequest {
   adminId: string
@@ -68,5 +75,26 @@ export class CatalogFeaturedVideoController {
   @HttpCode(HttpStatus.NO_CONTENT)
   deleteFeaturedVideo(@Req() request: AdminRequest): Promise<void> {
     return this.catalogService.deleteFeaturedVideo(request.adminId)
+  }
+}
+
+@Controller('admin/catalog/categories')
+@UseGuards(AdminAuthGuard)
+export class CatalogCategoryController {
+  constructor(private readonly categories: CatalogCategoryService) {}
+
+  @Get()
+  getCategoryList(
+    @Query() query: AdminVideoCategoryListQuery,
+  ): Promise<AdminVideoCategoryListResponse> {
+    return this.categories.getCategoryList(query.category, query.cursor)
+  }
+
+  @Put(':videoId')
+  async updateVideoCategory(
+    @Param() params: AdminVideoCategoryParams,
+    @Body() body: UpdateVideoCategoryDto,
+  ): Promise<AdminVideoCategoryResponse> {
+    return { item: await this.categories.updateVideoCategory(params.videoId, body) }
   }
 }

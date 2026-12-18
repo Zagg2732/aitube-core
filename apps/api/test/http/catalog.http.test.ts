@@ -15,6 +15,8 @@ import {
 const findVideoStats = vi.fn<VideoStatsRepository['findVideoStats']>()
 const listLatestSummaries = vi.fn<PipelineSummaryService['listLatestSummaries']>()
 const findLatestSummary = vi.fn<PipelineSummaryService['findLatestSummary']>()
+const findSummarizedVideoClassification =
+  vi.fn<PipelineSummaryService['findSummarizedVideoClassification']>()
 const findFeaturedVideo = vi.fn<FeaturedVideoRepository['findFeaturedVideo']>()
 const saveFeaturedVideo = vi.fn<FeaturedVideoRepository['saveFeaturedVideo']>()
 const markFeaturedVideoAsUnfeatured =
@@ -69,7 +71,7 @@ beforeAll(async () => {
   vi.stubEnv('ADMIN_PASSWORD', adminPassword)
   const moduleRef = await Test.createTestingModule({ imports: [AppModule] })
     .overrideProvider(PipelineSummaryService)
-    .useValue({ listLatestSummaries, findLatestSummary })
+    .useValue({ listLatestSummaries, findLatestSummary, findSummarizedVideoClassification })
     .overrideProvider(VideoStatsRepository)
     .useValue({ findVideoStats })
     .overrideProvider(FeaturedVideoRepository)
@@ -234,6 +236,16 @@ describe('관리자 경로', () => {
   it('공개 경로가 생겨도 관리자 결과 상세는 토큰 없이 401이다', async () => {
     const response = await fetch(`${baseUrl}/admin/pipeline/videos/Public_v-01/result`)
     expect(response.status).toBe(401)
+  })
+
+  it('요약이 없는 영상에 대한 분류 결정 요청은 404이다', async () => {
+    findSummarizedVideoClassification.mockResolvedValueOnce(null)
+    const response = await fetch(`${baseUrl}/admin/catalog/categories/Public_v-01`, {
+      method: 'PUT',
+      headers: { Authorization: `Bearer ${adminToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ category: 'DEV' }),
+    })
+    expect(response.status).toBe(404)
   })
 })
 

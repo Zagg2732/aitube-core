@@ -11,13 +11,16 @@ import { YouTubeRawLogRepository } from '../../src/common/youtube/youtube-raw-lo
 import { AdminAuthController } from '../../src/modules/admin-auth/admin-auth.controller.js'
 import { AdminAuthService } from '../../src/modules/admin-auth/admin-auth.service.js'
 import {
+  CatalogCategoryController,
   CatalogController,
   CatalogFeaturedVideoController,
 } from '../../src/modules/catalog/catalog.controller.js'
 import {
+  CatalogCategoryService,
   CatalogService,
   CatalogStatsSchedulerService,
 } from '../../src/modules/catalog/catalog.service.js'
+import { CategoryDecisionRepository } from '../../src/modules/catalog/repository/category-decision.repository.js'
 import { FeaturedVideoRepository } from '../../src/modules/catalog/repository/featured-video.repository.js'
 import { VideoStatsRepository } from '../../src/modules/catalog/repository/video-stats.repository.js'
 import { DiscoveryController } from '../../src/modules/discovery/discovery.controller.js'
@@ -55,6 +58,7 @@ import { JobCompletionRepository } from '../../src/modules/pipeline/repository/j
 import { LatestSummaryRepository } from '../../src/modules/pipeline/repository/latest-summary.repository.js'
 import { PipelineRepository } from '../../src/modules/pipeline/repository/pipeline.repository.js'
 import { PipelineSettingsRepository } from '../../src/modules/pipeline/repository/pipeline-settings.repository.js'
+import { SummarizedVideoClassificationRepository } from '../../src/modules/pipeline/repository/summarized-video-classification.repository.js'
 import { StatusController } from '../../src/modules/status/status.controller.js'
 import { StatusService } from '../../src/modules/status/status.service.js'
 
@@ -81,8 +85,12 @@ const CLASS_INJECTIONS: readonly ClassInjection[] = [
   [CatalogService, 0, PipelineSummaryService],
   [CatalogService, 1, FeaturedVideoRepository],
   [CatalogService, 2, VideoStatsRepository],
+  [CatalogCategoryController, 0, CatalogCategoryService],
+  [CatalogCategoryService, 0, PipelineSummaryService],
+  [CatalogCategoryService, 1, CategoryDecisionRepository],
   [PipelineSummaryService, 0, LatestSummaryRepository],
   [PipelineSummaryService, 1, DiscoveryVideoService],
+  [PipelineSummaryService, 2, SummarizedVideoClassificationRepository],
   [WorkerAuthGuard, 0, PipelineWorkerService],
   [PipelineApprovedChannelController, 0, PipelineService],
   [DiscoveryController, 0, DiscoveryService],
@@ -98,6 +106,7 @@ const JOBS_CLASS_INJECTIONS: readonly ClassInjection[] = [
   [CatalogStatsSchedulerService, 2, YouTubeRawLogRepository],
   [PipelineSummaryService, 0, LatestSummaryRepository],
   [PipelineSummaryService, 1, DiscoveryVideoService],
+  [PipelineSummaryService, 2, SummarizedVideoClassificationRepository],
   [PipelineRelayService, 0, PipelineRepository],
   [PipelineReconcilerService, 0, PipelineRepository],
   [PipelineCollectionSchedulerService, 0, PipelineChannelCollectionService],

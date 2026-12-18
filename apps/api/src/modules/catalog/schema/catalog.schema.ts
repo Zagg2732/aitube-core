@@ -1,3 +1,4 @@
+import { CLASSIFICATION_CATEGORIES, type ClassificationCategory } from '@aitube/job-contracts'
 import { sql } from 'drizzle-orm'
 import {
   bigint,
@@ -9,6 +10,10 @@ import {
   timestamp,
   uniqueIndex,
 } from 'drizzle-orm/pg-core'
+
+const categoryCodes = sql.raw(
+  CLASSIFICATION_CATEGORIES.map((category) => `'${category}'`).join(', '),
+)
 
 export const catalog = pgSchema('catalog')
 
@@ -74,4 +79,23 @@ export const videoStatsSchedule = catalog.table(
     lastFailedAt: timestamp('last_failed_at', { withTimezone: true }),
   },
   (table) => [check('video_stats_schedule_singleton_check', sql`${table.id} = 1`)],
+)
+
+export const categoryDecisions = catalog.table(
+  'category_decisions',
+  {
+    id: bigint('id', { mode: 'bigint' }).primaryKey().generatedAlwaysAsIdentity(),
+    videoId: text('video_id').notNull(),
+    category: text('category').$type<ClassificationCategory>().notNull(),
+    classificationRevisionId: bigint('classification_revision_id', { mode: 'number' }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    index('category_decisions_video_latest_idx').on(
+      table.videoId,
+      table.createdAt.desc(),
+      table.id.desc(),
+    ),
+    check('category_decisions_category_check', sql`${table.category} IN (${categoryCodes})`),
+  ],
 )

@@ -4,6 +4,7 @@
 // 정해 두려고 SQL로 넣는다(모두 정상 흐름으로 생기는 상태다: 재전사 뒤 요약 2세대, 요약 모델 변경 뒤 새 요약 잡, 1세대 반복이라 요약 잡이
 // 없는 전사, 수동 제출 영상). 합성 영상 ID·워커·채널·요약만 쓴다.
 import { randomUUID } from 'node:crypto'
+import { type ClassificationCategory, classifyJobKey } from '@aitube/job-contracts'
 import type { INestApplication } from '@nestjs/common'
 import { Test, type TestingModule } from '@nestjs/testing'
 import pg from 'pg'
@@ -12,6 +13,7 @@ import { AppModule } from '../../src/app.module.js'
 import { YouTubeRawLogRepository } from '../../src/common/youtube/youtube-raw-log.repository.js'
 import { CatalogStatsSchedulerModule } from '../../src/modules/catalog/catalog.module.js'
 import {
+  CatalogCategoryService,
   CatalogService,
   CatalogStatsSchedulerService,
 } from '../../src/modules/catalog/catalog.service.js'
@@ -52,6 +54,7 @@ let schedulerModule: TestingModule
 let statsScheduler: CatalogStatsSchedulerService
 let app: INestApplication
 let service: CatalogService
+let categoryService: CatalogCategoryService
 let pipelineService: PipelineService
 let discoveryService: DiscoveryService
 
@@ -75,13 +78,14 @@ beforeAll(async () => {
   }
   await app.init()
   service = app.get(CatalogService)
+  categoryService = app.get(CatalogCategoryService)
   pipelineService = app.get(PipelineService)
   discoveryService = app.get(DiscoveryService)
 })
 
 beforeEach(async () => {
   await pool.query(
-    'TRUNCATE catalog.featured_videos, catalog.video_stats, catalog.video_stats_history',
+    'TRUNCATE catalog.category_decisions, catalog.featured_videos, catalog.video_stats, catalog.video_stats_history',
   )
   await pool.query(
     'UPDATE catalog.video_stats_schedule SET last_succeeded_at = NULL, last_failed_at = NULL',
@@ -102,6 +106,89 @@ afterAll(async () => {
   await schedulerModule?.close()
   await app?.close()
   await pool.end()
+})
+
+describe('관리자 영상 분류', () => {
+  it('모델과 같은 결정도 저장하고, 새 관리자 결정이 최종 분류를 바꾼다', async () => {
+    const videoId = 'Cat_vid-001'
+    await insertSummarizedVideo(videoId, oldModel, [at(1)], undefined, { channel: otherChannelId })
+    const classificationRevisionId = await insertClassificationRevision(videoId, 'DEV')
+
+    await categoryService.updateVideoCategory(videoId, { category: 'DEV' })
+    const updated = await categoryService.updateVideoCategory(videoId, { category: 'WORK' })
+
+    expect(updated).toEqual({
+      videoId,
+      title: '합성 영상 제목',
+      channelTitle: '합성 다른 채널',
+      category: 'WORK',
+      source: 'admin',
+      modelClassification: {
+        category: 'DEV',
+        runnerUp: 'NEWS',
+        reason: '합성 분류 이유',
+        model: oldModel,
+        promptVersion: 'synthetic-v1',
+        createdAt: at(5).toISOString(),
+      },
+      decidedAt: expect.any(String),
+    })
+    expect(await categoryService.getCategoryList('WORK')).toEqual({
+      items: [updated],
+      nextCursor: null,
+    })
+    expect(await categoryService.getCategoryList('DEV')).toEqual({ items: [], nextCursor: null })
+    const { rows } = await pool.query(
+      `SELECT category, classification_revision_id::int AS "classificationRevisionId"
+       FROM catalog.category_decisions WHERE video_id = $1 ORDER BY id`,
+      [videoId],
+    )
+    expect(rows).toEqual([
+      { category: 'DEV', classificationRevisionId },
+      { category: 'WORK', classificationRevisionId },
+    ])
+  })
+
+  it('분류 필터는 최신 50편 밖까지 적용되고 none의 둘째 쪽이 누락 없이 이어진다', async () => {
+    const modeledId = 'Cat_vid-002'
+    const undecidedId = 'Cat_vid-003'
+    await insertSummarizedVideo(modeledId, oldModel, [at(1)])
+    await insertClassificationRevision(modeledId, 'UNCLASSIFIED')
+    await insertSummarizedVideo(undecidedId, oldModel, [at(2)])
+    for (let index = 0; index < 50; index++) {
+      await insertSummarizedVideo(feedVideoId(index), oldModel, [at(index < 2 ? 1.25 : 1.5)])
+    }
+    await pool.query(
+      `UPDATE pipeline.summary_revisions SET created_at = created_at + INTERVAL '1 microsecond'
+       WHERE video_id IN ($1, $2)`,
+      [feedVideoId(0), feedVideoId(1)],
+    )
+
+    const { items, nextCursor } = await categoryService.getCategoryList('none')
+    expect(items).toHaveLength(50)
+    expect(items.map(({ videoId }) => videoId)).toEqual([
+      undecidedId,
+      ...Array.from({ length: 49 }, (_, index) => feedVideoId(49 - index)),
+    ])
+    expect(items[0]).toMatchObject({
+      videoId: undecidedId,
+      category: null,
+      source: null,
+      modelClassification: null,
+      decidedAt: null,
+    })
+    const modeled = await categoryService.getCategoryList('UNCLASSIFIED')
+    expect(modeled.items).toHaveLength(1)
+    expect(modeled.items[0]).toMatchObject({
+      videoId: modeledId,
+      category: 'UNCLASSIFIED',
+      source: 'model',
+    })
+    expect(nextCursor).not.toBeNull()
+    const lastPage = await categoryService.getCategoryList('none', nextCursor ?? undefined)
+    expect(lastPage.items.map(({ videoId }) => videoId)).toEqual([feedVideoId(0)])
+    expect(lastPage.nextCursor).toBeNull()
+  })
 })
 
 describe('추천 지정', () => {
@@ -629,6 +716,28 @@ async function insertSummaryRevision(
       createdAt,
     ],
   )
+}
+
+async function insertClassificationRevision(
+  videoId: string,
+  category: ClassificationCategory,
+): Promise<number> {
+  const params = { videoId, classificationModel: oldModel }
+  const jobKey = classifyJobKey(params)
+  const createdAt = at(5)
+  await pool.query(
+    `INSERT INTO pipeline.jobs (job_key, kind, video_id, params, state, generation, attempt, updated_at)
+     VALUES ($1, 'classify', $2, $3, 'COMPLETED', 1, 1, $4)`,
+    [jobKey, videoId, params, createdAt],
+  )
+  const { rows } = await pool.query<{ id: number }>(
+    `INSERT INTO pipeline.classification_revisions
+       (job_key, generation, lease_epoch, video_id, model, prompt_version, category, runner_up, confidence, reason, digest, worker_id, created_at)
+     VALUES ($1, 1, 1, $2, $3, 'synthetic-v1', $4, 'NEWS', 'high', '합성 분류 이유', $5, 'worker-public', $6)
+     RETURNING id::int AS id`,
+    [jobKey, videoId, oldModel, category, 'a'.repeat(64), createdAt],
+  )
+  return rows[0].id
 }
 
 async function insertChannel(channel: string, title: string): Promise<void> {

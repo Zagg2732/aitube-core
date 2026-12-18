@@ -5,7 +5,8 @@ import { JOB_KEY_MAX_LENGTH } from './queue.js'
 export type JobKind = (typeof JOB_KINDS)[number]
 export type TranscribeJobParams = z.infer<typeof transcribeJobParamsSchema>
 export type SummarizeJobParams = z.infer<typeof summarizeJobParamsSchema>
-export type JobParams = TranscribeJobParams | SummarizeJobParams
+export type ClassifyJobParams = z.infer<typeof classifyJobParamsSchema>
+export type JobParams = TranscribeJobParams | SummarizeJobParams | ClassifyJobParams
 
 /** summarize job_key 입력: 전사 잡의 영상·whisper 모델과 요약 모델 */
 export interface SummarizeJobKeyInput {
@@ -14,7 +15,7 @@ export interface SummarizeJobKeyInput {
   summaryModel: string
 }
 
-export const JOB_KINDS = ['transcribe', 'summarize'] as const
+export const JOB_KINDS = ['transcribe', 'summarize', 'classify'] as const
 export const jobKindSchema = z.enum(JOB_KINDS)
 
 /** YouTube 영상 ID: 11자 [A-Za-z0-9_-] */
@@ -97,6 +98,11 @@ export const summarizeJobParamsSchema = z
     path: ['transcriptJobKey'],
   })
 
+export const classifyJobParamsSchema = z.strictObject({
+  videoId: videoIdSchema,
+  classificationModel: summaryModelSchema,
+})
+
 /**
  * 같은 영상·같은 모델의 전사 요청이 같은 키가 되는 결정적 job_key(BullMQ jobId로도 쓰므로 콜론 없음).
  * 검증된 파라미터만 받는다: 패턴상 videoId는 11자 고정이고 모델 이름에 콜론이 없어 키 ↔ (videoId, whisperModel)이 1:1이다.
@@ -116,4 +122,9 @@ export function transcribeJobKey(params: TranscribeJobParams): string {
  */
 export function summarizeJobKey(input: SummarizeJobKeyInput): string {
   return `${SUMMARIZE_JOB_KEY_PREFIX}${input.videoId}-${input.whisperModel}${SUMMARIZE_JOB_KEY_MODEL_SEPARATOR}${encodeURIComponent(input.summaryModel)}`
+}
+
+/** 영상 ID가 고정 길이라 모델과의 경계가 명확하고 인코딩한 모델 이름에 콜론이 없다. */
+export function classifyJobKey(params: ClassifyJobParams): string {
+  return `classify-${params.videoId}-${encodeURIComponent(params.classificationModel)}`
 }

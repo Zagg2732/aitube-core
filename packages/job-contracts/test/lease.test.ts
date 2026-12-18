@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   claimGrantedSchema,
   claimRequestSchema,
+  classifyJobKey,
   heartbeatRequestSchema,
   heartbeatResponseSchema,
   LEASE_REJECTION_STATUS,
@@ -58,6 +59,26 @@ describe('워커 lease 계약', () => {
     expect(claimGrantedSchema.safeParse({ ...summarize, input: reversed }).success).toBe(false)
     // 전사 잡은 입력을 받지 않는다(strict)
     expect(claimGrantedSchema.safeParse({ ...granted, input: summarize.input }).success).toBe(false)
+  })
+
+  it('classify granted는 분류 모델과 요약·관리자 예시 입력을 받는다', () => {
+    const classifyParams = { videoId: params.videoId, classificationModel: 'example/gemma:12b' }
+    const input = {
+      title: '제목',
+      description: '',
+      oneLine: '요약',
+      keyPoints: ['핵심'],
+      examples: [],
+    }
+    const classify = {
+      ...granted,
+      jobKey: classifyJobKey(classifyParams),
+      kind: 'classify',
+      params: classifyParams,
+      input,
+    }
+    expect(classify.jobKey).toBe('classify-Synth_vid-1-example%2Fgemma%3A12b')
+    expect(claimGrantedSchema.parse(classify)).toEqual(classify)
   })
 
   it('heartbeat 요청은 세대·epoch·43자 base64url 토큰만 받는다', () => {

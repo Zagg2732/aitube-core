@@ -13,8 +13,12 @@
 // - 404 not-found: 잡이 없다.
 import { createHash } from 'node:crypto'
 import { z } from 'zod'
+import { classificationResultSchema } from './classification.js'
+import type { JobKind } from './job.js'
 import { LEASE_TOKEN_PATTERN } from './lease.js'
 import { dispatchPayloadSchema } from './queue.js'
+import { summaryResultSchema } from './summary.js'
+import { transcriptResultSchema } from './transcript.js'
 
 export type CompleteRejection = (typeof COMPLETE_REJECTIONS)[keyof typeof COMPLETE_REJECTIONS]
 export type CompleteRequest = z.infer<typeof completeRequestSchema>
@@ -48,9 +52,16 @@ const generationSchema = dispatchPayloadSchema.shape.generation
 const leaseEpochSchema = z.number().int().min(1)
 const digestSchema = z.string().regex(DIGEST_PATTERN, 'digest는 SHA-256 hex 64자여야 합니다.')
 
+/** 서버가 잡 종류를 확인한 뒤 사용하는 결과 검증 계약. */
+export const jobResultSchemas = {
+  transcribe: transcriptResultSchema,
+  summarize: summaryResultSchema,
+  classify: classificationResultSchema,
+} satisfies Record<JobKind, z.ZodType>
+
 /**
  * complete 요청 본문: claim에서 받은 세대·epoch·토큰, result의 digest, result(잡 종류의 결과 계약 형태).
- * result의 종류별 검증(전사: transcriptResultSchema, 요약: summaryResultSchema)은 서버가 잡 종류를 확인한 뒤 한다.
+ * result의 종류별 검증은 서버가 잡 종류를 확인한 뒤 jobResultSchemas의 해당 스키마로 한다.
  */
 export const completeRequestSchema = z.strictObject({
   generation: generationSchema,

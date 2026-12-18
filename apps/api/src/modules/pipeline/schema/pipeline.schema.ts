@@ -4,15 +4,15 @@ import {
   JOB_FAILURE_KINDS,
   JOB_FAILURE_STAGES,
   JOB_KEY_MAX_LENGTH,
-  JOB_KINDS,
   type JobFailureKind,
   type JobFailureStage,
   type JobKind,
-  type JobParams,
   MODEL_NAME_MAX_LENGTH,
   type NormalizedSummary,
   type NormalizedTranscript,
   SUMMARY_MODEL_ENCODED_MAX_LENGTH,
+  type SummarizeJobParams,
+  type TranscribeJobParams,
 } from '@aitube/job-contracts'
 import { type SQL, type SQLWrapper, sql } from 'drizzle-orm'
 import {
@@ -31,6 +31,8 @@ import {
 } from 'drizzle-orm/pg-core'
 
 export type JobState = (typeof JOB_STATES)[number]
+export type PipelineJobKind = (typeof PIPELINE_JOB_KINDS)[number]
+type PipelineJobParams = TranscribeJobParams | SummarizeJobParams
 
 /** params CHECK가 대조하는 jobs 열 */
 interface JobParamsColumns {
@@ -38,6 +40,9 @@ interface JobParamsColumns {
   videoId: SQLWrapper
   params: SQLWrapper
 }
+
+// classify의 API 실행 경로와 저장 제약은 같은 변경에서 열어야 한다.
+const PIPELINE_JOB_KINDS = ['transcribe', 'summarize'] as const satisfies readonly JobKind[]
 
 export const pipelineSchema = pgSchema('pipeline')
 
@@ -77,9 +82,9 @@ export const jobs = pipelineSchema.table(
   'jobs',
   {
     jobKey: text('job_key').primaryKey(),
-    kind: text('kind').$type<JobKind>().notNull(),
+    kind: text('kind').$type<PipelineJobKind>().notNull(),
     videoId: text('video_id').notNull(),
-    params: jsonb('params').$type<JobParams>().notNull(),
+    params: jsonb('params').$type<PipelineJobParams>().notNull(),
     state: text('state').$type<JobState>().notNull().default('QUEUED'),
     generation: integer('generation').notNull().default(1),
     attempt: integer('attempt').notNull().default(0),
@@ -107,7 +112,7 @@ export const jobs = pipelineSchema.table(
       'jobs_job_key_check',
       sql`${table.jobKey} ~ '^[A-Za-z0-9._%-]+$' AND CHAR_LENGTH(${table.jobKey}) <= ${sql.raw(String(JOB_KEY_MAX_LENGTH))}`,
     ),
-    check('jobs_kind_check', sql`${table.kind} IN (${inList(JOB_KINDS)})`),
+    check('jobs_kind_check', sql`${table.kind} IN (${inList(PIPELINE_JOB_KINDS)})`),
     check('jobs_video_id_check', sql`${table.videoId} ~ '^[A-Za-z0-9_-]{11}$'`),
     check(
       'jobs_params_check',

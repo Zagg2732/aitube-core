@@ -8,6 +8,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync } from '
 import path from 'node:path'
 import {
   type ClaimGranted,
+  classifyJobKey,
   resultDigest,
   summarizeJobKey,
   transcribeJobKey,
@@ -171,8 +172,8 @@ describe('잡 실행기: 자식 프로세스 감독', () => {
     expect(received.cwdMode).toBe(0o700)
   })
 
-  it.each<ClaimGranted['kind']>(['transcribe', 'summarize'])(
-    '%s 잡의 자식은 IPC로 잡 필드(요약은 실행 입력까지)·작업 폴더·실행기 설정만 받고, 환경은 허용 목록만, Node 시작 옵션은 물려받지 않는다(감독 프로세스의 워커 토큰·Redis URL 미전달)',
+  it.each<ClaimGranted['kind']>(['transcribe', 'summarize', 'classify'])(
+    '%s 잡의 자식은 IPC로 잡 필드(요약·분류는 실행 입력까지)·작업 폴더·실행기 설정만 받고, 환경은 허용 목록만, Node 시작 옵션은 물려받지 않는다(감독 프로세스의 워커 토큰·Redis URL 미전달)',
     async (kind) => {
       const workerEnv = {
         ...validWorkerEnv(scratchRoot),
@@ -190,7 +191,7 @@ describe('잡 실행기: 자식 프로세스 감독', () => {
       expect(received.message).toEqual({
         kind: lease.kind,
         params: lease.params,
-        ...(lease.kind === 'summarize' && { input: summarizeInput }),
+        ...(lease.kind !== 'transcribe' && { input: lease.input }),
         videoId: lease.videoId,
         jobKey: lease.jobKey,
         outputDir: expect.any(String),
@@ -456,6 +457,17 @@ function createLease(
   }
   if (kind === 'transcribe') {
     return { ...base, jobKey: transcribeJobKey(transcribeParams), kind, params: transcribeParams }
+  }
+  if (kind === 'classify') {
+    const params = { videoId: base.videoId, classificationModel: 'synth-classify:1' }
+    const input = {
+      title: '합성 영상',
+      description: '',
+      oneLine: '합성 요약',
+      keyPoints: [],
+      examples: [],
+    }
+    return { ...base, jobKey: classifyJobKey(params), kind, params, input }
   }
   return {
     ...base,

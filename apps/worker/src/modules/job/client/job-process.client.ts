@@ -7,6 +7,8 @@ import path from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import {
   type ClaimGranted,
+  type ClassifyJobInput,
+  type ClassifyJobParams,
   HEARTBEAT_INTERVAL_DIVISOR,
   type JobFailureStage,
   PERMANENT_FAILURE_KINDS,
@@ -17,6 +19,7 @@ import {
   type TranscribeJobParams,
 } from '@aitube/job-contracts'
 import { Inject, Injectable, Logger, type OnModuleInit } from '@nestjs/common'
+import type { FailureKind } from 'yt2script'
 import type { WorkerConfig } from '../../../common/config/worker-config.js'
 import { WORKER_CONFIG } from '../../../common/config/worker-config.module.js'
 import type { JobRunner, JobRunOutcome } from '../job.service.js'
@@ -26,14 +29,18 @@ import { createJobScratchDir, prepareJobScratchRoot } from './job-scratch-dir.js
 import { killProcessTree } from './process-tree-kill.js'
 
 type ChildExit = [code: number | null, signal: NodeJS.Signals | null]
+type JobRunStage = JobFailureStage | 'classify'
+type Yt2scriptFailure = { kind: FailureKind | 'unsupported-job'; stage: JobFailureStage | null }
+type ClassificationFailure = { kind: 'summary-failed'; stage: 'classify' }
 
 /**
- * 부모 → 자식 IPC 메시지: 잡 실행에 필요한 값(요약 잡은 claim 응답의 실행 입력까지), 산출물을 쓸 작업 폴더(자식 cwd와 같다),
+ * 부모 → 자식 IPC 메시지: 잡 실행에 필요한 값(요약·분류 잡은 claim 응답의 실행 입력까지), 산출물을 쓸 작업 폴더(자식 cwd와 같다),
  * 실행기 설정(whisper 모델 폴더·오디오 캐시 폴더·요약 context 길이). lease 토큰·워커 토큰은 보내지 않는다
  */
 export type JobChildRequest = (
   | { kind: 'transcribe'; params: TranscribeJobParams }
   | { kind: 'summarize'; params: SummarizeJobParams; input: SummarizeJobInput }
+  | { kind: 'classify'; params: ClassifyJobParams; input: ClassifyJobInput }
 ) & {
   videoId: string
   jobKey: string
@@ -51,7 +58,7 @@ type JobChildResult = Record<string, unknown>
  * 오류 메시지·도구 args·stderr·경로는 싣지 않는다. 분류할 수 없는 오류는 이 메시지 없이 끝난다
  */
 export interface JobChildFailure {
-  failure: { kind: string; stage: JobFailureStage | null }
+  failure: Yt2scriptFailure | ClassificationFailure
 }
 
 /**
@@ -59,9 +66,9 @@ export interface JobChildFailure {
  * 단계 이름·경계 퍼센트·요청 순번·오디오 출처만 싣는다(경로·도구 출력·본문 없음). 고르는 규칙은 job-progress.ts
  */
 export type JobProgress =
-  | { type: 'stage'; stage: JobFailureStage }
+  | { type: 'stage'; stage: JobRunStage }
   | { type: 'percent'; stage: JobFailureStage; percent: number }
-  | { type: 'attempt'; stage: JobFailureStage; attempt: number; attempts: number }
+  | { type: 'attempt'; stage: JobRunStage; attempt: number; attempts: number }
   | { type: 'audio'; source: AudioSource }
 
 /** 오디오를 어디서 얻었는지: 로컬 캐시 적중 또는 yt-dlp 다운로드 */
@@ -214,8 +221,8 @@ export class ChildProcessJobRunner implements JobRunner, OnModuleInit {
     const request = {
       kind: lease.kind,
       params: lease.params,
-      // 요약 잡만 실행 입력이 있다(transcribe의 undefined는 IPC JSON 직렬화에서 빠진다)
-      input: lease.kind === 'summarize' ? lease.input : undefined,
+      // 전사 잡의 undefined는 IPC JSON 직렬화에서 빠진다.
+      input: lease.kind === 'transcribe' ? undefined : lease.input,
       videoId: lease.videoId,
       jobKey: lease.jobKey,
       outputDir,
@@ -266,9 +273,7 @@ export class ChildProcessJobRunner implements JobRunner, OnModuleInit {
     if (code !== 0) {
       // 0이 아닌 종료의 메시지는 자식이 보낸 실패 kind·단계다(코드 0일 때만 결과 객체)
       const failure = (message as JobChildFailure | undefined)?.failure
-      if (failure && isPermanentFailureKind(failure.kind)) {
-        return { failure: { kind: failure.kind, stage: failure.stage } }
-      }
+      if (failure && isPermanentFailure(failure)) return { failure }
       const detail = failure ? ` kind=${failure.kind} stage=${failure.stage ?? '없음'}` : ''
       this.#logger.warn(`${label}: 자식 종료(코드 ${code}, 신호 ${exitSignal})${detail}`)
       throw new Error(`${label}: 자식이 코드 ${code}, 신호 ${exitSignal}로 끝남`)
@@ -418,6 +423,6 @@ function describeFailResult(result: FailFailure): string {
 }
 
 /** 다시 실행해도 같은 결과인 실패인지(계약의 영구 실패 kind) */
-function isPermanentFailureKind(kind: string): kind is PermanentFailureKind {
-  return (PERMANENT_FAILURE_KINDS as readonly string[]).includes(kind)
+function isPermanentFailure(failure: JobChildFailure['failure']): failure is PermanentFailure {
+  return (PERMANENT_FAILURE_KINDS as readonly string[]).includes(failure.kind)
 }

@@ -1,13 +1,15 @@
 // 잡 자식 진입점(빌드된 dist job-child.js)의 yt2script 실행기: 실행하지 않는 잡과 yt2script 처리 실패는
 // 결과 없이 실패 kind·단계 메시지만 IPC로 보내고 0이 아닌 코드로 끝나며(영구 실패인지는 부모가 정한다), 실패 로그에는 kind·stage만 싣는다.
 // 외부 도구를 쓰지 않게 자식 PATH는 빈 폴더이고 모델 폴더는 빈 임시 폴더다(실제 전사·요약은 test/engine).
-// 요약 잡은 yt2script 기본 Ollama 주소(루프백)에 모델 목록만 묻는다. 합성 모델 이름이라 Ollama가 있어도 없어도 모델 확인에서 끝난다.
+// 요약·분류 잡의 Ollama 요청은 preload의 가짜 fetch가 응답한다.
 import { fork } from 'node:child_process'
 import { once } from 'node:events'
 import { mkdirSync } from 'node:fs'
 import path from 'node:path'
-import { transcribeJobKey } from '@aitube/job-contracts'
+import { pathToFileURL } from 'node:url'
+import { classifyJobKey, transcribeJobKey } from '@aitube/job-contracts'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { PROMPT_VERSION } from '../../../src/modules/job/client/classification-prompt.js'
 import {
   DEFAULT_JOB_CHILD_ENTRY,
   type JobChildRequest,
@@ -26,6 +28,19 @@ const SEND_PROGRESS_CLOSED_FIXTURE = path.resolve(
   import.meta.dirname,
   '../../fixtures/send-progress-closed.fixture.mjs',
 )
+const OLLAMA_FETCH_FIXTURE = path.resolve(
+  import.meta.dirname,
+  '../../fixtures/ollama-fetch.fixture.mjs',
+)
+const CLASSIFY_PARAMS = { videoId: VIDEO_ID, classificationModel: 'classify-fixture:1' }
+const CLASSIFICATION = {
+  model: CLASSIFY_PARAMS.classificationModel,
+  promptVersion: PROMPT_VERSION,
+  category: 'DEV',
+  runnerUp: 'WORK',
+  confidence: 'mid',
+  reason: '에이전트 구현 흐름을 실습한다.',
+}
 const FAILURE_LOG_PATTERN = /kind=[a-z-]+, stage=[a-z-]+/
 const KIND_LOG_PATTERN = /kind=[a-z-]+/
 /** 요약 실행 입력의 합성 제목·문장: 실패 로그에 나오면 안 된다 */
@@ -76,6 +91,28 @@ describe('잡 자식: yt2script 실행기', () => {
   })
 })
 
+describe('잡 자식: classify 실행기', () => {
+  it.each([
+    ['정상 응답', 0, 1],
+    ['형식 오류 뒤 정상 응답', 1, 2],
+  ])('%s이면 결과와 시도 횟수를 보낸다', async (_label, invalidAttempts, attempts) => {
+    const run = await runChild(createRequest('classify', 'large-v3'), invalidAttempts)
+    expect(run.code).toBe(0)
+    expect(run.messages.at(-1)).toEqual({ ...CLASSIFICATION, attempts })
+  })
+
+  it('형식 오류가 세 번이면 결과 없이 실패 kind·단계를 보내고 종료한다', async () => {
+    // 네 번째 응답부터는 맞는 형식이므로 상한을 넘겨 계속하면 잘못 성공한다.
+    const run = await runChild(createRequest('classify', 'large-v3'), 3)
+    expect(run.code).toBe(1)
+    expect(run.messages.at(-1)).toEqual({ failure: { kind: 'summary-failed', stage: 'classify' } })
+    expect(run.messages).toContainEqual({
+      progress: { type: 'attempt', stage: 'classify', attempt: 3, attempts: 3 },
+    })
+    expect(run.stderr).not.toContain(SYNTH_TITLE)
+  })
+})
+
 describe('잡 자식: 진행 전송', () => {
   it('IPC 채널이 닫힌 뒤의 진행 전송은 버리고 자식을 죽이지 않는다', async () => {
     const child = fork(SEND_PROGRESS_CLOSED_FIXTURE, [], {
@@ -106,6 +143,29 @@ function createRequest(kind: JobChildRequest['kind'], whisperModel: string): Job
   if (kind === 'transcribe') {
     return { ...common, kind, jobKey: transcribeJobKey(transcribeParams), params: transcribeParams }
   }
+  if (kind === 'classify') {
+    return {
+      ...common,
+      kind,
+      jobKey: classifyJobKey(CLASSIFY_PARAMS),
+      params: CLASSIFY_PARAMS,
+      input: {
+        title: SYNTH_TITLE,
+        description: '합성 설명',
+        oneLine: '합성 요약',
+        keyPoints: ['합성 핵심 포인트'],
+        examples: [
+          {
+            title: '합성 관리자 예시',
+            description: '합성 예시 설명',
+            oneLine: '합성 예시 요약',
+            keyPoints: ['합성 예시 핵심 포인트'],
+            category: 'WORK',
+          },
+        ],
+      },
+    }
+  }
   const params = {
     videoId: VIDEO_ID,
     transcriptJobKey: transcribeJobKey(transcribeParams),
@@ -116,11 +176,16 @@ function createRequest(kind: JobChildRequest['kind'], whisperModel: string): Job
 }
 
 /** 빌드된 자식을 띄워 요청 하나를 보내고 종료 코드·stderr·받은 메시지를 모은다 */
-async function runChild(request: JobChildRequest): Promise<ChildRun> {
+async function runChild(request: JobChildRequest, invalidAttempts = 0): Promise<ChildRun> {
   const child = fork(DEFAULT_JOB_CHILD_ENTRY, [], {
     cwd: dir,
-    env: { PATH: path.join(dir, 'empty-path'), HOME: dir, TMPDIR: dir },
-    execArgv: [],
+    env: {
+      PATH: path.join(dir, 'empty-path'),
+      HOME: dir,
+      TMPDIR: dir,
+      OLLAMA_FIXTURE_INVALID_ATTEMPTS: String(invalidAttempts),
+    },
+    execArgv: ['--import', pathToFileURL(OLLAMA_FETCH_FIXTURE).href],
     stdio: ['ignore', 'ignore', 'pipe', 'ipc'],
   })
   const messages: unknown[] = []

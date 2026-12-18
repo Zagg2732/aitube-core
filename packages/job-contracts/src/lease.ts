@@ -14,7 +14,13 @@
 // heartbeat 권장 간격: lease TTL의 1/3(기본 TTL 60초 → 20초). 한 번 놓쳐도 다음 heartbeat가 만료 전에 도착한다.
 // lease는 절대 기한(deadlineAt)을 넘겨 연장되지 않는다: leaseExpiresAt = MIN(now + TTL, deadlineAt).
 import { z } from 'zod'
-import { summarizeJobParamsSchema, transcribeJobParamsSchema, VIDEO_ID_PATTERN } from './job.js'
+import { classifyJobInputSchema } from './classification.js'
+import {
+  classifyJobParamsSchema,
+  summarizeJobParamsSchema,
+  transcribeJobParamsSchema,
+  VIDEO_ID_PATTERN,
+} from './job.js'
 import { dispatchPayloadSchema } from './queue.js'
 import { transcriptSegmentSchema } from './transcript.js'
 
@@ -88,7 +94,7 @@ export const summarizeJobInputSchema = z.strictObject({
   segments: z.array(transcriptSegmentSchema),
 })
 
-/** 200 granted 응답: 잡 종류별 파라미터(요약은 실행 입력까지)를 함께 준다(워커는 DB를 읽지 않는다) */
+/** 200 granted 응답: 잡 종류별 파라미터(요약·분류는 실행 입력까지)를 함께 준다(워커는 DB를 읽지 않는다) */
 export const claimGrantedSchema = z.discriminatedUnion('kind', [
   z.strictObject({
     ...grantedBase,
@@ -100,6 +106,12 @@ export const claimGrantedSchema = z.discriminatedUnion('kind', [
     kind: z.literal('summarize'),
     params: summarizeJobParamsSchema,
     input: summarizeJobInputSchema,
+  }),
+  z.strictObject({
+    ...grantedBase,
+    kind: z.literal('classify'),
+    params: classifyJobParamsSchema,
+    input: classifyJobInputSchema,
   }),
 ])
 

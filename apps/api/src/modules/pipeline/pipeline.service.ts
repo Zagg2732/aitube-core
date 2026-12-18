@@ -25,7 +25,6 @@ import {
   type FailReceipt,
   type FailRejection,
   type HeartbeatResponse,
-  type JobKind,
   LEASE_REJECTION_STATUS,
   LEASE_REJECTIONS,
   type LeaseRejectionBody,
@@ -118,6 +117,7 @@ import {
   PipelineRepository,
 } from './repository/pipeline.repository.js'
 import { PipelineSettingsRepository } from './repository/pipeline-settings.repository.js'
+import type { PipelineJobKind } from './schema/pipeline.schema.js'
 
 type ClaimRejection = Exclude<ClaimDecision, { outcome: 'granted' }>
 type HeartbeatRejection = Exclude<HeartbeatDecision, { outcome: 'extended' }>
@@ -906,7 +906,9 @@ export class PipelineCompletionService {
       this.#logger.warn(`complete 거절(digest-invalid): ${context}`)
       throw createCompleteRejectionError('digest-invalid')
     }
-    const kind: JobKind = jobKey.startsWith(SUMMARIZE_JOB_KEY_PREFIX) ? 'summarize' : 'transcribe'
+    const kind: PipelineJobKind = jobKey.startsWith(SUMMARIZE_JOB_KEY_PREFIX)
+      ? 'summarize'
+      : 'transcribe'
     const parsed = parseResult(kind, body.result)
     const repetition =
       'transcript' in parsed ? findTranscriptRepetition(parsed.transcript.segments) : null
@@ -1129,7 +1131,7 @@ function createLeaseRejectionError(body: LeaseRejectionBody): HttpException {
 }
 
 /** 잡 종류의 결과 계약으로 파싱하고 정규화한다 */
-function parseResult(kind: JobKind, result: Record<string, unknown>): ParsedResult {
+function parseResult(kind: PipelineJobKind, result: Record<string, unknown>): ParsedResult {
   if (kind === 'summarize') {
     const parsed = summaryResultSchema.safeParse(result)
     return parsed.success
@@ -1254,7 +1256,7 @@ function createFailRejectionError(reason: FailRejection): HttpException {
 
 /** 승인 로그의 후속 잡 표시(transcribe만 후속 summarize 잡을 만든다). 반복은 구간 시각·횟수만 싣는다(전사 문장 없음) */
 function describeFollowUp(
-  kind: JobKind,
+  kind: PipelineJobKind,
   isFollowUpQueued: boolean,
   repetition: TranscriptRepetition | null,
 ): string {

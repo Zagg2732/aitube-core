@@ -40,7 +40,7 @@ interface AdminRequest {
 export class CatalogController {
   constructor(private readonly catalogService: CatalogService) {}
 
-  /** 공개 목록 한 쪽(요약 시각 최신순 20건, 다음 쪽은 nextCursor) */
+  /** 공개 목록 한 쪽(업로드 날짜(서울 일) 최신순, 같은 날은 조회수 많은 순 20건, 다음 쪽은 nextCursor) */
   @Get()
   getVideoList(@Query() query: PublicVideoListQuery): Promise<PublicVideoListResponse> {
     return this.catalogService.getVideoList(query.cursor, query.category)

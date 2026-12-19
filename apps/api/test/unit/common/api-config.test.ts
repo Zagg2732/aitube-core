@@ -212,6 +212,9 @@ describe('Redis·relay·reconciler 설정', () => {
       { REDIS_URL: 'http://:synthetic-secret@h.invalid' },
       'REDIS_URL은 redis:// 또는 rediss:// URL이어야 합니다.',
     ],
+    ...['redis://', 'redis://:synthetic-secret@', 'REDIS://:synthetic-secret@h.invalid:6379'].map(
+      (url) => [{ REDIS_URL: url }, 'REDIS_URL은 redis:// 또는 rediss:// URL이어야 합니다.'],
+    ),
     [
       { REDIS_URL: secretUrl, REDIS_COMMAND_TIMEOUT_MS: '99' },
       'REDIS_COMMAND_TIMEOUT_MS는 100~60000 사이의 정수여야 합니다.',

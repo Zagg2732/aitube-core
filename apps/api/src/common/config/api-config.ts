@@ -86,7 +86,6 @@ export const DEFAULT_MONGODB_URI =
 const DEFAULT_DATABASE_POOL_MAX: Readonly<Record<Role, number>> = { api: 10, jobs: 2 }
 const DATABASE_POOL_MAX_RANGE: IntRange = [1, 100]
 
-const REDIS_URL_PATTERN = /^rediss?:\/\/\S+$/
 const DEFAULT_REDIS_COMMAND_TIMEOUT_MS = 5000
 const REDIS_COMMAND_TIMEOUT_RANGE: IntRange = [100, 60_000]
 
@@ -152,7 +151,10 @@ export function readDatabaseConfig(env: Env = process.env): DatabaseConfig {
 export function readRedisConfig(env: Env = process.env): RedisConfig {
   const url = env.REDIS_URL?.trim()
   if (!url) throw new ApiConfigError('REDIS_URL이 없습니다(jobs 역할은 Redis 설정이 필수).')
-  if (!REDIS_URL_PATTERN.test(url)) {
+  // ioredis는 파싱 못 한 URL을 원문(비밀번호 포함)을 담은 TypeError로 던지므로 여기서 먼저 거른다(워커와 같은 규칙).
+  // 원문 소문자 rediss://일 때만 TLS를 켜므로 스킴은 원문 그대로 비교한다.
+  const hasScheme = url.startsWith('redis://') || url.startsWith('rediss://')
+  if (!hasScheme || !URL.parse(url)?.hostname) {
     throw new ApiConfigError('REDIS_URL은 redis:// 또는 rediss:// URL이어야 합니다.')
   }
   const commandTimeoutMs = readIntInRange(

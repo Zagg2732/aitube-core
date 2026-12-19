@@ -1,10 +1,17 @@
 import type { PublicVideoListItem } from '@aitube/contracts'
 import { describe, expect, it } from 'vitest'
 import {
+  findNextSectionStart,
+  findPreviousSectionStart,
+  findSectionIndexAt,
   isMissingVideo,
   parseStartSecond,
   pickSameCategoryVideos,
+  toDetailTimeline,
 } from '../../../src/features/public-video/model/video-detail'
+
+// 구간 시작: 10·40·100·130초(앞 구간 길이 중앙값 30초 → 임시 꼬리는 최소값 45초)
+const DETAILS = [130, 10, 100, 40].map((startSec) => ({ startSec, content: `${startSec}초 내용` }))
 
 describe('parseStartSecond', () => {
   it.each([
@@ -52,6 +59,81 @@ describe('isMissingVideo', () => {
     ['성공', { ok: true, body: {} }, false],
   ] as const)('상세 응답 %s → 없는 영상 화면 %s', (_label, result, expected) => {
     expect(isMissingVideo(result)).toBe(expected)
+  })
+})
+
+describe('toDetailTimeline', () => {
+  it('영상 길이를 모르면 시각순으로 정렬하고 마지막 구간 끝을 임시로 계산한다', () => {
+    const timeline = toDetailTimeline(DETAILS, null)
+
+    expect(timeline.isProvisional).toBe(true)
+    expect(timeline.endSec).toBe(175)
+    expect(timeline.sections.map((section) => [section.startSec, section.endSec])).toEqual([
+      [10, 40],
+      [40, 100],
+      [100, 130],
+      [130, 175],
+    ])
+    expect(timeline.sections[0].content).toBe('10초 내용')
+  })
+
+  it('영상 길이를 알면 마지막 구간 끝은 영상 길이다', () => {
+    const timeline = toDetailTimeline(DETAILS, 989.5)
+
+    expect(timeline.isProvisional).toBe(false)
+    expect(timeline.endSec).toBe(989.5)
+    expect(timeline.sections.at(-1)).toMatchObject({ startSec: 130, endSec: 989.5 })
+  })
+})
+
+describe('findSectionIndexAt', () => {
+  const timeline = toDetailTimeline(DETAILS, 300)
+
+  it.each([
+    [0, null],
+    [9.7, null],
+    [9.8, 0],
+    [10, 0],
+    [39.9, 1],
+    [40, 1],
+    [99, 1],
+    [130, 3],
+    [500, 3],
+  ])('%d초의 지금 구간은 %j(첫 구간 앞은 null, 시작 0.25초 전부터 그 구간)', (atSec, expected) => {
+    expect(findSectionIndexAt(timeline, atSec)).toBe(expected)
+  })
+})
+
+describe('findPreviousSectionStart', () => {
+  const timeline = toDetailTimeline(DETAILS, 300)
+
+  it.each([
+    ['도입 중이면 영상 처음', 5, 0],
+    ['첫 구간 3초 안이면 영상 처음', 12, 0],
+    ['첫 구간 3초가 지났으면 첫 구간 처음', 20, 10],
+    ['구간 3초 안이면 앞 구간 처음', 102, 40],
+    ['구간 3초가 지났으면 지금 구간 처음', 110, 100],
+  ])('%s', (_label, atSec, expected) => {
+    expect(findPreviousSectionStart(timeline, atSec)).toBe(expected)
+  })
+
+  it('이미 영상 처음이면 없다', () => {
+    expect(findPreviousSectionStart(timeline, 0)).toBeNull()
+  })
+})
+
+describe('findNextSectionStart', () => {
+  const timeline = toDetailTimeline(DETAILS, 300)
+
+  it.each([
+    ['도입 중이면 첫 구간', 0, 10],
+    ['구간 중이면 다음 구간', 50, 100],
+  ])('%s', (_label, atSec, expected) => {
+    expect(findNextSectionStart(timeline, atSec)).toBe(expected)
+  })
+
+  it('마지막 구간이면 없다', () => {
+    expect(findNextSectionStart(timeline, 200)).toBeNull()
   })
 })
 

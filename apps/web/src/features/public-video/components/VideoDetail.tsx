@@ -1,17 +1,12 @@
 import type { PublicVideoDetail, PublicVideoListResponse } from '@aitube/contracts'
-import Link from 'next/link'
+import type { ReactNode } from 'react'
 import type { ApiResult } from '@/lib/public-api-client'
 import type { TabCategory } from '../model/category'
 import { toFeedHref } from '../model/feed-page'
 import {
   countKeyScenes,
-  type DetailSection,
-  formatSectionLength,
-  formatTimestamp,
   pickSameCategoryVideos,
-  toDetailSections,
-  toPlayerSrc,
-  toVideoTimeHref,
+  toSceneStartSeconds,
   toWatchUrl,
 } from '../model/video-detail'
 import {
@@ -25,8 +20,15 @@ import { CategoryBadge } from './CategoryBadge'
 import { CategoryStrip } from './CategoryStrip'
 import { CountValue } from './CountValue'
 import { DetailBody } from './DetailBody'
+import { FollowToggle } from './FollowToggle'
 import { PublishedDate } from './PublishedDate'
 import { SameCategoryVideos } from './SameCategoryVideos'
+import { SectionList } from './SectionList'
+import { SectionStepButtons } from './SectionStepButtons'
+import { SegmentTimeline } from './SegmentTimeline'
+import { VideoDurationText } from './VideoDurationText'
+import { WatchPlayer } from './WatchPlayer'
+import { WatchProvider } from './WatchProvider'
 
 /** 같은 분류 목록 조회. 탭에 없는 분류(ETC) 영상이면 부르지 않는다(null) */
 interface SameCategoryLookup {
@@ -49,34 +51,41 @@ interface DetailHeadProps {
 
 interface WatchStageProps {
   video: PublicVideoDetail
-  title: string
-  startSec: number | undefined
-  sections: DetailSection[]
+  hasSections: boolean
 }
 
-interface SectionListProps {
-  videoId: string
-  sections: DetailSection[]
+interface SectionsAsideProps {
+  /** 구간 수. 짧은 상세면 null(빈 값 표시) */
+  count: number | null
+  /** 제목 오른쪽 조작(재생 따라가기) */
+  headerAction?: ReactNode
+  children: ReactNode
 }
 
-interface PlayerProps {
-  videoId: string
-  title: string
-  startSec: number | undefined
-}
-
-/** 공개 상세: 분류 띠 → 머리 → 재생 무대 → 본문 → 같은 분류 다른 영상. 상세 구간이 없으면 짧은 상세 */
+/**
+ * 공개 상세: 분류 띠 → 머리 → 재생 무대 → 본문 → 같은 분류 다른 영상. 상세 구간이 없으면 짧은 상세(플레이어만).
+ * 정적 내용은 서버에서 그리고, 플레이어·타임라인·지금 구간 강조는 WatchProvider 아래 클라이언트 잎이 맡는다
+ */
 export function VideoDetail({ video, startSec, sameCategory }: VideoDetailProps) {
   const category = sameCategory?.category ?? null
-  const sections = toDetailSections(video.details)
-  const hasSections = sections.length > 0
+  const hasSections = video.details.length > 0
   const title = video.title ?? NO_TITLE
   return (
     <>
       <CategoryStrip current={null} videoCategory={category} />
-      <DetailHead video={video} category={category} hasSections={hasSections} />
-      <WatchStage video={video} title={title} startSec={startSec} sections={sections} />
-      {hasSections && <DetailBody video={video} />}
+      <WatchProvider
+        // 다른 영상으로 옮기면 플레이어·재생 상태를 새로 만든다
+        key={video.videoId}
+        videoId={video.videoId}
+        title={title}
+        startSec={startSec}
+        details={video.details}
+        sceneStartSecs={toSceneStartSeconds(video.watchPoints)}
+      >
+        <DetailHead video={video} category={category} hasSections={hasSections} />
+        <WatchStage video={video} hasSections={hasSections} />
+        {hasSections && <DetailBody video={video} />}
+      </WatchProvider>
       {sameCategory?.result.ok && (
         <SameCategoryVideos
           category={sameCategory.category}
@@ -145,104 +154,83 @@ function DetailHead({ video, category, hasSections }: DetailHeadProps) {
         <p className="mt-2 mb-0 text-[13px] text-mute">
           <b className="mr-1 bg-ink px-1.5 py-px text-paper">AI 요약</b>
           <time dateTime={summarizedDate.isoDate}>{summarizedDate.dotDate}</time> 생성
+          {hasSections && (
+            <>
+              {' · 영상 길이 '}
+              <VideoDurationText />
+            </>
+          )}
         </p>
       )}
     </section>
   )
 }
 
-/** 숯색 재생 무대: 왼쪽 플레이어, 오른쪽 시간대별 상세(없으면 짧은 상세 안내와 원본 링크) */
-function WatchStage({ video, title, startSec, sections }: WatchStageProps) {
-  const hasSections = sections.length > 0
+/**
+ * 숯색 재생 무대. 상세가 있으면 플레이어 | 시간대별 상세, 아래 칸 타임라인·J/K(좁은 화면은 플레이어 → 타임라인 → 조작 → 목록).
+ * 없으면 플레이어와 짧은 상세 안내·원본 링크
+ */
+function WatchStage({ video, hasSections }: WatchStageProps) {
   return (
     <section
       aria-label={hasSections ? '영상과 시간대별 상세' : '영상'}
       className="bg-stage text-on-stage theme-dark:shadow-[0_1px_0_#3a3c41,0_-1px_0_#3a3c41] [&_:focus-visible]:outline-accent!"
     >
-      <div className="mx-auto grid max-w-page grid-cols-[minmax(0,8fr)_minmax(0,4fr)] gap-x-6 px-gutter pt-6 pb-10 max-lg:grid-cols-1 max-lg:pt-0">
-        <Player videoId={video.videoId} title={title} startSec={startSec} />
-        <aside
-          aria-labelledby="sections-title"
-          className="relative min-h-[240px] data-short:min-h-0 max-lg:mt-10 max-lg:min-h-0"
-          data-short={hasSections ? undefined : ''}
-        >
-          <div className="flex items-baseline justify-between gap-2 border-on-stage border-b-2 pb-2">
-            <h2
-              id="sections-title"
-              className="m-0 font-black text-[22px] leading-[1.6] tracking-[-0.04em]"
-            >
-              시간대별 상세
-              <span className="ml-1.5 font-num text-accent">
-                {hasSections ? sections.length : EMPTY_VALUE}
-              </span>
-            </h2>
-          </div>
-          {hasSections ? (
-            <SectionList videoId={video.videoId} sections={sections} />
-          ) : (
-            <>
-              <p className="my-4 text-[16px] text-on-stage leading-[1.6]">
-                이 영상은 <b className="text-accent">한 줄 요약</b>만 있습니다. 시간대별 상세와 핵심
-                장면은 아직 정리되지 않았습니다.
-              </p>
-              <p className="m-0">
-                <a
-                  href={toWatchUrl(video.videoId)}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-block bg-accent px-4 py-2.5 font-black text-on-accent hover:bg-on-stage hover:text-stage"
-                >
-                  YouTube에서 원본 보기 ↗
-                </a>
-              </p>
-            </>
-          )}
-        </aside>
+      <div
+        className="mx-auto grid max-w-page grid-cols-[minmax(0,8fr)_minmax(0,4fr)] gap-x-6 px-gutter pt-6 pb-10 data-sections:[grid-template-areas:'frame_side'_'time_time'_'ctrl_ctrl'] not-data-sections:[grid-template-areas:'frame_side'] max-lg:grid-cols-1 max-lg:pt-0 max-lg:data-sections:[grid-template-areas:'frame'_'time'_'ctrl'_'side'] max-lg:not-data-sections:[grid-template-areas:'frame'_'side']"
+        data-sections={hasSections ? '' : undefined}
+      >
+        <WatchPlayer />
+        {hasSections ? (
+          <>
+            <SectionsAside count={video.details.length} headerAction={<FollowToggle />}>
+              <SectionList />
+            </SectionsAside>
+            <SegmentTimeline />
+            <SectionStepButtons />
+          </>
+        ) : (
+          <SectionsAside count={null}>
+            <p className="my-4 text-[16px] text-on-stage leading-[1.6]">
+              이 영상은 <b className="text-accent">한 줄 요약</b>만 있습니다. 시간대별 상세와 핵심
+              장면은 아직 정리되지 않았습니다.
+            </p>
+            <p className="m-0">
+              <a
+                href={toWatchUrl(video.videoId)}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-block bg-accent px-4 py-2.5 font-black text-on-accent hover:bg-on-stage hover:text-stage"
+              >
+                YouTube에서 원본 보기 ↗
+              </a>
+            </p>
+          </SectionsAside>
+        )}
       </div>
     </section>
   )
 }
 
-/** 자동재생 없는 임베드. 좁은 화면에서는 화면 위에 붙어 아래 목록을 보는 동안 남는다 */
-function Player({ videoId, title, startSec }: PlayerProps) {
+/** "시간대별 상세" 칸: 제목·구간 수·제목 옆 조작 + 내용. 상세가 있으면 플레이어 높이 안에서 목록이 스크롤한다 */
+function SectionsAside({ count, headerAction, children }: SectionsAsideProps) {
   return (
-    <div className="relative aspect-video min-h-[200px] min-w-[200px] bg-black max-lg:sticky max-lg:top-0 max-lg:z-5 max-lg:-mx-gutter">
-      <iframe
-        src={toPlayerSrc(videoId, startSec)}
-        title={`${title} — YouTube 플레이어`}
-        allow="encrypted-media; picture-in-picture; fullscreen"
-        allowFullScreen
-        referrerPolicy="strict-origin-when-cross-origin"
-        className="absolute inset-0 size-full border-0"
-      />
-    </div>
-  )
-}
-
-/** 구간 = 시작 시각 + 길이 + 내용. 누르면 그 시각부터 여는 링크. 넓은 화면에서는 플레이어 높이 안에서 스크롤한다 */
-function SectionList({ videoId, sections }: SectionListProps) {
-  return (
-    <div className="absolute inset-x-0 top-[46px] bottom-0 overflow-y-auto overscroll-contain [scrollbar-color:#55575c_transparent] [scrollbar-width:thin] max-lg:static">
-      <ol className="m-0 list-none p-0">
-        {sections.map((section) => (
-          <li key={section.startSec} className="border-[#44464b] border-b">
-            <Link
-              href={toVideoTimeHref(videoId, section.startSec)}
-              className="group grid grid-cols-[64px_minmax(0,1fr)] gap-2 py-2.5 pr-2 text-[15px] leading-normal"
-            >
-              <span className="font-extrabold font-num text-[20px] text-on-stage-mute tabular-nums leading-[1.1] group-hover:text-accent">
-                {formatTimestamp(section.startSec)}
-                {section.lengthSec !== null && (
-                  <small className="mt-[3px] block font-body font-bold text-[11px]">
-                    {formatSectionLength(section.lengthSec)}
-                  </small>
-                )}
-              </span>
-              <span>{section.content}</span>
-            </Link>
-          </li>
-        ))}
-      </ol>
-    </div>
+    <aside
+      aria-labelledby="sections-title"
+      className="relative min-h-[240px] [grid-area:side] data-short:min-h-0 max-lg:mt-10 max-lg:min-h-0"
+      data-short={count === null ? '' : undefined}
+    >
+      <div className="flex items-baseline justify-between gap-2 border-on-stage border-b-2 pb-2">
+        <h2
+          id="sections-title"
+          className="m-0 font-black text-[22px] leading-[1.6] tracking-[-0.04em]"
+        >
+          시간대별 상세
+          <span className="ml-1.5 font-num text-accent">{count ?? EMPTY_VALUE}</span>
+        </h2>
+        {headerAction}
+      </div>
+      {children}
+    </aside>
   )
 }

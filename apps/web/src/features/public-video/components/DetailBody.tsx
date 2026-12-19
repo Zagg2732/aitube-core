@@ -1,6 +1,6 @@
 import type { PublicSummaryWatchPoint, PublicVideoDetail } from '@aitube/contracts'
-import Link from 'next/link'
-import { formatTimestamp, sortScenes, toVideoTimeHref, toWatchUrl } from '../model/video-detail'
+import { formatTimestamp, sortScenes, toWatchUrl } from '../model/video-detail'
+import { SeekLink } from './SeekLink'
 
 interface DetailBodyProps {
   video: PublicVideoDetail
@@ -18,7 +18,6 @@ interface TechBlockProps {
 }
 
 interface WatchPointCardProps {
-  videoId: string
   watchPoint: PublicSummaryWatchPoint
   order: number
 }
@@ -66,7 +65,6 @@ export function DetailBody({ video }: DetailBodyProps) {
                 <WatchPointCard
                   // biome-ignore lint/suspicious/noArrayIndexKey: 추천 대상은 순서가 정해진 고정 목록이다
                   key={index}
-                  videoId={video.videoId}
                   watchPoint={watchPoint}
                   order={index + 1}
                 />
@@ -153,8 +151,8 @@ function TechBlock({ aiTech, generalTech }: TechBlockProps) {
   )
 }
 
-/** 추천 대상 하나: 대상·이유·장면(시각순, 누르면 그 시각부터 여는 링크) */
-function WatchPointCard({ videoId, watchPoint, order }: WatchPointCardProps) {
+/** 추천 대상 하나: 대상·이유·장면(시각순, 누르면 페이지 이동 없이 그 시각부터 재생) */
+function WatchPointCard({ watchPoint, order }: WatchPointCardProps) {
   return (
     <article className="border-2 border-ink bg-card p-6 max-sm:p-4">
       <div className="mb-2 flex items-baseline justify-between gap-4">
@@ -170,15 +168,15 @@ function WatchPointCard({ videoId, watchPoint, order }: WatchPointCardProps) {
         <ul className="m-0 grid list-none gap-2 p-0">
           {sortScenes(watchPoint.scenes).map((scene) => (
             <li key={`${scene.startSec}-${scene.description}`}>
-              <Link
-                href={toVideoTimeHref(videoId, scene.startSec)}
+              <SeekLink
+                startSec={scene.startSec}
                 className="group grid grid-cols-[84px_minmax(0,1fr)] items-baseline gap-2 border-2 border-ink px-3 py-2 hover:bg-ink hover:text-paper max-sm:grid-cols-[64px_minmax(0,1fr)]"
               >
                 <span className="font-extrabold font-num text-[20px] text-accent-ink tabular-nums leading-none group-hover:text-accent">
                   {formatTimestamp(scene.startSec)}
                 </span>
                 <span className="font-bold text-[14px] leading-[1.45]">{scene.description}</span>
-              </Link>
+              </SeekLink>
             </li>
           ))}
         </ul>

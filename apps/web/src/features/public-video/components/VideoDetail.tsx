@@ -6,7 +6,7 @@ import { toFeedHref } from '../model/feed-page'
 import {
   countKeyScenes,
   pickSameCategoryVideos,
-  toSceneStartSeconds,
+  toSummaryScenes,
   toWatchUrl,
 } from '../model/video-detail'
 import {
@@ -21,12 +21,17 @@ import { CategoryStrip } from './CategoryStrip'
 import { CountValue } from './CountValue'
 import { DetailBody } from './DetailBody'
 import { FollowToggle } from './FollowToggle'
+import { KeySceneQueueButton } from './KeySceneQueueButton'
+import { KeySceneQueueState } from './KeySceneQueueState'
 import { PublishedDate } from './PublishedDate'
 import { SameCategoryVideos } from './SameCategoryVideos'
 import { SectionList } from './SectionList'
 import { SectionStepButtons } from './SectionStepButtons'
 import { SegmentTimeline } from './SegmentTimeline'
+import { ShareMomentButton } from './ShareMomentButton'
+import { ShareMomentNotice } from './ShareMomentNotice'
 import { VideoDurationText } from './VideoDurationText'
+import { WatchEstimateMeter } from './WatchEstimateMeter'
 import { WatchPlayer } from './WatchPlayer'
 import { WatchProvider } from './WatchProvider'
 
@@ -80,7 +85,7 @@ export function VideoDetail({ video, startSec, sameCategory }: VideoDetailProps)
         title={title}
         startSec={startSec}
         details={video.details}
-        sceneStartSecs={toSceneStartSeconds(video.watchPoints)}
+        scenes={toSummaryScenes(video.watchPoints)}
       >
         <DetailHead video={video} category={category} hasSections={hasSections} />
         <WatchStage video={video} hasSections={hasSections} />
@@ -167,7 +172,7 @@ function DetailHead({ video, category, hasSections }: DetailHeadProps) {
 }
 
 /**
- * 숯색 재생 무대. 상세가 있으면 플레이어 | 시간대별 상세, 아래 칸 타임라인·J/K(좁은 화면은 플레이어 → 타임라인 → 조작 → 목록).
+ * 숯색 재생 무대. 상세가 있으면 플레이어 | 시간대별 상세, 아래 칸 타임라인·조작 줄(좁은 화면은 플레이어 → 타임라인 → 조작 → 목록).
  * 없으면 플레이어와 짧은 상세 안내·원본 링크
  */
 function WatchStage({ video, hasSections }: WatchStageProps) {
@@ -187,7 +192,7 @@ function WatchStage({ video, hasSections }: WatchStageProps) {
               <SectionList />
             </SectionsAside>
             <SegmentTimeline />
-            <SectionStepButtons />
+            <WatchControls />
           </>
         ) : (
           <SectionsAside count={null}>
@@ -209,6 +214,25 @@ function WatchStage({ video, hasSections }: WatchStageProps) {
         )}
       </div>
     </section>
+  )
+}
+
+/**
+ * 조작 줄: 핵심 장면 이어보기 | 예상 시청 시간 | J/K·이 시점 링크, 아래로 이어보기 진행·시점 링크 안내.
+ * 중간 폭은 예상 시청이 둘째 줄로, 좁은 화면은 한 열로 쌓이고 J/K만 숨긴다
+ */
+function WatchControls() {
+  return (
+    <div className="mt-2 grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-6 gap-y-4 border-[#4a4c52] border-t pt-4 [grid-area:ctrl] max-lg:grid-cols-[minmax(0,1fr)_auto] max-sm:grid-cols-1">
+      <KeySceneQueueButton />
+      <WatchEstimateMeter />
+      <div className="col-start-3 row-start-1 flex items-stretch gap-2 justify-self-end max-lg:col-start-2 max-sm:col-start-auto max-sm:row-start-auto max-sm:justify-self-start">
+        <SectionStepButtons />
+        <ShareMomentButton />
+      </div>
+      <KeySceneQueueState />
+      <ShareMomentNotice />
+    </div>
   )
 }
 

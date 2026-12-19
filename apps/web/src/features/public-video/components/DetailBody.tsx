@@ -1,6 +1,6 @@
 import type { PublicSummaryWatchPoint, PublicVideoDetail } from '@aitube/contracts'
-import { formatTimestamp, sortScenes, toWatchUrl } from '../model/video-detail'
-import { SeekLink } from './SeekLink'
+import { sortScenes, toWatchUrl } from '../model/video-detail'
+import { KeySceneLink } from './KeySceneLink'
 
 interface DetailBodyProps {
   video: PublicVideoDetail
@@ -151,7 +151,7 @@ function TechBlock({ aiTech, generalTech }: TechBlockProps) {
   )
 }
 
-/** 추천 대상 하나: 대상·이유·장면(시각순, 누르면 페이지 이동 없이 그 시각부터 재생) */
+/** 추천 대상 하나: 대상·이유·장면(시각순, 누르면 페이지 이동 없이 그 시각부터 재생, 이어보기 중인 장면은 강조) */
 function WatchPointCard({ watchPoint, order }: WatchPointCardProps) {
   return (
     <article className="border-2 border-ink bg-card p-6 max-sm:p-4">
@@ -168,15 +168,7 @@ function WatchPointCard({ watchPoint, order }: WatchPointCardProps) {
         <ul className="m-0 grid list-none gap-2 p-0">
           {sortScenes(watchPoint.scenes).map((scene) => (
             <li key={`${scene.startSec}-${scene.description}`}>
-              <SeekLink
-                startSec={scene.startSec}
-                className="group grid grid-cols-[84px_minmax(0,1fr)] items-baseline gap-2 border-2 border-ink px-3 py-2 hover:bg-ink hover:text-paper max-sm:grid-cols-[64px_minmax(0,1fr)]"
-              >
-                <span className="font-extrabold font-num text-[20px] text-accent-ink tabular-nums leading-none group-hover:text-accent">
-                  {formatTimestamp(scene.startSec)}
-                </span>
-                <span className="font-bold text-[14px] leading-[1.45]">{scene.description}</span>
-              </SeekLink>
+              <KeySceneLink scene={scene} />
             </li>
           ))}
         </ul>

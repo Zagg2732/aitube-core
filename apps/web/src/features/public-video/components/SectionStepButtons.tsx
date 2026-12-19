@@ -17,7 +17,7 @@ const HIT_FLASH_MS = 220
 const STEP_KEY_CODES: Record<string, StepDirection> = { KeyJ: 'previous', KeyK: 'next' }
 const TEXT_ENTRY_SELECTOR = 'input, textarea, select, [contenteditable="true"]'
 
-/** 이전·다음 구간으로 옮기는 J/K 단추와 단축키. 입력칸에 포커스가 있으면 단축키를 무시한다. 좁은 화면에서는 숨긴다 */
+/** 이전·다음 구간으로 옮기는 J/K 단추와 단축키. 입력칸에 포커스가 있으면 단축키를 무시한다. 좁은 화면에서는 단추만 숨긴다 */
 export function SectionStepButtons() {
   const { timeline, currentSec, seekTo } = useWatch()
   const [hitDirection, setHitDirection] = useState<StepDirection | null>(null)
@@ -45,7 +45,7 @@ export function SectionStepButtons() {
   }, [])
 
   return (
-    <div className="flex items-stretch justify-end gap-2 border-[#4a4c52] border-t pt-4 [grid-area:ctrl] mt-2 max-sm:hidden">
+    <div className="flex items-stretch gap-2 max-sm:hidden">
       <StepButton direction="previous" isHit={hitDirection === 'previous'} onStep={stepSection} />
       <StepButton direction="next" isHit={hitDirection === 'next'} onStep={stepSection} />
     </div>

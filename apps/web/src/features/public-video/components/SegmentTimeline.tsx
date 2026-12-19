@@ -22,7 +22,7 @@ const SHARED_START_TOLERANCE_SEC = 1
  */
 export function SegmentTimeline() {
   const watch = useWatch()
-  const { timeline, keyScenes, currentSec, durationSec, active, peekIndex } = watch
+  const { timeline, keyScenes, queueScene, currentSec, durationSec, active, peekIndex } = watch
   const firstStartSec = timeline.sections[0]?.startSec ?? 0
   const lastIndex = timeline.sections.length - 1
   const readout = toReadout(watch)
@@ -80,11 +80,12 @@ export function SegmentTimeline() {
         {keyScenes.map((scene) => (
           <i
             key={scene.startSec}
+            data-on={queueScene?.startSec === scene.startSec ? '' : undefined}
             style={{
               left: `${(scene.startSec / timeline.endSec) * PERCENT}%`,
               width: `${((scene.endSec - scene.startSec) / timeline.endSec) * PERCENT}%`,
             }}
-            className="absolute inset-y-0 bg-[#6a6c72]"
+            className="absolute inset-y-0 bg-[#6a6c72] data-on:bg-accent"
           />
         ))}
       </div>
@@ -113,7 +114,10 @@ export function SegmentTimeline() {
   )
 }
 
-/** 읽기판: 칸을 가리키면 그 구간 미리 읽기, 아니면 지금 구간(공유 시점으로 연 뒤 재생 전이면 그 표시, 첫 구간 앞이면 도입) */
+/**
+ * 읽기판: 칸을 가리키면 그 구간 미리 읽기, 아니면 지금 구간(이어보기 중이면 장면 순번, 공유 시점으로 연 뒤 재생 전이면
+ * 그 표시, 첫 구간 앞이면 도입)
+ */
 function toReadout(watch: WatchState): Readout {
   const { timeline, currentSec, active, peekIndex } = watch
   const peeked = peekIndex === null ? undefined : timeline.sections[peekIndex]
@@ -136,7 +140,9 @@ function toReadout(watch: WatchState): Readout {
   }
 }
 
-function toNowLabel({ timeline, currentSec, active, isPlaying, startSec }: WatchState): string {
+function toNowLabel(watch: WatchState): string {
+  const { timeline, keyScenes, queue, currentSec, active, isPlaying, startSec } = watch
+  if (queue.status === 'playing') return `핵심 장면 ${queue.index + 1} / ${keyScenes.length}`
   const isAtSharedStart =
     !isPlaying &&
     startSec !== undefined &&

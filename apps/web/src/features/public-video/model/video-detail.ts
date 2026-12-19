@@ -32,6 +32,25 @@ export interface DetailTimeline {
 export interface KeyScene {
   startSec: number
   endSec: number
+  /** 같은 시각 장면이 여럿이면 " / "로 잇는다 */
+  description: string
+}
+
+/**
+ * 핵심 장면 이어보기의 다음 동작. stay: 그대로, next: 그 장면으로 이동, finish: 마지막 장면을 다 봄,
+ * stop: 재생 위치가 장면 밖으로 벗어남(사용자가 다른 곳으로 옮김)
+ */
+export type QueueStep =
+  | { kind: 'stay' }
+  | { kind: 'next'; index: number }
+  | { kind: 'finish' }
+  | { kind: 'stop' }
+
+/** 예상 시청 시간: 전체(영상 길이)와 핵심 장면 길이 합, 그 비율(%) */
+export interface WatchEstimate {
+  fullSec: number
+  keySec: number
+  keyPercent: number
 }
 
 export interface DetailMetadata {
@@ -56,6 +75,14 @@ const SECTION_START_TOLERANCE_SEC = 0.25
 /** 구간 시작 뒤 이 시간 안에서 "이전 구간"을 누르면 앞 구간으로, 그 뒤면 지금 구간 처음으로 간다 */
 const PREVIOUS_RESTART_WINDOW_SEC = 3
 const KEY_SCENE_MIN_SEC = 5
+const SCENE_DESCRIPTION_JOINER = ' / '
+/** 장면 끝 이만큼 전에 다음 장면으로 넘긴다(플레이어 시각을 읽는 간격 때문에 끝을 넘기지 않게) */
+const QUEUE_SCENE_END_LEAD_SEC = 0.3
+/** 이어보기가 옮긴 직후 이 시간 동안은 플레이어 시각이 아직 옛 위치여도 판정하지 않는다 */
+const QUEUE_OWN_SEEK_GRACE_MS = 1500
+/** 재생 위치가 지금 장면 범위에서 이만큼 넘게 벗어나면 이어보기를 멈춘다 */
+const QUEUE_DRIFT_SEC = 3
+const PERCENT = 100
 
 /** ?t= 값. 0 이상 정수 하나만 받고, 그 밖(음수·문자·소수·여러 값·안전 정수 초과)은 시작 시각 없음 */
 export function parseStartSecond(t: string | string[] | undefined): number | undefined {
@@ -135,24 +162,42 @@ export function findNextSectionStart(timeline: DetailTimeline, atSec: number): n
   return timeline.sections[nextIndex]?.startSec ?? null
 }
 
-/** 모든 추천 대상 장면의 시작 시각(겹침 포함, 순서 없음) */
-export function toSceneStartSeconds(watchPoints: PublicSummaryWatchPoint[]): number[] {
-  return watchPoints.flatMap((point) => point.scenes.map((scene) => scene.startSec))
+/** 모든 추천 대상 장면(겹침 포함, 추천 대상 순서) */
+export function toSummaryScenes(watchPoints: PublicSummaryWatchPoint[]): PublicSummaryScene[] {
+  return watchPoints.flatMap((point) => point.scenes)
 }
 
 /**
- * 핵심 장면 띠: 같은 시각 장면은 하나로 치고, 타임라인 끝 뒤 장면은 뺀다(길이를 알면 다시 계산).
- * 끝은 그 장면 뒤 첫 구간 시작과 다음 장면 시작 중 이른 쪽이며 최소 5초다
+ * 핵심 장면(시각순): 같은 시각 장면은 설명을 이어 하나로 치고, 재생할 수 있는 끝 뒤 장면은 뺀다(길이를 알면 다시 계산).
+ * 끝은 그 장면 뒤 첫 구간 시작과 다음 장면 시작 중 이른 쪽이며 최소 5초다. 플레이어가 읽은 영상 길이(durationSec)를
+ * 알면 장면은 그 길이 안에서만 두고 끝도 길이로 자른다. 타임라인 끝은 마지막 칸을 그리려고 길이보다 늘어날 수 있어
+ * 기준으로 쓰지 않는다(재생할 수 없는 꼬리를 빼야 마지막 장면을 다 봤다고 판정하고 예상 시간에도 넣지 않는다)
  */
-export function toKeyScenes(sceneStartSecs: number[], timeline: DetailTimeline): KeyScene[] {
-  const starts = [...new Set(sceneStartSecs)]
-    .filter((startSec) => startSec < timeline.endSec)
-    .sort((a, b) => a - b)
-  return starts.map((startSec, index) => {
+export function toKeyScenes(
+  scenes: PublicSummaryScene[],
+  timeline: DetailTimeline,
+  durationSec: number | null,
+): KeyScene[] {
+  const playableEndSec = durationSec ?? timeline.endSec
+  const descriptions = new Map<number, string[]>()
+  for (const scene of sortScenes(scenes)) {
+    if (scene.startSec >= playableEndSec) continue
+    descriptions.set(scene.startSec, [
+      ...(descriptions.get(scene.startSec) ?? []),
+      scene.description,
+    ])
+  }
+  const grouped = [...descriptions]
+  return grouped.map(([startSec, sceneDescriptions], index) => {
     const sectionEndSec =
       timeline.sections.find((section) => section.startSec > startSec)?.startSec ?? timeline.endSec
-    const endSec = Math.min(sectionEndSec, starts[index + 1] ?? sectionEndSec)
-    return { startSec, endSec: Math.max(endSec, startSec + KEY_SCENE_MIN_SEC) }
+    const endSec = Math.min(sectionEndSec, grouped[index + 1]?.[0] ?? sectionEndSec)
+    const minimumEndSec = Math.max(endSec, startSec + KEY_SCENE_MIN_SEC)
+    return {
+      startSec,
+      endSec: durationSec === null ? minimumEndSec : Math.min(minimumEndSec, durationSec),
+      description: sceneDescriptions.join(SCENE_DESCRIPTION_JOINER),
+    }
   })
 }
 
@@ -160,7 +205,44 @@ export function toKeyScenes(sceneStartSecs: number[], timeline: DetailTimeline):
  * 머리의 핵심 장면 수: 서로 다른 시작 시각의 수. 서버에서 그려 영상 길이를 모르므로 타임라인 끝 뒤 장면도 센다
  */
 export function countKeyScenes(watchPoints: PublicSummaryWatchPoint[]): number {
-  return new Set(toSceneStartSeconds(watchPoints)).size
+  return new Set(toSummaryScenes(watchPoints).map((scene) => scene.startSec)).size
+}
+
+/**
+ * 이어보기 판정(재생 위치를 읽을 때마다): 이어보기가 옮긴 직후 1.5초는 그대로 둔다. 장면 범위에서 3초 넘게
+ * 벗어나면(사용자가 다른 곳으로 옮김) 멈추고, 장면 끝 0.3초 전에 이르면 다음 장면으로(마지막이면 끝) 넘긴다
+ */
+export function toQueueStep(
+  keyScenes: KeyScene[],
+  index: number,
+  atSec: number,
+  msSinceOwnSeek: number,
+): QueueStep {
+  if (msSinceOwnSeek < QUEUE_OWN_SEEK_GRACE_MS) return { kind: 'stay' }
+  const scene = keyScenes[index]
+  if (scene === undefined) return { kind: 'stop' }
+  if (atSec < scene.startSec - QUEUE_DRIFT_SEC || atSec > scene.endSec + QUEUE_DRIFT_SEC) {
+    return { kind: 'stop' }
+  }
+  if (atSec < scene.endSec - QUEUE_SCENE_END_LEAD_SEC) return { kind: 'stay' }
+  return index + 1 < keyScenes.length ? { kind: 'next', index: index + 1 } : { kind: 'finish' }
+}
+
+/** 예상 시청 시간. 영상 길이를 모르면 null(확인 중) */
+export function toWatchEstimate(
+  keyScenes: KeyScene[],
+  durationSec: number | null,
+): WatchEstimate | null {
+  if (durationSec === null) return null
+  const keySec = keyScenes.reduce((sum, scene) => sum + (scene.endSec - scene.startSec), 0)
+  return { fullSec: durationSec, keySec, keyPercent: (keySec / durationSec) * PERCENT }
+}
+
+/** "이 시점 링크": 이 사이트의 같은 상세를 그 시각(초, 소수 버림)부터 여는 절대 주소. 0초면 시각 없이 */
+export function toVideoShareUrl(origin: string, videoId: string, atSec: number): string {
+  const seconds = Math.floor(atSec)
+  const path = seconds > 0 ? toVideoTimeHref(videoId, seconds) : toVideoHref(videoId)
+  return `${origin}${path}`
 }
 
 export function sortScenes(scenes: PublicSummaryScene[]): PublicSummaryScene[] {

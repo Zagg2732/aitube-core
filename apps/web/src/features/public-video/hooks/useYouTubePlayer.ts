@@ -6,6 +6,7 @@ import { type RefObject, useEffect, useRef, useState } from 'react'
 export interface YouTubePlayer {
   seekTo(seconds: number, allowSeekAhead: boolean): void
   playVideo(): void
+  pauseVideo(): void
   getCurrentTime(): number
   getDuration(): number
   getIframe(): HTMLIFrameElement

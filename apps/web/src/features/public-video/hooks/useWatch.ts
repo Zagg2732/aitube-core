@@ -1,4 +1,4 @@
-// 상세 재생 상태(플레이어 시각·영상 길이·지금 구간)를 WatchProvider 아래 클라이언트 잎들이 함께 읽는다.
+// 상세 재생 상태(플레이어 시각·영상 길이·지금 구간·핵심 장면 이어보기·시점 링크 안내)를 WatchProvider 아래 클라이언트 잎들이 함께 읽는다.
 import { createContext, type RefObject, useContext } from 'react'
 import type { DetailTimeline, KeyScene } from '../model/video-detail'
 
@@ -9,6 +9,18 @@ export interface ActiveSection {
   /** 구간 순번. 첫 구간 앞(도입)이면 null */
   index: number | null
   reason: ActiveReason
+}
+
+/** 핵심 장면 이어보기. playing의 index는 keyScenes 순번, finished는 마지막 장면까지 다 본 뒤 */
+export type QueueState =
+  | { status: 'idle' }
+  | { status: 'playing'; index: number }
+  | { status: 'finished' }
+
+/** "이 시점 링크" 결과 안내. 복사하지 못하면 fallbackUrl을 읽기 전용 입력칸에 보여 직접 복사하게 한다 */
+export interface ShareNotice {
+  message: string
+  fallbackUrl: string | null
 }
 
 export interface WatchState {
@@ -34,7 +46,17 @@ export interface WatchState {
   /** "재생 따라가기" 체크박스(기본 켬). 끄면 재생 중 목록을 따라 스크롤하지 않는다 */
   isFollowing: boolean
   setIsFollowing: (isFollowing: boolean) => void
+  queue: QueueState
+  /** 이어보기 중인 장면. 아니면 null */
+  queueScene: KeyScene | null
+  shareNotice: ShareNotice | null
+  setShareNotice: (notice: ShareNotice) => void
+  /** 지금 재생 시각. 준비된 플레이어가 있으면 바로 읽고, 없으면 currentSec */
+  readPlayerSec: () => number
+  /** 그 시각으로 옮긴다(사용자 이동이라 이어보기는 멈춘다) */
   seekTo: (sec: number, shouldPlay: boolean) => void
+  startQueue: () => void
+  stopQueue: () => void
   showPeek: (index: number) => void
   endPeek: () => void
 }

@@ -1,5 +1,4 @@
 import type { PublicVideoListResponse } from '@aitube/contracts'
-import Link from 'next/link'
 import { FailureAlert } from '@/components/FailureAlert'
 import { HttpStatus } from '@/lib/http-status'
 import type { ApiResult } from '@/lib/public-api-client'
@@ -15,6 +14,7 @@ import { CategoryStrip } from './CategoryStrip'
 import { EmptyCategory } from './EmptyCategory'
 import { FeaturedStage } from './FeaturedStage'
 import { FirstPageLink } from './FirstPageLink'
+import { MoreLink } from './MoreLink'
 import { VideoBoard } from './VideoBoard'
 
 interface PublicFeedProps {
@@ -99,15 +99,9 @@ function FeedList({ category, feed, isFirstPage }: FeedListProps) {
           <BoardTitle category={category} />
           <VideoBoard videos={feed.items} />
           {nextPageHref !== null && (
-            <Link
-              href={nextPageHref}
-              className="mt-10 flex items-baseline justify-between bg-stage px-6 py-4 font-black text-[clamp(24px,2.6vw,36px)] text-on-stage tracking-[-0.04em] hover:bg-more-hover"
-            >
-              <span>다음 쪽</span>
-              <span aria-hidden="true" className="font-num text-[20px] text-accent">
-                →
-              </span>
-            </Link>
+            <div className="mt-10">
+              <MoreLink href={nextPageHref}>다음 쪽</MoreLink>
+            </div>
           )}
         </section>
       )}

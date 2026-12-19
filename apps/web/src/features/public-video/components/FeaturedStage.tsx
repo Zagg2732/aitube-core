@@ -1,29 +1,15 @@
-import type { PublicVideoCategory, PublicVideoListItem } from '@aitube/contracts'
+import type { PublicVideoListItem } from '@aitube/contracts'
 import Link from 'next/link'
-import { CATEGORY_NAMES, MAIN_CATEGORY } from '../model/category'
 import { toVideoHref } from '../model/feed-page'
-import {
-  EMPTY_VALUE,
-  formatLikeCount,
-  formatViewCount,
-  toCalendarDate,
-} from '../model/video-display'
+import { formatLikeCount, formatViewCount, NO_TITLE } from '../model/video-display'
+import { CategoryBadge } from './CategoryBadge'
 import { CountValue } from './CountValue'
+import { PublishedDate } from './PublishedDate'
 import { VideoThumbnail } from './VideoThumbnail'
 
 interface FeaturedStageProps {
   video: PublicVideoListItem
 }
-
-interface CategoryBadgeProps {
-  category: PublicVideoCategory
-}
-
-interface PublishedDateProps {
-  publishedAt: string | null
-}
-
-const NO_TITLE = '제목 없음'
 
 /** 첫 쪽 무대: 추천 영상 하나와 업로드·조회수·좋아요 숫자 띠 */
 export function FeaturedStage({ video }: FeaturedStageProps) {
@@ -52,7 +38,7 @@ export function FeaturedStage({ video }: FeaturedStageProps) {
             </h1>
             <p className="mb-4 text-[clamp(16px,1.5vw,19px)] leading-[1.6]">{video.oneLine}</p>
             <p className="m-0">
-              <CategoryBadge category={video.category} />
+              <CategoryBadge category={video.category} surface="stage" />
             </p>
           </div>
         </div>
@@ -78,34 +64,5 @@ export function FeaturedStage({ video }: FeaturedStageProps) {
         </dl>
       </div>
     </section>
-  )
-}
-
-function CategoryBadge({ category }: CategoryBadgeProps) {
-  if (category === MAIN_CATEGORY) {
-    return (
-      <span className="inline-flex items-center gap-1.5 whitespace-nowrap font-black text-[12px] text-accent leading-[1.45] before:size-[7px] before:bg-accent before:content-['']">
-        {CATEGORY_NAMES[category]}
-      </span>
-    )
-  }
-  return (
-    <span className="inline-flex items-center whitespace-nowrap border-2 border-on-stage-mute px-[7px] font-black text-[12px] text-on-stage leading-[1.45]">
-      {CATEGORY_NAMES[category]}
-    </span>
-  )
-}
-
-/** "2026년 11월 25일 (수)": 숫자는 크게, 년·월·일·요일은 작게 */
-function PublishedDate({ publishedAt }: PublishedDateProps) {
-  const date = toCalendarDate(publishedAt)
-  if (date === null) return EMPTY_VALUE
-  return (
-    <time dateTime={date.isoDate}>
-      {date.year}
-      <small>년</small> {date.month}
-      <small>월</small> {date.day}
-      <small>일</small> <small className="ml-1">({date.weekday})</small>
-    </time>
   )
 }

@@ -33,3 +33,8 @@ export const CATEGORY_DESCRIPTIONS: Record<TabCategory, string> = {
   CREATE: 'AI로 영상·이미지·게임 같은 콘텐츠를 만드는 과정',
   TALK: 'AI 시대의 커리어·산업 흐름·사회 이야기',
 }
+
+/** 탭에 있는 분류만 돌려준다. 탭에 없는 값(ETC·모르는 값·여러 값)은 null */
+export function findTabCategory(value: string | string[]): TabCategory | null {
+  return CATEGORY_TABS.find((tab) => tab === value) ?? null
+}

@@ -6,6 +6,7 @@ import {
   EMPTY_VALUE,
   formatLikeCount,
   formatViewCount,
+  NO_TITLE,
   toCalendarDate,
 } from '../model/video-display'
 import { CountValue } from './CountValue'
@@ -23,8 +24,6 @@ interface NumberCellProps {
   label: string
   children: ReactNode
 }
-
-const NO_TITLE = '제목 없음'
 
 /** 영상 표: 머리(영상·업로드·조회수·좋아요)와 행. 메인 피드는 한 분류라 행에 분류 배지를 넣지 않는다 */
 export function VideoBoard({ videos }: VideoBoardProps) {

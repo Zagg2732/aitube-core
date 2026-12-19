@@ -7,7 +7,7 @@ export interface CountDisplay {
   unit: string
 }
 
-/** 서울 날짜 조각. month·day는 앞자리 0 없는 숫자, shortDate는 "11.25" */
+/** 서울 날짜 조각. month·day는 앞자리 0 없는 숫자, shortDate는 "11.25", dotDate는 "2026.11.25" */
 export interface CalendarDate {
   isoDate: string
   year: string
@@ -15,9 +15,12 @@ export interface CalendarDate {
   day: string
   weekday: string
   shortDate: string
+  dotDate: string
 }
 
 export const EMPTY_VALUE = '—'
+/** 제목이 없는 영상(수집하지 않은 영상)의 제목 자리 */
+export const NO_TITLE = '제목 없음'
 
 const DISPLAY_LOCALE = 'ko-KR'
 const DISPLAY_TIME_ZONE = 'Asia/Seoul'
@@ -67,5 +70,6 @@ export function toCalendarDate(iso: string | null): CalendarDate | null {
     day: String(Number(parts.day)),
     weekday: parts.weekday,
     shortDate: `${parts.month}.${parts.day}`,
+    dotDate: `${parts.year}.${parts.month}.${parts.day}`,
   }
 }

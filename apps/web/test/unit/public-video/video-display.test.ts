@@ -41,6 +41,7 @@ describe('toCalendarDate', () => {
       day: '25',
       weekday: '수',
       shortDate: '11.25',
+      dotDate: '2026.11.25',
     })
     expect(toCalendarDate('2026-03-05T00:00:00.000Z')).toMatchObject({
       month: '3',

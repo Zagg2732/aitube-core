@@ -2,7 +2,7 @@
 import {
   CATEGORY_DESCRIPTIONS,
   CATEGORY_NAMES,
-  CATEGORY_TABS,
+  findTabCategory,
   MAIN_CATEGORY,
   type TabCategory,
 } from './category'
@@ -64,10 +64,6 @@ export function toVideoHref(videoId: string): string {
 
 export function toThumbnailUrl(videoId: string): string {
   return `${YOUTUBE_THUMBNAIL_BASE}${encodeURIComponent(videoId)}/hqdefault.jpg`
-}
-
-function findTabCategory(value: string | string[]): TabCategory | null {
-  return CATEGORY_TABS.find((tab) => tab === value) ?? null
 }
 
 function toCategoryParam(category: TabCategory): string | undefined {

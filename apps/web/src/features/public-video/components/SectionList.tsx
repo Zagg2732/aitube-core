@@ -20,12 +20,14 @@ const SCROLL_OVERFLOW_SLACK_PX = 4
 
 /**
  * 시간대별 상세 목록(제목 아래 스크롤 상자): 지금 구간 강조, 칸 미리 읽기 표시, ?t= 구간의 "공유된 시점" 표시.
- * 재생 중 지금 구간이 바뀌면 목록 상자 안에서(좁은 화면은 창에서 sticky 플레이어만큼 비켜) 보이게 스크롤한다
+ * 재생 중 지금 구간이 바뀌면 목록 상자 안에서(좁은 화면은 창에서 sticky 플레이어만큼 비켜) 보이게 스크롤한다.
+ * 칸을 미리 읽으면 그 구간을 목록 상자 안에서만 보이게 하고, 끝나면 따라가는 재생 중일 때 지금 구간으로 돌아간다
  */
 export function SectionList() {
-  const { timeline, active, peekIndex, sharedIndex, isFollowing } = useWatch()
+  const { timeline, active, peekIndex, sharedIndex, isFollowing, isPlaying } = useWatch()
   const scrollerRef = useRef<HTMLDivElement>(null)
   const lastUserScrollAtRef = useRef(0)
+  const previousPeekRef = useRef<number | null>(null)
 
   useEffect(() => {
     function markUserScroll() {
@@ -45,8 +47,10 @@ export function SectionList() {
     if (changed.index === null || changed.reason === 'quiet' || scroller === null) return
     const isForced = changed.reason !== 'play'
     const isUserScrolling = Date.now() - lastUserScrollAtRef.current < USER_SCROLL_PAUSE_MS
-    if (!isForced && (!isFollowing || isUserScrolling)) return
-    const item = scroller.querySelector<HTMLElement>(`[data-section="${changed.index}"]`)
+    // 목록 상자 안에서 미리 읽는 동안은 재생을 따라가지 않는다(끝나면 followPeek가 돌아온다). 좁은 화면은 창에서 계속 따라간다
+    const isPeekingInBox = peekIndex !== null && isInnerScrollBox(scroller)
+    if (!isForced && (!isFollowing || isUserScrolling || isPeekingInBox)) return
+    const item = findSectionItem(scroller, changed.index)
     if (item === null) return
     // 공유 시점으로 열 때는 페이지 자체를 내리지 않고 목록 상자 안에서만 맞춘다
     followSection(item, scroller, isForced, changed.reason !== 'shared')
@@ -55,6 +59,28 @@ export function SectionList() {
   useEffect(() => {
     followActive(active)
   }, [active])
+
+  // 미리 읽기는 창을 움직이지 않고 목록 상자 안에서만, 이미 보이면 그대로 둔다
+  const followPeek = useEffectEvent((index: number | null) => {
+    const scroller = scrollerRef.current
+    const wasPeeking = previousPeekRef.current !== null
+    previousPeekRef.current = index
+    if (scroller === null) return
+    // 앞선 미리 읽기의 smooth 스크롤이 옛 목적지까지 이어지지 않게 지금 위치에서 멈춘다(필요하면 아래에서 새로 시작).
+    // 첫 렌더(미리 읽기 전)에는 멈추지 않아 공유 시점으로 맞추는 스크롤을 지킨다
+    if (wasPeeking) scroller.scrollTo({ top: scroller.scrollTop })
+    if (index !== null) {
+      scrollSectionIntoBox(scroller, index)
+      return
+    }
+    const isUserScrolling = Date.now() - lastUserScrollAtRef.current < USER_SCROLL_PAUSE_MS
+    if (!isFollowing || !isPlaying || isUserScrolling || active.index === null) return
+    scrollSectionIntoBox(scroller, active.index)
+  })
+
+  useEffect(() => {
+    followPeek(peekIndex)
+  }, [peekIndex])
 
   return (
     <div
@@ -101,6 +127,16 @@ export function SectionList() {
       </ol>
     </div>
   )
+}
+
+/** 목록 상자 안에서만 보이게 맞춘다(창은 움직이지 않고, 이미 보이면 그대로) */
+function scrollSectionIntoBox(scroller: HTMLElement, index: number) {
+  const item = findSectionItem(scroller, index)
+  if (item !== null) followSection(item, scroller, false, false)
+}
+
+function findSectionItem(scroller: HTMLElement, index: number): HTMLElement | null {
+  return scroller.querySelector<HTMLElement>(`[data-section="${index}"]`)
 }
 
 /** 목록 상자가 스스로 스크롤하면(넓은 화면) 상자 안에서, 아니면(좁은 화면) canScrollWindow일 때 창에서 맞춘다 */

@@ -1,4 +1,6 @@
 .env*
+# 운영 Compose 설정 예시(자리표시자만)는 커밋한다
+!infra/.env.prod.example
 node_modules/
 dist/
 .next/

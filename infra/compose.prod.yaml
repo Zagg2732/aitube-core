@@ -1,0 +1,210 @@
+# 운영 Compose(EC2 t4g.small 2GB 1대): postgres·redis·mongo → migrate(1회) → api·jobs → web.
+# 실행: docker compose --env-file infra/.env.prod -f infra/compose.prod.yaml up -d --wait (저장소 루트)
+# - 비밀은 이 파일에 쓰지 않는다. infra/.env.prod(저장소에 없음)를 --env-file로 넘겨 치환하고,
+#   서비스마다 실제로 읽는 변수만 environment로 넘긴다(env_file은 파일 전체를 모든 컨테이너에 넣어 web에도 DB 비밀번호가 들어간다).
+# - 비밀번호는 접속 URL에 그대로 들어가므로 URL 예약 문자가 없는 값(예: openssl rand -hex 32)을 쓴다.
+# - 호스트 포트는 Mac 워커용 두 개(Redis 6379·api 3001)만 AITUBE_TAILNET_BIND 주소에 연다. 공개 443은 Caddy(D4-3) 몫이다.
+# - 이미지는 빌드하지 않는다(build: 없음). 서버로 옮기는 방식은 D5에서 정한다.
+name: aitube-prod
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: 10m
+    max-file: "3"
+
+x-api-base: &api-base
+  image: aitube-api:${AITUBE_IMAGE_TAG:?AITUBE_IMAGE_TAG가 필요합니다}
+  restart: unless-stopped
+  logging: *logging
+  networks: [ internal ]
+
+services:
+  postgres:
+    image: pgvector/pgvector:0.8.7-pg16
+    restart: unless-stopped
+    logging: *logging
+    networks: [ internal ]
+    mem_limit: 224m
+    # 연결 수: api 풀 10 + jobs 풀 2 + migrate·psql 여유. 메모리 값은 224m 한도 안쪽으로 작게 둔다
+    command:
+      [
+        postgres,
+        -c,
+        shared_buffers=48MB,
+        -c,
+        effective_cache_size=128MB,
+        -c,
+        work_mem=4MB,
+        -c,
+        maintenance_work_mem=32MB,
+        -c,
+        max_connections=30,
+      ]
+    environment:
+      POSTGRES_DB: aitube
+      POSTGRES_USER: aitube
+      POSTGRES_PASSWORD: ${AITUBE_PG_PASSWORD:?AITUBE_PG_PASSWORD가 필요합니다}
+    volumes:
+      - pg-data:/var/lib/postgresql/data
+      # 확장(vector·pg_trgm)은 마이그레이션이 아니라 이 스크립트가 새 볼륨 최초 기동 때 만든다
+      - ./postgres/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: [ CMD-SHELL, pg_isready -h 127.0.0.1 -U aitube -d aitube ]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  redis:
+    image: redis:7.4.12-alpine
+    restart: unless-stopped
+    logging: *logging
+    networks: [ internal ]
+    mem_limit: 128m
+    # 로컬과 같은 AOF everysec·noeviction에 비밀번호를 더한다. maxmemory는 AOF 재작성 fork 여유를 남겨 한도의 절반.
+    # 비밀번호를 실행 때 치환하려고 sh를 거치되, 공식 엔트리포인트로 넘겨 redis 사용자 전환·/data 소유권 정리를 그대로 받는다
+    command:
+      - sh
+      - -c
+      - exec docker-entrypoint.sh redis-server --appendonly yes --appendfsync everysec --maxmemory 64mb --maxmemory-policy noeviction --requirepass "$$REDIS_PASSWORD"
+    environment:
+      REDIS_PASSWORD: ${AITUBE_REDIS_PASSWORD:?AITUBE_REDIS_PASSWORD가 필요합니다}
+    ports:
+      - ${AITUBE_TAILNET_BIND:-127.0.0.1}:6379:6379
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: [ CMD-SHELL, 'REDISCLI_AUTH="$$REDIS_PASSWORD" redis-cli ping | grep -q PONG' ]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  mongo:
+    image: mongo:8.0.38
+    restart: unless-stopped
+    logging: *logging
+    networks: [ internal ]
+    mem_limit: 448m
+    command: [ mongod, --wiredTigerCacheSizeGB, "0.25" ]
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: aitube
+      MONGO_INITDB_ROOT_PASSWORD: ${AITUBE_MONGO_PASSWORD:?AITUBE_MONGO_PASSWORD가 필요합니다}
+    volumes:
+      - mongo-data:/data/db
+    healthcheck:
+      # 로컬과 같다: 최초 초기화 중 임시 서버(인증 없음)를 준비 완료로 오인하지 않게 authorization까지 확인
+      test:
+        [
+          CMD-SHELL,
+          'mongosh --quiet -u aitube -p "$$MONGO_INITDB_ROOT_PASSWORD" --authenticationDatabase admin --eval "quit(db.adminCommand(''ping'').ok === 1 && db.adminCommand({ getCmdLineOpts: 1 }).parsed.security?.authorization === ''enabled'' ? 0 : 1)"',
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 24
+      start_period: 10s
+
+  migrate:
+    <<: *api-base
+    restart: "no"
+    mem_limit: 256m
+    command: [ node, dist/cli.js, "db:migrate" ]
+    environment:
+      NODE_OPTIONS: --max-old-space-size=160
+      DATABASE_URL: postgres://aitube:${AITUBE_PG_PASSWORD}@postgres:5432/aitube
+    depends_on:
+      postgres: { condition: service_healthy }
+
+  api:
+    <<: *api-base
+    mem_limit: 288m
+    environment:
+      ROLE: api
+      NODE_OPTIONS: --max-old-space-size=192
+      PORT: "3001"
+      DATABASE_URL: postgres://aitube:${AITUBE_PG_PASSWORD}@postgres:5432/aitube
+      DATABASE_POOL_MAX_API: ${DATABASE_POOL_MAX_API:-}
+      MONGODB_URI: mongodb://aitube:${AITUBE_MONGO_PASSWORD}@mongo:27017/aitube?authSource=admin
+      YOUTUBE_API_KEY: ${YOUTUBE_API_KEY:-}
+      ADMIN_USERNAME: ${ADMIN_USERNAME:?ADMIN_USERNAME이 필요합니다}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:?ADMIN_PASSWORD가 필요합니다}
+      ADMIN_SESSION_TTL_SECONDS: ${ADMIN_SESSION_TTL_SECONDS:-}
+      LEASE_TTL_MS: ${LEASE_TTL_MS:-}
+      JOB_DEADLINE_TRANSCRIBE_MS: ${JOB_DEADLINE_TRANSCRIBE_MS:-}
+      JOB_DEADLINE_SUMMARIZE_MS: ${JOB_DEADLINE_SUMMARIZE_MS:-}
+    # Mac 워커의 /internal/*용. Caddy(D4-3)는 내부 네트워크로 api:3001에 붙는다
+    ports:
+      - ${AITUBE_TAILNET_BIND:-127.0.0.1}:3001:3001
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      postgres: { condition: service_healthy }
+      mongo: { condition: service_healthy }
+    healthcheck:
+      test:
+        [
+          CMD,
+          node,
+          -e,
+          "fetch('http://127.0.0.1:3001/health').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))",
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+
+  jobs:
+    <<: *api-base
+    mem_limit: 224m
+    environment:
+      ROLE: jobs
+      NODE_OPTIONS: --max-old-space-size=144
+      DATABASE_URL: postgres://aitube:${AITUBE_PG_PASSWORD}@postgres:5432/aitube
+      DATABASE_POOL_MAX_JOBS: ${DATABASE_POOL_MAX_JOBS:-}
+      MONGODB_URI: mongodb://aitube:${AITUBE_MONGO_PASSWORD}@mongo:27017/aitube?authSource=admin
+      YOUTUBE_API_KEY: ${YOUTUBE_API_KEY:-}
+      REDIS_URL: redis://:${AITUBE_REDIS_PASSWORD}@redis:6379
+      REDIS_COMMAND_TIMEOUT_MS: ${REDIS_COMMAND_TIMEOUT_MS:-}
+      RELAY_INTERVAL_MS: ${RELAY_INTERVAL_MS:-}
+      RELAY_BATCH_SIZE: ${RELAY_BATCH_SIZE:-}
+      RECONCILE_INTERVAL_MS: ${RECONCILE_INTERVAL_MS:-}
+      RECONCILE_STALE_AFTER_MS: ${RECONCILE_STALE_AFTER_MS:-}
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+      mongo: { condition: service_healthy }
+    healthcheck:
+      # HTTP가 없는 역할이라 PID 1(node) 생존만 본다. 프로세스가 끝나면 restart 정책이 다시 띄운다
+      test: [ CMD-SHELL, kill -0 1 ]
+      interval: 30s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+
+  web:
+    image: aitube-web:${AITUBE_IMAGE_TAG:?AITUBE_IMAGE_TAG가 필요합니다}
+    restart: unless-stopped
+    logging: *logging
+    networks: [ internal ]
+    mem_limit: 256m
+    environment:
+      NODE_OPTIONS: --max-old-space-size=160
+      API_BASE_URL: http://api:3001
+      AITUBE_GCP_PROJECT_ID: ${AITUBE_GCP_PROJECT_ID:-}
+      AITUBE_GCP_AUTHUSER: ${AITUBE_GCP_AUTHUSER:-}
+    depends_on:
+      api: { condition: service_healthy }
+    healthcheck:
+      # 포트 응답만 본다(node를 띄우지 않는 bash /dev/tcp 연결)
+      test: [ CMD, bash, -c, ":> /dev/tcp/127.0.0.1/3000" ]
+      interval: 30s
+      timeout: 3s
+      retries: 3
+      start_period: 15s
+
+networks:
+  internal:
+
+volumes:
+  pg-data:
+  redis-data:
+  mongo-data:

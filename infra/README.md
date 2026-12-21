@@ -52,6 +52,52 @@ docker run --rm -e API_BASE_URL=http://api:3001 aitube-web:local                
 
 api 이미지는 `apps/api/dist`와 `apps/api/drizzle`을 형제로 두고 작업 폴더가 `apps/api`입니다. web 이미지는 요청 때 렌더하므로 빌드할 때 API가 없어도 됩니다. 포트 공개·healthcheck·네트워크는 운영 Compose에서 정합니다.
 
+## 운영 Compose (`compose.prod.yaml`)
+
+EC2 t4g.small(2GB) 한 대에서 Compose 프로젝트 `aitube-prod`로 postgres·redis·mongo·migrate·api·jobs·web을 띄웁니다. 로컬 개발용 `compose.yaml`과는 따로 씁니다. 이미지는 빌드하지 않고 `aitube-api:${AITUBE_IMAGE_TAG}`·`aitube-web:${AITUBE_IMAGE_TAG}`를 씁니다(서버로 옮기는 방식은 D5에서 정함).
+
+### 준비
+
+1. 서버에서 `infra/.env.prod.example`을 `infra/.env.prod`로 복사해 값을 채웁니다. `infra/.env.prod`는 저장소에 올리지 않습니다(`.gitignore`의 `.env*`).
+2. 비밀번호는 접속 URL에 그대로 들어가므로 URL 예약 문자가 없는 값으로 만듭니다(예: `openssl rand -hex 32`).
+   - Postgres·Mongo 비밀번호는 새 볼륨을 처음 초기화할 때만 적용됩니다. 바꿀 때는 앞 절의 `ALTER ROLE`·`changeUserPassword`를 운영 컨테이너에서 실행한 뒤 `.env.prod`를 같은 값으로 고치고 `up -d --wait`로 api·jobs를 다시 띄웁니다.
+   - Redis 비밀번호는 기동할 때마다 `--requirepass`로 적용되므로 `.env.prod`를 고치고 `up -d --wait`하면 바뀝니다. 이때 Mac 워커의 `REDIS_URL`도 같은 비밀번호로 바꿔야 합니다.
+3. 설정은 `--env-file`로 넘깁니다. Compose가 값을 치환해 서비스마다 실제로 읽는 변수만 넘기므로, 예를 들어 web 컨테이너에는 DB 비밀번호가 들어가지 않습니다. 서비스의 `env_file:`은 쓰지 않습니다(파일 전체가 모든 컨테이너에 들어감).
+
+### 기동·마이그레이션 (저장소 루트)
+
+```sh
+docker compose --env-file infra/.env.prod -f infra/compose.prod.yaml up -d --wait   # 전체 기동(healthy까지 대기)
+docker compose --env-file infra/.env.prod -f infra/compose.prod.yaml ps -a
+docker compose --env-file infra/.env.prod -f infra/compose.prod.yaml logs migrate    # 마이그레이션 결과
+docker compose --env-file infra/.env.prod -f infra/compose.prod.yaml down           # 중지(볼륨 유지)
+```
+
+기동 순서(`depends_on`)는 다음과 같습니다. `migrate`(api 이미지의 `node dist/cli.js db:migrate`)는 Postgres만 쓰므로 postgres가 healthy가 되면 한 번 실행됩니다(Redis·Mongo 장애가 마이그레이션을 막지 않게). api는 migrate 성공(`service_completed_successfully`)과 postgres·mongo healthy를, jobs는 migrate 성공과 postgres·redis·mongo healthy를 기다립니다. web은 api가 healthy가 되면 뜹니다. 마이그레이션이 실패하면 api·jobs는 뜨지 않습니다. 새 이미지를 배포할 때도 `up -d --wait`를 다시 실행하면 migrate가 먼저 돕니다. 이미 적용된 마이그레이션은 건너뜁니다.
+
+> `docker compose … config`는 치환된 비밀번호를 그대로 출력합니다. 문법만 확인할 때는 `config -q`를 씁니다.
+
+### 포트 정책
+
+- 호스트에 게시하는 포트는 Mac 워커용 두 개뿐입니다: Redis 6379(BullMQ), api 3001(`/internal/*`). 기본은 호스트 `127.0.0.1`에 게시하고, `AITUBE_TAILNET_BIND`에 서버 tailnet IP를 넣으면 그 주소에 게시합니다. 나머지 서비스는 호스트에 게시하지 않고 내부 네트워크(`internal`)에서 서비스 이름으로 접속합니다.
+- api 3001을 tailnet에 열면 `/internal/*`뿐 아니라 공개·관리자 경로도 tailnet에서 보입니다. 관리자 경로는 관리자 세션, 워커 경로는 워커 토큰을 api가 직접 검사해서 지킵니다(Caddy의 경로 제한은 tailnet 쪽에 적용되지 않음).
+- `AITUBE_TAILNET_BIND`에 `0.0.0.0`을 넣으면 안 됩니다. Docker가 게시한 포트는 호스트 방화벽(ufw)을 거치지 않습니다.
+- 공개 443은 Caddy(D4-3)가 열고 web·api 공개 경로를 내부 네트워크로 프록시합니다. 보안 그룹에는 6379·3001을 열지 않습니다.
+
+### 메모리 예산 (2GB)
+
+| 서비스   | 한도(`mem_limit`) | 안쪽 설정                                                        |
+| -------- | ----------------- | ---------------------------------------------------------------- |
+| postgres | 224m              | `shared_buffers=48MB`, `work_mem=4MB`, `max_connections=30`      |
+| redis    | 128m              | `maxmemory 64mb`(AOF 재작성 fork 여유로 한도의 절반), noeviction |
+| mongo    | 448m              | `--wiredTigerCacheSizeGB 0.25`(로컬과 같음)                      |
+| api      | 288m              | `--max-old-space-size=192`                                       |
+| jobs     | 224m              | `--max-old-space-size=144`                                       |
+| web      | 256m              | `--max-old-space-size=160`                                       |
+| 합계     | 1568m             | 2048MiB 중 약 480MiB를 OS·Docker·Caddy·tailscaled 몫으로 남김    |
+
+`migrate`(256m, 힙 160)는 api·jobs가 뜨기 전에 끝나므로 합계에 넣지 않습니다. 순간 사용량에 대비해 서버에 스왑(예: 1~2GB 스왑 파일)을 두는 것을 권합니다(D5).
+
 ## 확장(vector, pg_trgm)
 
 `postgres/init/001-extensions.sql`이 확장을 만듭니다. 이 스크립트는 **새 볼륨으로 처음 기동할 때만** 실행됩니다. 이미 있는 볼륨에서는 다시 실행되지 않으니, 그 경우에는 `CREATE EXTENSION`을 직접 실행하거나 볼륨을 초기화하세요.

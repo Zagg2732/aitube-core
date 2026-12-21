@@ -14,6 +14,7 @@ import {
 } from 'node:fs/promises'
 import path from 'node:path'
 import type { DownloadAudio, FetchVideoInfo, StageProgress, VideoId, VideoInfo } from 'yt2script'
+import { jobChildLogger } from './job-child-logger.js'
 import type { AudioSource } from './job-process.client.js'
 
 export interface YtDlpClients {
@@ -194,5 +195,5 @@ async function publishStagingDir(
 }
 
 function logCacheWarning(message: string): void {
-  console.warn(message)
+  jobChildLogger.warn(message)
 }

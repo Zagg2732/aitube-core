@@ -27,6 +27,12 @@ export interface JobRunner {
   run(lease: ClaimGranted, signal: AbortSignal): Promise<JobRunOutcome>
 }
 
+/** 잡 로그 공통 구조화 필드(OpenTelemetry 식 점 키) */
+interface JobLogFields {
+  'job.id': string
+  'job.generation': number
+}
+
 /** 잡 실행 포트 DI 토큰: `@Inject(JOB_RUNNER) runner: JobRunner` */
 export const JOB_RUNNER = Symbol('JOB_RUNNER')
 
@@ -65,14 +71,14 @@ export class JobConsumerService implements OnApplicationBootstrap, BeforeApplica
   }
 
   async #decideDisposition(payload: DispatchPayload, signal: AbortSignal): Promise<JobDisposition> {
-    const label = `job=${payload.jobKey} g${payload.generation}`
+    const fields: JobLogFields = { 'job.id': payload.jobKey, 'job.generation': payload.generation }
     try {
-      return await this.#claimAndRun(payload, signal, label)
+      return await this.#claimAndRun(payload, signal, fields)
     } catch (error) {
       const delay = this.#delayWithBackoff()
       const cause =
         error instanceof JobApiError ? `api 클라이언트 오류(${error.message})` : '실행 오류'
-      this.#logger.error(`${label}: ${cause}, ${formatUntil(delay)}까지 미룸`)
+      this.#logger.error({ ...fields, msg: `${cause}, ${formatUntil(delay)}까지 미룸` })
       return delay
     }
   }
@@ -80,7 +86,7 @@ export class JobConsumerService implements OnApplicationBootstrap, BeforeApplica
   async #claimAndRun(
     payload: DispatchPayload,
     signal: AbortSignal,
-    label: string,
+    fields: JobLogFields,
   ): Promise<JobDisposition> {
     const result = await this.api.claim(payload.jobKey, payload.generation)
     switch (result.outcome) {
@@ -88,42 +94,47 @@ export class JobConsumerService implements OnApplicationBootstrap, BeforeApplica
         const { lease } = result
         // 시스템 시각 보정에 흔들리지 않게 단조 시계로 잰다
         const startedAt = performance.now()
-        this.#logger.log(
-          `${label}: 시작 video=${lease.videoId} kind=${lease.kind} epoch=${lease.leaseEpoch}`,
-        )
+        this.#logger.log({
+          ...fields,
+          'video.id': lease.videoId,
+          'job.type': lease.kind,
+          'lease.epoch': lease.leaseEpoch,
+          msg: '시작',
+        })
         const outcome = await this.runner.run(lease, signal)
         const elapsed = formatElapsed(performance.now() - startedAt)
-        this.#logger.log(
-          `${label}: ${outcome === 'completed' ? '실행 완료' : '영구 실패 기록'}(소요 ${elapsed}), ACK`,
-        )
+        this.#logger.log({
+          ...fields,
+          msg: `${outcome === 'completed' ? '실행 완료' : '영구 실패 기록'}(소요 ${elapsed}), ACK`,
+        })
         return ACK
       }
       case 'superseded':
-        this.#logger.log(`${label}: superseded, ACK`)
+        this.#logger.log({ ...fields, msg: 'superseded, ACK' })
         return ACK
       case 'failed':
         // 시도 상한·영구 실패로 끝난 잡이다. 운영자 재시도(api CLI jobs:retry)는 새 세대로 다시 발행된다
-        this.#logger.warn(`${label}: failed, ACK`)
+        this.#logger.warn({ ...fields, msg: 'failed, ACK' })
         return ACK
       case 'not-found':
         // DB가 기준이다. DB에 없는 잡은 미뤄 둬도 끝나지 않는다
-        this.#logger.warn(`${label}: not-found, ACK`)
+        this.#logger.warn({ ...fields, msg: 'not-found, ACK' })
         return ACK
       case 'lease-active':
-        return this.#logDelay(label, result.outcome, {
+        return this.#logDelay(fields, result.outcome, {
           action: 'delay',
           until: Date.parse(result.retryAt),
         })
       case 'unavailable':
-        return this.#logDelay(label, result.outcome, this.#delayWithBackoff())
+        return this.#logDelay(fields, result.outcome, this.#delayWithBackoff())
       case 'unauthorized':
         this.#unauthorized.resolve()
-        return this.#logDelay(label, result.outcome, this.#delayWithBackoff())
+        return this.#logDelay(fields, result.outcome, this.#delayWithBackoff())
     }
   }
 
-  #logDelay(label: string, outcome: string, delay: DelayDisposition): JobDisposition {
-    this.#logger.warn(`${label}: ${outcome}, ${formatUntil(delay)}까지 미룸`)
+  #logDelay(fields: JobLogFields, outcome: string, delay: DelayDisposition): JobDisposition {
+    this.#logger.warn({ ...fields, msg: `${outcome}, ${formatUntil(delay)}까지 미룸` })
     return delay
   }
 

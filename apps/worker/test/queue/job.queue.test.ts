@@ -320,15 +320,20 @@ async function readState(dispatch: DispatchPayload = payload): Promise<string> {
   return queue.getJobState(dispatchJobId(dispatch))
 }
 
-/** 그 수준의 로그 중 시험 잡(jobKey·세대)을 가리키는 것이 있는지. 문장 전체는 보지 않는다 */
+/**
+ * 그 수준의 로그 중 시험 잡(jobKey·세대)을 가리키는 것이 있는지. 문장 전체는 보지 않는다.
+ * 큐 소비 잡 로그는 구조화 필드(job.id·job.generation) 객체이고, 실행기 로그는 `job=<jobKey> g<세대>` 라벨 문자열이다
+ */
 function hasJobLog(level: 'warn' | 'error'): boolean {
-  return vi
-    .mocked(Logger.prototype[level])
-    .mock.calls.some(
-      ([message]) =>
-        String(message).includes(payload.jobKey) &&
-        String(message).includes(`g${payload.generation}`),
-    )
+  return vi.mocked(Logger.prototype[level]).mock.calls.some(([message]) => isJobLog(message))
+}
+
+function isJobLog(message: unknown): boolean {
+  if (typeof message === 'string') {
+    return message.includes(payload.jobKey) && message.includes(`g${payload.generation}`)
+  }
+  const fields = message as Record<string, unknown> | null
+  return fields?.['job.id'] === payload.jobKey && fields['job.generation'] === payload.generation
 }
 
 /** 대기·실행을 벗어날 때까지 기다린 상태(completed·delayed·failed) */

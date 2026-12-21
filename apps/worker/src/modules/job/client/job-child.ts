@@ -4,6 +4,7 @@
 // 끝난다. 영구 실패인지는 부모가 정한다. 진행(단계·경계 퍼센트·요청 순번·오디오 출처)은 결과보다 먼저 IPC로 보내 부모 Logger가 남긴다
 // (IPC 메시지는 보낸 순서대로 도착한다).
 import { ProcessingError } from 'yt2script'
+import { jobChildLogger } from './job-child-logger.js'
 import type { JobChildFailure, JobChildRequest } from './job-process.client.js'
 import { sendJobProgress } from './job-progress.js'
 import { ClassificationError, createClassificationResult } from './ollama-classification.client.js'
@@ -28,7 +29,7 @@ async function sendJobResult(request: JobChildRequest): Promise<void> {
   } catch (error) {
     process.exitCode = FAILED_EXIT_CODE
     const failure = toJobChildFailure(error)
-    console.error(describeFailure(error, failure))
+    jobChildLogger.error(describeFailure(error, failure))
     if (failure === null) {
       process.disconnect?.()
       return

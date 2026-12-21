@@ -3,6 +3,7 @@
 import 'reflect-metadata'
 import type { INestApplicationContext, LoggerService, LogLevel } from '@nestjs/common'
 import { NestFactory } from '@nestjs/core'
+import { Logger as PinoNestLogger } from 'nestjs-pino'
 import { WorkerAppModule } from './app.module.js'
 import { JobConsumerService } from './modules/job/job.service.js'
 import { SupervisorService } from './modules/supervisor/supervisor.service.js'
@@ -18,11 +19,16 @@ export const SHUTDOWN_SIGNALS = ['SIGTERM', 'SIGINT'] as const
 export const UNAUTHORIZED_EXIT_CODE = 1
 
 export async function bootstrap(options: BootstrapOptions = {}): Promise<INestApplicationContext> {
+  const shouldUsePinoLogger = options.logger === undefined
   // abortOnError: false -> 설정 오류는 process.exit 대신 throw 되어 테스트에서 잡을 수 있다
+  // bufferLogs: 모듈을 만드는 동안의 부팅 로그를 모았다가 pino 로거를 설치할 때 JSON으로 내보낸다
   const app = await NestFactory.createApplicationContext(WorkerAppModule, {
     ...options,
+    bufferLogs: shouldUsePinoLogger,
     abortOnError: false,
   })
+  // 시험이 로거를 넘기면 그 로거를 둔다
+  if (shouldUsePinoLogger) app.useLogger(app.get(PinoNestLogger))
   app.enableShutdownHooks([...SHUTDOWN_SIGNALS], { useProcessExit: true })
   app.get(SupervisorService).logStarted()
   return app

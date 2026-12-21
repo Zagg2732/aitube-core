@@ -3,6 +3,8 @@ import { Module, ValidationPipe } from '@nestjs/common'
 import { APP_PIPE } from '@nestjs/core'
 import { ApiConfigModule } from './common/config/api-config.module.js'
 import { DatabaseModule } from './common/database/database.module.js'
+import { API_SERVICE_NAME, JOBS_SERVICE_NAME } from './common/logging/log-format.js'
+import { createLoggingModule } from './common/logging/logging.module.js'
 import { MongoModule } from './common/mongo/mongo.module.js'
 import { AdminAuthModule } from './modules/admin-auth/admin-auth.module.js'
 import { CatalogModule, CatalogStatsSchedulerModule } from './modules/catalog/catalog.module.js'
@@ -20,6 +22,7 @@ import { StatusModule } from './modules/status/status.module.js'
   imports: [
     // HTTP 설정(HOST·PORT)은 main.ts가 app.get(HTTP_CONFIG)로 읽는다
     ApiConfigModule.forFeature('http'),
+    createLoggingModule(API_SERVICE_NAME),
     DatabaseModule,
     MongoModule,
     StatusModule,
@@ -50,6 +53,7 @@ export class AppModule {}
  */
 @Module({
   imports: [
+    createLoggingModule(JOBS_SERVICE_NAME),
     DatabaseModule,
     MongoModule,
     PipelineRelayModule,

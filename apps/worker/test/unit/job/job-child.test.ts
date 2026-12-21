@@ -1,5 +1,6 @@
 // 잡 자식 진입점(빌드된 dist job-child.js)의 yt2script 실행기: 실행하지 않는 잡과 yt2script 처리 실패는
 // 결과 없이 실패 kind·단계 메시지만 IPC로 보내고 0이 아닌 코드로 끝나며(영구 실패인지는 부모가 정한다), 실패 로그에는 kind·stage만 싣는다.
+// 자식 로그는 부모와 같은 형식의 stdout 한 줄 JSON(service.name aitube-worker)이다.
 // 외부 도구를 쓰지 않게 자식 PATH는 빈 폴더이고 모델 폴더는 빈 임시 폴더다(실제 전사·요약은 test/engine).
 // 요약·분류 잡의 Ollama 요청은 preload의 가짜 fetch가 응답한다.
 import { fork } from 'node:child_process'
@@ -18,7 +19,8 @@ import { makeTempDir, removeTempDir } from '../../support/worker-env.js'
 
 interface ChildRun {
   code: number | null
-  stderr: string
+  /** 자식이 stdout·stderr에 쓴 전체 출력 */
+  output: string
   messages: unknown[]
 }
 
@@ -64,7 +66,9 @@ describe('잡 자식: yt2script 실행기', () => {
     const run = await runChild(createRequest('transcribe', 'medium'))
     expect(run.code).toBe(1)
     expect(run.messages).toEqual([{ failure: { kind: 'unsupported-job', stage: null } }])
-    expect(run.stderr).toContain('medium')
+    expect(run.output).toContain('medium')
+    const [record] = parseLogLines(run.output)
+    expect(record).toMatchObject({ level: 'error', 'service.name': 'aitube-worker' })
   })
 
   it('요약 실패(Ollama에 없는 모델)는 kind만 알리고 0이 아닌 코드로 끝나며 로그·메시지에 제목·전사 문장이 없다', async () => {
@@ -74,9 +78,9 @@ describe('잡 자식: yt2script 실행기', () => {
       { progress: { type: 'stage', stage: 'check-model' } },
       { failure: { kind: 'tool-missing', stage: null } },
     ])
-    expect(run.stderr).toMatch(KIND_LOG_PATTERN)
-    expect(run.stderr).not.toContain(SYNTH_TITLE)
-    expect(run.stderr).not.toContain(SYNTH_SENTENCE)
+    expect(run.output).toMatch(KIND_LOG_PATTERN)
+    expect(run.output).not.toContain(SYNTH_TITLE)
+    expect(run.output).not.toContain(SYNTH_SENTENCE)
   })
 
   it('yt2script 처리 실패(모델 파일 없음)는 단계 진행 뒤 kind·stage만 알리고 0이 아닌 코드로 끝나며 로그·메시지에 모델 경로가 없다', async () => {
@@ -86,8 +90,8 @@ describe('잡 자식: yt2script 실행기', () => {
       { progress: { type: 'stage', stage: 'check-model' } },
       { failure: { kind: 'tool-missing', stage: 'check-model' } },
     ])
-    expect(run.stderr).toMatch(FAILURE_LOG_PATTERN)
-    expect(run.stderr).not.toContain(modelsDir)
+    expect(run.output).toMatch(FAILURE_LOG_PATTERN)
+    expect(run.output).not.toContain(modelsDir)
   })
 })
 
@@ -109,7 +113,7 @@ describe('잡 자식: classify 실행기', () => {
     expect(run.messages).toContainEqual({
       progress: { type: 'attempt', stage: 'classify', attempt: 3, attempts: 3 },
     })
-    expect(run.stderr).not.toContain(SYNTH_TITLE)
+    expect(run.output).not.toContain(SYNTH_TITLE)
   })
 })
 
@@ -175,7 +179,7 @@ function createRequest(kind: JobChildRequest['kind'], whisperModel: string): Job
   return { ...common, kind, jobKey: 'summarize-synth', params, input }
 }
 
-/** 빌드된 자식을 띄워 요청 하나를 보내고 종료 코드·stderr·받은 메시지를 모은다 */
+/** 빌드된 자식을 띄워 요청 하나를 보내고 종료 코드·출력(stdout·stderr)·받은 메시지를 모은다 */
 async function runChild(request: JobChildRequest, invalidAttempts = 0): Promise<ChildRun> {
   const child = fork(DEFAULT_JOB_CHILD_ENTRY, [], {
     cwd: dir,
@@ -186,16 +190,26 @@ async function runChild(request: JobChildRequest, invalidAttempts = 0): Promise<
       OLLAMA_FIXTURE_INVALID_ATTEMPTS: String(invalidAttempts),
     },
     execArgv: ['--import', pathToFileURL(OLLAMA_FETCH_FIXTURE).href],
-    stdio: ['ignore', 'ignore', 'pipe', 'ipc'],
+    stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
   })
   const messages: unknown[] = []
   child.on('message', (message) => messages.push(message))
-  let stderr = ''
-  child.stderr?.on('data', (chunk: Buffer) => {
-    stderr += chunk.toString()
-  })
+  let output = ''
+  function appendOutput(chunk: Buffer): void {
+    output += chunk.toString()
+  }
+  child.stdout?.on('data', appendOutput)
+  child.stderr?.on('data', appendOutput)
   const exited = once(child, 'close') as Promise<[number | null]>
   child.send(request)
   const [code] = await exited
-  return { code, stderr, messages }
+  return { code, output, messages }
+}
+
+/** 출력이 모두 한 줄 JSON인지 확인하고 해석한 기록을 돌려준다 */
+function parseLogLines(output: string): Record<string, unknown>[] {
+  return output
+    .trimEnd()
+    .split('\n')
+    .map((line) => JSON.parse(line) as Record<string, unknown>)
 }

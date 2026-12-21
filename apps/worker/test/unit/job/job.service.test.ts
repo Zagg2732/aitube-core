@@ -1,4 +1,4 @@
-// 큐 소비(JobConsumerService)의 claim granted 로그: 시작 한 줄(영상·종류·세대·lease epoch)과 끝 로그의 총 소요 시간.
+// 큐 소비(JobConsumerService)의 claim granted 로그: 시작 한 줄(구조화 필드 job.id·job.generation·video.id·job.type·lease.epoch)과 끝 로그의 총 소요 시간.
 // claim 결과별 ACK·미룸은 큐 시험(test/queue)이 실제 Redis로 확인한다.
 import { type ClaimGranted, transcribeJobKey } from '@aitube/job-contracts'
 import { Logger } from '@nestjs/common'
@@ -16,6 +16,8 @@ import {
   JobConsumerService,
   type JobRunOutcome,
 } from '../../../src/modules/job/job.service.js'
+
+type LogRecord = Record<string, unknown> & { msg?: string }
 
 const LEASE_TOKEN = 'synthLeaseToken_0123456789-abcdefghijABCDEF'
 const transcribeParams = { videoId: 'Synth_vid-1', whisperModel: 'large-v3' }
@@ -47,24 +49,29 @@ describe('큐 소비: claim granted 시작·끝 로그', () => {
       const log = vi.spyOn(Logger.prototype, 'log').mockImplementation(() => {})
       await runGrantedJob(outcome)
 
-      // Nest 모듈 초기화 로그도 같은 Logger로 나오므로 이 잡의 라벨이 있는 줄만 본다
+      // Nest 모듈 초기화 로그도 같은 Logger로 나오므로 이 잡의 job.id 필드가 있는 줄만 본다
       const lines = log.mock.calls
-        .map(([message]) => String(message))
-        .filter((message) => message.includes(`job=${lease.jobKey} g2`))
+        .map(([message]) => message as LogRecord)
+        .filter((message) => message?.['job.id'] === lease.jobKey)
       expect(lines).toHaveLength(2)
       const [start, end] = lines
-      for (const field of [`video=${lease.videoId}`, 'kind=transcribe', 'epoch=7']) {
-        expect(start).toContain(field)
-      }
-      expect(end).toContain(endText)
-      expect(end).toMatch(ELAPSED_PATTERN)
+      expect(start).toMatchObject({
+        'job.id': lease.jobKey,
+        'job.generation': 2,
+        'video.id': lease.videoId,
+        'job.type': 'transcribe',
+        'lease.epoch': 7,
+      })
+      expect(end).toMatchObject({ 'job.id': lease.jobKey, 'job.generation': 2 })
+      expect(end.msg).toContain(endText)
+      expect(end.msg).toMatch(ELAPSED_PATTERN)
     },
   )
 
   it('시작·끝 정보 로그에 lease 토큰을 싣지 않는다', async () => {
     const log = vi.spyOn(Logger.prototype, 'log').mockImplementation(() => {})
     await runGrantedJob('completed')
-    expect(log.mock.calls.map(([message]) => String(message)).join('\n')).not.toContain(LEASE_TOKEN)
+    expect(JSON.stringify(log.mock.calls)).not.toContain(LEASE_TOKEN)
   })
 })
 

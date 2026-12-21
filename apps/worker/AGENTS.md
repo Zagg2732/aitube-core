@@ -6,6 +6,7 @@ api와 다른 점은 정본 §12에 있다. 요약하면 다음과 같다.
 
 - `src` 루트에는 `main.ts`와 `app.module.ts`(`WorkerAppModule`)만 둔다. ROLE과 CLI는 없다.
 - 설정은 `src/common/config/`에서만 읽는다. 비밀은 저장소 밖 env 파일에 둔다(`WORKER_ENV_FILE`, 기본 `~/.config/aitube-worker/env`, 권한 0600 이하. Windows는 권한 비트 검사 없이 사용자가 `icacls`로 ACL을 확인·제한한다). 토큰과 Redis 비밀번호는 로그·오류에 싣지 않는다.
+- 로그는 api와 같은 stdout 한 줄 JSON(pino, `service.name` `aitube-worker`, 형식은 `src/common/logging/` 한 곳)이고 잡 자식 프로세스도 같은 형식을 쓴다([구조 정본 §6.1](../../docs/standards/backend-structure.md#61-로그)).
 - DB에 접근하지 않는다. 상태는 api 내부 API(claim·heartbeat·complete·fail)를 거친다.
 - 가독성·선언 순서·코드 안 명명은 [`docs/standards/code-style.md`](../../docs/standards/code-style.md)를 따른다.
 - 테스트는 `test/unit`, `test/queue`(실제 Redis 큐 시험, `npm run verify:queue`로만 실행), `test/engine`(실제 도구 엔진 시험, 아래 수동 명령으로만 실행)에 둔다. env 파일은 임시 디렉터리에만 만들고, 실제 `~/.config/aitube-worker`는 만들거나 고치지 않는다.

@@ -34,7 +34,7 @@ const SUFFIX_SUBDIRS: Readonly<Record<string, string>> = {
 }
 /** domain/이 import하면 안 되는 I/O 역할 폴더(B-4) */
 const IO_SUBDIRS = ['repository', 'schema', 'client']
-const COMMON_SUBDIRS = ['config', 'database', 'http', 'mongo', 'util', 'youtube']
+const COMMON_SUBDIRS = ['config', 'database', 'http', 'logging', 'mongo', 'util', 'youtube']
 /** 기능 루트 파일 역할: module은 필수, controller·service는 필요할 때만 */
 const MODULE_ROOT_ROLES = ['module', 'controller', 'service']
 /** process.env를 읽을 수 있는 유일한 위치 */
@@ -42,6 +42,8 @@ const CONFIG_DIR = 'common/config/'
 const MAX_DEPTH = 3 // modules/<domain>/<role>/x.ts
 const FORBIDDEN_PAIRS: ReadonlyArray<readonly [string, string]> = [['discovery', 'catalog']]
 const KNOWN_DOMAINS = ['discovery', 'catalog']
+/** B-5 예외: 기능 이름과 철자가 겹치는 외부 표준 키(OpenTelemetry semantic conventions 로그 필드). 리터럴 전체가 같을 때만 뺀다 */
+const COMMON_EXTERNAL_KEY_LITERALS = ['http.response.status_code']
 const KEBAB_FILE = /^[a-z0-9]+(?:-[a-z0-9]+)*(?:\.[a-z0-9]+(?:-[a-z0-9]+)*)*\.ts$/
 // domain/이 import할 수 있는 패키지 화이트리스트(그 외 pg·ioredis·bullmq·axios·undici·node:*·@nestjs/* 등 전부 차단)
 const DOMAIN_ALLOWED_PACKAGES = /^@aitube\/contracts(?:\/|$)/
@@ -285,7 +287,7 @@ describe('apps/api 구조 규칙 — 합성 위반 사례 자체 검증', () => 
       'modules/review/dto/review.request.ts: dto/ 파일은 *.dto.ts만 허용',
       'modules/review/index.ts: 앱 내부 배럴(index.ts) 금지',
       'controllers/app-extra.controller.ts: src 루트 허용 폴더(common·modules) 밖',
-      'common/misc.ts: common/<config|database|http|mongo|util|youtube>/x.ts 형식 아님',
+      'common/misc.ts: common/<config|database|http|logging|mongo|util|youtube>/x.ts 형식 아님',
       'modules/catalog/catalog.module.ts: 모듈 파일 누락',
     ])
   })
@@ -1091,7 +1093,9 @@ function checkCommonPurity(files: readonly SourceFile[]): string[] {
     for (const target of outsideTargets) {
       violations.push(`${file.path} → ${target}: common/ 밖 src import 금지`)
     }
-    const literals = extractStringLiterals(file.source)
+    const literals = extractStringLiterals(file.source).filter(
+      (literal) => !COMMON_EXTERNAL_KEY_LITERALS.includes(literal),
+    )
     const hardcoded = [...domains].filter((domain) => {
       const word = new RegExp(`(?<![A-Za-z])${domain}(?![A-Za-z])`, 'i')
       return literals.some((literal) => word.test(literal))

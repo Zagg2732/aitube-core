@@ -23,6 +23,9 @@
     "@nestjs/core": "12.6.3",
     "bullmq": "6.7.13",
     "ioredis": "6.1.1",
+    "nestjs-pino": "5.3.2",
+    "pino": "10.4.0",
+    "pino-http": "11.0.0",
     "reflect-metadata": "0.2.2",
     "rxjs": "7.8.2",
     "yt2script": "github:Zagg2732/yt2script-ts#623c26d1640e2ef2f70bf22e87ac053a48af16b7"

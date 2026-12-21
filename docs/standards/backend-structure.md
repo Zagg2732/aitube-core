@@ -19,6 +19,7 @@
 | 요청 검증   | `class-validator` + `class-transformer`, AppModule의 전역 `APP_PIPE`(`ValidationPipe`: `whitelist`·`forbidNonWhitelisted`·`transform`) |
 | 저장소      | Drizzle ORM + `pg`(Postgres), `mongodb` 드라이버(Mongo) 직접 사용                                                                      |
 | 테스트·빌드 | Vitest(기본 Oxc 변환), `@nestjs/testing`, Nest CLI 빌드, Biome                                                                         |
+| 로그        | `nestjs-pino`·`pino`·`pino-http`(api·worker, stdout 한 줄 JSON, [§6.1](#61-로그))                                                      |
 
 ## 2. 폴더 구조
 
@@ -33,7 +34,8 @@ apps/api/
 │   │   ├── database/           # Postgres Pool·Drizzle 토큰, 마이그레이션 실행, DB 쓰기 오류
 │   │   ├── mongo/              # MongoClient 토큰(부팅 시 미연결), Mongo 오류 정제
 │   │   ├── youtube/            # YouTube Data API 전송·원본 로그(Mongo), 기능별 응답 매핑은 각 기능 client/
-│   │   ├── http/               # 기능 지식이 없는 범용 필터·가드·인터셉터·미들웨어(필요 시)
+│   │   ├── http/               # 기능 지식이 없는 범용 필터·가드·인터셉터·미들웨어(필요 시, 접근 로그 access-log.middleware.ts)
+│   │   ├── logging/            # 로그 형식(stdout 한 줄 JSON, pino)의 유일한 위치와 Nest 로거 모듈(§6.1)
 │   │   └── util/               # 도메인 무관 순수 유틸(필요 시)
 │   └── modules/
 │       └── <기능>/             # kebab-case. 폴더명 = Nest 모듈 = Postgres 스키마
@@ -116,7 +118,7 @@ apps/api/
 - **B-2 Discovery ↔ Catalog 직접 의존 금지**: 두 기능은 서로 어떤 파일도 import하지 않는다(Outbox·상위 오케스트레이션으로 연결).
 - **B-3 순환 의존과 `forwardRef` 금지**.
 - **B-4 `domain/` 순수성**: 같은 기능의 `domain/`·`dto/`, `common/util/`, `@aitube/contracts`만 import한다.
-- **B-5 `common/` 순수성**: `common/`은 `modules/*`를 import하지 않고 기능 이름을 문자열로 하드코딩하지 않는다.
+- **B-5 `common/` 순수성**: `common/`은 `modules/*`를 import하지 않고 기능 이름을 문자열로 하드코딩하지 않는다. 기능 이름과 철자가 겹치는 외부 표준 키(OTel 로그 필드 `http.response.status_code`)만 리터럴 전체 일치로 예외다(아키텍처 테스트 `COMMON_EXTERNAL_KEY_LITERALS`).
 - **설정 경계**: `process.env`는 `src/common/config/`에서만 읽는다. 나머지는 DI로 타입 지정 설정을 받는다.
 
 ## 5. 설정 (`src/common/config/`)
@@ -155,6 +157,13 @@ apps/api/
 - 수집 순서는 키 확인 → Postgres 사전 점검 → Mongo 연결·인덱스 확인 → 외부 API이다. 원본 저장에 실패하면 가공 데이터를 쓰지 않는다(fail-closed).
 - Mongo·DB 오류는 `common/`의 정제 함수(`common/mongo/mongo-error.ts` 등)로 자격 증명을 지운 메시지만 내보내고, 원본 예외를 `cause`로 붙이지 않는다.
 - CLI 명령은 그 명령에 필요한 모듈만 import한 애플리케이션 컨텍스트로 실행한다.
+
+## 6.1 로그
+
+- **형식**: 동기 stdout 한 줄 JSON(사건 하나 = 한 줄, 파일 쓰기·transport·worker thread 없음. pino 기본 stdout 대상은 비동기라 Nest 종료 훅의 신호 재종료 때 마지막 줄이 사라진다), 필드 이름은 OpenTelemetry semantic conventions. `level`은 글자(`info`·`warn`·`error` 등), `time`은 ISO 8601 UTC, `msg`, base는 `service.name`(`aitube-api`·`aitube-jobs`, 워커 `aitube-worker`)만이다(pid·hostname 없음). 레벨은 info 고정(env 없음). 형식은 api `common/logging/log-format.ts`, 워커 `common/logging/log-format.ts` 한 곳씩에서만 정한다(두 앱 공용 패키지 없음). `redact`로 `authorization`·`cookie`·`set-cookie` 헤더 경로(`err` 안 포함)를 지운다(허용 목록이 1차 방어).
+- **Nest 로거**: 기존 `new Logger(...)` 호출은 그대로 두고 nestjs-pino로 출력만 바꾼다. `main.ts`가 `bufferLogs: true`로 부팅 로그를 모았다가 `app.useLogger(app.get(Logger))`(nestjs-pino)로 설치해 JSON으로 내보낸다. 컨텍스트는 nestjs-pino 기본 `context` 필드다. 시험이 `BootstrapOptions.logger`를 넘기면 그 로거를 쓰고 api는 루트 pino 출력(접근 로그 포함)을 끈다. 모듈을 만들다 실패한 부팅 오류는 pino 설치 전이라 Nest 기본 로거로 나온다.
+- **접근 로그(ROLE=api)**: `common/http/access-log.middleware.ts`(pino-http)를 `configureHttpApp`이 본문 파서보다 먼저 `app.use`로 등록해 본문 파서 413·400, 가드 401, 라우트 없음 404, 정상 응답 모두 응답 종료 시 정확히 한 줄을 남긴다(Nest 모듈 미들웨어는 `useBodyParser` 뒤에 붙어 본문 파서가 끝낸 응답을 보지 못한다). 레벨은 5xx error, 4xx warn, 그 밖 info. 필드는 허용 목록 `http.request.method`·`url.path`(쿼리·호스트·사용자 정보 제외, origin-form 철자 유지)·`http.response.status_code`·`http.server.request.duration`(초)과 `request.id`(pino-http 기본 genReqId)뿐이고, 메시지는 `METHOD 경로 상태코드`다. 기본 `req`·`res` 직렬화(헤더·쿼리·IP·원격 포트)는 싣지 않는다. 로거 모듈(nestjs-pino `useExisting`)이 그 요청 로거를 이어 요청 중의 앱 로그에도 같은 `request.id`가 붙는다. ROLE=jobs는 접근 로그 없이 같은 형식의 앱 로그만 낸다. CLI(`cli.ts`) 출력은 운영자용 텍스트로 둔다.
+- **워커**: 감독 프로세스의 Nest 로그와 잡 자식 프로세스(부모 stdout을 물려받음)의 로그 모두 같은 형식의 pino를 쓴다(자식은 `client/job-child-logger.ts`). 큐 소비 잡 로그는 `job.id`(jobKey)·`job.generation`을, 시작 로그는 `video.id`·`job.type`(kind)·`lease.epoch`도 구조화 필드로 싣는다(§12 로그 규칙).
 
 ## 7. 큐·Outbox (ADR 0004)
 
@@ -203,7 +212,7 @@ apps/api/
   - 커서는 마지막 항목의 정렬 키 `[summarizedAt, videoId]`(둘 다 응답에 공개된 값) JSON을 base64url로 싼 값이다.
   - 커서를 해석할 수 없거나 videoId가 영상 ID 형식(`VIDEO_ID_PATTERN`, Service가 domain 파서에 넘긴다)이 아니면 400이다. videoId 형식 오류와 알 수 없는 쿼리도 400(전역 `ValidationPipe`)이다.
 - **전역 설정**:
-  - 요청 로그(경로·상태·시간만)와 기본 JSON 본문 파서(GET이라 본문 없음)는 다른 경로와 같이 적용된다.
+  - 접근 로그(메서드·경로·상태·소요 시간과 request.id만, §6.1)와 기본 JSON 본문 파서(GET이라 본문 없음)는 다른 경로와 같이 적용된다.
   - CORS는 켜지 않는다(공개 웹이 서버에서 호출한다).
   - 관리자 가드가 붙이는 `Cache-Control: no-store`는 공개 경로에 없다.
   - 요청 속도 제한은 이 경로에 없다(배포 단계 과제).
@@ -303,7 +312,7 @@ apps/api/
   - 다운로드 슬롯(워커 전체 YouTube 다운로드 동시 1건): 모든 워커가 같은 Redis 키 하나(`aitube:worker:download-slot`, 값 = 잡마다 새 소유자 토큰)를 `SET NX PX`로 잡는다. 자식은 Redis에 붙지 않는다(위 최소 환경): 전사 자식이 오디오 캐시 미적중으로 yt-dlp를 부르기 직전 IPC `{ downloadSlot: 'acquire' }`를 보내면 부모(`client/download-slot.client.ts`의 `DownloadSlotClient`)가 잡을 때까지 재시도 간격마다 다시 시도한 뒤 `{ downloadSlot: 'granted' }`로 답하고, 자식은 `downloadAudio`가 끝나면(실패 포함) `{ downloadSlot: 'release' }`를 보낸다. 감싸는 구간은 yt-dlp를 부르는 `fetchVideoInfo` → `downloadAudio`뿐이고(`client/job-download-slot.ts`, 캐시 래퍼 안쪽), 캐시가 적중하면 잡지 않는다. 잡은 동안 부모가 만료의 1/3마다 소유자 확인 후 갱신하고(이미 잃었으면 경고만, 다운로드는 그대로 끝낸다), 놓기도 소유자 확인 후 한다(만료 뒤 다른 워커가 잡은 슬롯을 건드리지 않게). 놓을 때는 키를 지우지 않고 Lua 한 번으로 값을 간격 표시값(`gap`, 소유자 토큰과 겹치지 않음)으로 바꾸고 만료를 연속 다운로드 간격(60초)으로 둔다. 그래서 앞 다운로드가 끝난 시점부터 간격 동안 어느 워커도 `SET NX`로 잡지 못하고, 놓은 뒤 늦게 도착한 원 소유자의 갱신·해제는 소유자가 맞지 않아 간격을 바꾸거나 지우지 않는다. 다운로드를 시작하지 않은 슬롯(아래 늦게 잡힌 슬롯)만 간격 없이 지운다. 해제가 실패하거나 워커가 죽어 만료로 풀리면 간격은 보장하지 않는다. 대기 로그는 처음 한 번과 획득 때만 남긴다. 기다리는 것은 트리 종료를 시작하거나(deadline·종료 신호) 자식이 끝날 때까지라 잡 deadline을 넘지 않는다. 그 뒤에는 새 허가를 보내지 않고, 늦게 잡힌 슬롯(진행 중이던 SET의 성공)은 간격 없이 바로 소유자 확인 후 지운다(실패하면 만료에 맡긴다). Windows 유예 중 자식이 살아 있어도 yt-dlp를 새로 시작하지 않는다. 워커가 죽으면 만료로 풀린다. Redis 오류는 코드만 경고로 남기고 획득은 다시 시도하며, 갱신·해제 실패는 만료에 맡긴다. 키·만료(30초)·재시도 간격(1초)·연속 다운로드 간격(60초, `gapMs`)은 `worker-config.ts`의 상수 한 곳(`WorkerConfig.downloadSlot`)이고 env로 바꾸지 않는다(기기 간 값 불일치 방지).
 - **lock·stalled**: `lockDuration` 60초(api `LEASE_TTL_MS` 기본값과 같다, 살아 있는 동안 BullMQ가 절반마다 연장), `maxStalledCount`는 사실상 무제한(`Number.MAX_SAFE_INTEGER`)이다. 프로세스 중단·잠자기로 lock이 끊기면 같은 jobId(같은 세대)가 재전달되고 claim이 같은 세대 재claim이나 423으로 흡수한다. claim 200마다 DB attempt가 오르고, 시도 상한(3)을 다 쓴 잡의 다음 claim은 410 failed라 ACK된다(§7 **실패 종료**).
 - **종료**: SIGTERM·SIGINT에 새 잡 수신을 멈추고(Windows는 SIGTERM이 오지 않는다: 콘솔 Ctrl+C가 SIGINT다. 콘솔 창을 닫는 것은 SIGHUP이라 정리 경로를 타지 않는다), 큐 소비자(`JobQueueConsumer.close()`)가 handler의 `signal`을 abort해 진행 중 잡의 자식 트리를 위 **잡 실행** 절차로 끝낸다. 그 잡은 complete 없이 미룬 뒤(작업 폴더 삭제) Redis를 닫고 코드 0으로 끝난다. Redis에 한 번도 연결되지 못했으면(받은 잡이 없다) BullMQ의 잡 대기가 끝나지 않으므로 기다리지 않고 닫는다.
-- 로그에는 jobKey·세대·결과·지연 시각, claim granted 직후 시작 한 줄(영상 ID·종류·lease epoch), 위 진행 메시지, 완료·영구 실패 기록 줄의 총 소요 시간(claim granted부터)만 싣는다(워커 토큰·lease 토큰·Redis URL 없음, Redis 오류는 코드만). claim 응답에 attempt가 없어 시작 줄에 attempt는 싣지 않는다.
+- 로그에는 jobKey·세대·결과·지연 시각(큐 소비 잡 로그는 `job.id`·`job.generation` 구조화 필드, 시작 줄은 `video.id`·`job.type`·`lease.epoch`도 필드, §6.1), claim granted 직후 시작 한 줄(영상 ID·종류·lease epoch), 위 진행 메시지, 완료·영구 실패 기록 줄의 총 소요 시간(claim granted부터)만 싣는다(워커 토큰·lease 토큰·Redis URL 없음, Redis 오류는 코드만). claim 응답에 attempt가 없어 시작 줄에 attempt는 싣지 않는다.
 - **설정**: `src/common/config/worker-config.ts`가 `process.env`와 `process.loadEnvFile`을 쓰는 유일한 위치다. `WorkerConfigModule`이 `WORKER_CONFIG`·`WORKER_VERSION`을 제공한다. 워커는 역할이 하나라 설정 전체를 기동 때 한 번에 검증한다(fail-closed). 오류 메시지에는 변수 이름과 허용 형식만 싣는다(값·파일 경로 없음).
 
 | 설정                            | 규칙                                                                                                                                                                                                                                                     |

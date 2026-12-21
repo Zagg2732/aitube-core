@@ -1,0 +1,26 @@
+# 빌드 컨텍스트는 저장소 루트다. 비밀(.env*)·로컬 산출물·Git 기록을 이미지 빌드에 넘기지 않는다.
+**/.env*
+# 키·자격 증명 파일
+**/*.pem
+**/*.key
+**/*.p12
+**/*.pfx
+**/.npmrc
+**/credentials*.json
+**/service-account*.json
+**/id_rsa*
+**/id_ed25519*
+**/node_modules
+**/dist
+**/.next
+**/out
+**/*.tsbuildinfo
+**/coverage
+**/*.log
+.git
+.github
+.claude
+.agents
+infra
+docs
+**/test

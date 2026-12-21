@@ -19,7 +19,7 @@
 | 요청 검증   | `class-validator` + `class-transformer`, AppModule의 전역 `APP_PIPE`(`ValidationPipe`: `whitelist`·`forbidNonWhitelisted`·`transform`) |
 | 저장소      | Drizzle ORM + `pg`(Postgres), `mongodb` 드라이버(Mongo) 직접 사용                                                                      |
 | 테스트·빌드 | Vitest(기본 Oxc 변환), `@nestjs/testing`, Nest CLI 빌드, Biome                                                                         |
-| 로그        | `nestjs-pino`·`pino`·`pino-http`(api·worker, stdout 한 줄 JSON, [§6.1](#61-로그))                                                      |
+| 로그        | `nestjs-pino`·`pino`·`pino-http`(api·worker, web은 `pino`만, stdout 한 줄 JSON, [§6.1](#61-로그))                                      |
 
 ## 2. 폴더 구조
 
@@ -161,6 +161,7 @@ apps/api/
 ## 6.1 로그
 
 - **형식**: 동기 stdout 한 줄 JSON(사건 하나 = 한 줄, 파일 쓰기·transport·worker thread 없음. pino 기본 stdout 대상은 비동기라 Nest 종료 훅의 신호 재종료 때 마지막 줄이 사라진다), 필드 이름은 OpenTelemetry semantic conventions. `level`은 글자(`info`·`warn`·`error` 등), `time`은 ISO 8601 UTC, `msg`, base는 `service.name`(`aitube-api`·`aitube-jobs`, 워커 `aitube-worker`)만이다(pid·hostname 없음). 레벨은 info 고정(env 없음). 형식은 api `common/logging/log-format.ts`, 워커 `common/logging/log-format.ts` 한 곳씩에서만 정한다(두 앱 공용 패키지 없음). `redact`로 `authorization`·`cookie`·`set-cookie` 헤더 경로(`err` 안 포함)를 지운다(허용 목록이 1차 방어).
+- **web**: web 서버(`aitube-web`)도 같은 형식이다. 정본은 [웹 구조 §8](./web-structure.md#8-서버-로그)(`apps/web/src/lib/server-logger.ts`).
 - **Nest 로거**: 기존 `new Logger(...)` 호출은 그대로 두고 nestjs-pino로 출력만 바꾼다. `main.ts`가 `bufferLogs: true`로 부팅 로그를 모았다가 `app.useLogger(app.get(Logger))`(nestjs-pino)로 설치해 JSON으로 내보낸다. 컨텍스트는 nestjs-pino 기본 `context` 필드다. 시험이 `BootstrapOptions.logger`를 넘기면 그 로거를 쓰고 api는 루트 pino 출력(접근 로그 포함)을 끈다. 모듈을 만들다 실패한 부팅 오류는 pino 설치 전이라 Nest 기본 로거로 나온다.
 - **접근 로그(ROLE=api)**: `common/http/access-log.middleware.ts`(pino-http)를 `configureHttpApp`이 본문 파서보다 먼저 `app.use`로 등록해 본문 파서 413·400, 가드 401, 라우트 없음 404, 정상 응답 모두 응답 종료 시 정확히 한 줄을 남긴다(Nest 모듈 미들웨어는 `useBodyParser` 뒤에 붙어 본문 파서가 끝낸 응답을 보지 못한다). 레벨은 5xx error, 4xx warn, 그 밖 info. 필드는 허용 목록 `http.request.method`·`url.path`(쿼리·호스트·사용자 정보 제외, origin-form 철자 유지)·`http.response.status_code`·`http.server.request.duration`(초)과 `request.id`(pino-http 기본 genReqId)뿐이고, 메시지는 `METHOD 경로 상태코드`다. 기본 `req`·`res` 직렬화(헤더·쿼리·IP·원격 포트)는 싣지 않는다. 로거 모듈(nestjs-pino `useExisting`)이 그 요청 로거를 이어 요청 중의 앱 로그에도 같은 `request.id`가 붙는다. ROLE=jobs는 접근 로그 없이 같은 형식의 앱 로그만 낸다. CLI(`cli.ts`) 출력은 운영자용 텍스트로 둔다.
 - **워커**: 감독 프로세스의 Nest 로그와 잡 자식 프로세스(부모 stdout을 물려받음)의 로그 모두 같은 형식의 pino를 쓴다(자식은 `client/job-child-logger.ts`). 큐 소비 잡 로그는 `job.id`(jobKey)·`job.generation`을, 시작 로그는 `video.id`·`job.type`(kind)·`lease.epoch`도 구조화 필드로 싣는다(§12 로그 규칙).

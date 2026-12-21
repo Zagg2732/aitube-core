@@ -3,9 +3,22 @@ import { requestPublicApi, sendPublicApi } from '../../../src/lib/public-api-cli
 
 type Respond = () => Promise<Response>
 
+const logLines = vi.hoisted((): string[] => [])
+
+vi.mock('../../../src/lib/server-logger', async (importOriginal) => {
+  const original = await importOriginal<typeof import('../../../src/lib/server-logger')>()
+  return {
+    ...original,
+    serverLogger: original.createServerLogger({
+      write: (line: string) => void logLines.push(line),
+    }),
+  }
+})
+
 const BASE_URL = 'http://api.test'
 
 afterEach(() => {
+  logLines.length = 0
   vi.unstubAllGlobals()
   vi.unstubAllEnvs()
 })
@@ -140,6 +153,59 @@ describe('공개 전송 클라이언트(requestPublicApi) — 공통 실패', ()
       expect(serialized).not.toContain('internal-api.local')
     },
   )
+})
+
+describe('공개 전송 클라이언트 — 실패 로그', () => {
+  it('연결 실패는 쿼리 없는 경로와 error.type만 담은 error 한 줄이다', async () => {
+    vi.stubEnv('API_BASE_URL', BASE_URL)
+    stubFetch(() => Promise.reject(new TypeError('fetch failed')))
+    await requestPublicApi({ path: '/videos?q=합성검색', method: 'GET' })
+    expect(logLines).toHaveLength(1)
+    expect(logLines[0]).not.toContain('합성검색')
+    expect(logLines[0]).not.toContain('api.test')
+    const record = JSON.parse(logLines[0]) as Record<string, unknown>
+    expect(record).toMatchObject({
+      level: 'error',
+      'http.request.method': 'GET',
+      'url.path': '/videos',
+      'error.type': 'unreachable',
+    })
+    expect(record).not.toHaveProperty('http.response.status_code')
+  })
+
+  it('상태를 받은 뒤 본문 읽기가 시간 초과로 끊기면 그 상태를 함께 남긴다', async () => {
+    vi.stubEnv('API_BASE_URL', BASE_URL)
+    const body = new ReadableStream({
+      start: (controller) => controller.error(new DOMException('합성', 'TimeoutError')),
+    })
+    stubFetch(async () => new Response(body, { status: 200 }))
+    await requestPublicApi({ path: '/videos' })
+    expect(logLines).toHaveLength(1)
+    expect(JSON.parse(logLines[0])).toMatchObject({
+      'url.path': '/videos',
+      'http.response.status_code': 200,
+      'error.type': 'timeout',
+    })
+  })
+
+  it('5xx는 상태 코드를 담은 error 한 줄이고, 404는 남기지 않는다', async () => {
+    vi.stubEnv('API_BASE_URL', BASE_URL)
+    stubFetch(async () => new Response('합성 내부 오류', { status: 503 }))
+    await sendPublicApi({ path: '/admin/x?page=2', method: 'POST' })
+    expect(logLines).toHaveLength(1)
+    expect(JSON.parse(logLines[0])).toMatchObject({
+      level: 'error',
+      'http.request.method': 'POST',
+      'url.path': '/admin/x',
+      'http.response.status_code': 503,
+      'error.type': 'http',
+    })
+
+    logLines.length = 0
+    stubFetch(async () => new Response('합성 없음', { status: 404 }))
+    await requestPublicApi({ path: '/videos/v1' })
+    expect(logLines).toEqual([])
+  })
 })
 
 function stubFetch(respond: Respond) {

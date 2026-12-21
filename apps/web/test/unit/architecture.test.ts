@@ -37,6 +37,9 @@ const SERVER_DIRECTIVE_PATTERN = /^\s*(['"])use server\1/
 const SERVER_ONLY_PATH_PATTERN = /^(?:features\/[^/]+\/api\/|lib\/[^/]+-api-client(?:\.ts)?$)/
 const NEXT_HEADERS = 'next/headers'
 const ENV_ALLOWED_PATH_PATTERN = /^(?:lib\/|features\/[^/]+\/api\/)/
+/** instrumentation.ts는 Next 문서 방식대로 NEXT_RUNTIME으로 런타임만 가른다(그 접근만 허용) */
+const INSTRUMENTATION_PATH = 'instrumentation.ts'
+const NEXT_RUNTIME_ACCESS_PATTERN = /\bprocess\.env\.NEXT_RUNTIME\b/g
 const PROCESS_ENV_PATTERN = /\bprocess\.env\b/
 const PUBLIC_ROUTE_PATTERN = /^app\/(?:page\.tsx$|\(public\)\/)/
 /** 공개 라우트·공개 feature가 import하면 안 되는 관리자 모듈(W6, 관리자 세션 쿠키 헬퍼 포함) */
@@ -76,7 +79,7 @@ describe('apps/web 구조 규칙 — 실제 src 검사', () => {
     expect(checkClientGraph(tree.files)).toEqual([])
   })
 
-  it('W6 process.env는 lib/와 features/*/api/에서만 읽는다', () => {
+  it('W6 process.env는 lib/·features/*/api/에서만 읽고 instrumentation.ts는 NEXT_RUNTIME만 읽는다', () => {
     expect(checkEnvAccess(tree.files)).toEqual([])
   })
 
@@ -203,15 +206,23 @@ describe('apps/web 구조 규칙 — 합성 위반 사례 자체 검증', () => 
     ])
   })
 
-  it('W6 lib/·features/*/api/ 밖의 process.env 읽기를 잡아낸다', () => {
+  it('W6 lib/·features/*/api/ 밖의 process.env 읽기를 잡고 instrumentation.ts는 NEXT_RUNTIME만 허용한다', () => {
     const files = [
       createSourceFile('lib/public-api-client.ts', 'process.env.API_BASE_URL'),
       createSourceFile('features/a/api/a.ts', 'process.env.A'),
+      createSourceFile('instrumentation.ts', 'process.env.NEXT_RUNTIME'),
       createSourceFile('features/a/components/Link.tsx', 'process.env.A'),
       createSourceFile('app/page.tsx', '// process.env는 주석이면 무시한다'),
     ]
     expect(checkEnvAccess(files)).toEqual([
-      'features/a/components/Link.tsx: process.env는 lib/·features/*/api/에서만 읽는다',
+      'features/a/components/Link.tsx: process.env는 lib/·features/*/api/에서만 읽는다(instrumentation.ts는 NEXT_RUNTIME만)',
+    ])
+    const instrumentation = createSourceFile(
+      'instrumentation.ts',
+      "process.env.NEXT_RUNTIME === 'nodejs' && process.env.API_BASE_URL",
+    )
+    expect(checkEnvAccess([instrumentation])).toEqual([
+      'instrumentation.ts: process.env는 lib/·features/*/api/에서만 읽는다(instrumentation.ts는 NEXT_RUNTIME만)',
     ])
   })
 
@@ -399,12 +410,22 @@ function isServerActionModule(file: SourceFile): boolean {
   return SERVER_DIRECTIVE_PATTERN.test(stripComments(file.source))
 }
 
-/** W6: process.env는 lib/와 features/<f>/api/에서만 읽는다. */
+/** W6: process.env는 lib/와 features/<f>/api/에서만 읽는다. instrumentation.ts는 NEXT_RUNTIME 접근만 허용한다. */
 function checkEnvAccess(files: readonly SourceFile[]): string[] {
   return files
     .filter((file) => !ENV_ALLOWED_PATH_PATTERN.test(file.path))
-    .filter((file) => PROCESS_ENV_PATTERN.test(stripComments(file.source)))
-    .map((file) => `${file.path}: process.env는 lib/·features/*/api/에서만 읽는다`)
+    .filter((file) => PROCESS_ENV_PATTERN.test(toEnvCheckedCode(file)))
+    .map(
+      (file) =>
+        `${file.path}: process.env는 lib/·features/*/api/에서만 읽는다(instrumentation.ts는 NEXT_RUNTIME만)`,
+    )
+}
+
+/** 주석을 지우고, instrumentation.ts면 허용된 NEXT_RUNTIME 접근도 지운 코드 */
+function toEnvCheckedCode(file: SourceFile): string {
+  const code = stripComments(file.source)
+  if (file.path !== INSTRUMENTATION_PATH) return code
+  return code.replace(NEXT_RUNTIME_ACCESS_PATTERN, '')
 }
 
 /** W6: 공개 라우트와 공개 라우트가 import하는 feature(공개 feature)의 관리자 모듈·next/headers import 금지. */

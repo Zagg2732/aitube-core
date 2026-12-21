@@ -41,9 +41,12 @@ apps/web/
 │   │       ├── hooks/                    # useX
 │   │       └── types.ts
 │   ├── components/                       # 도메인 용어 없는 공용 UI(두 번째 사용처에서 승격)
+│   ├── instrumentation.ts                # Next 계측: 기동 줄·onRequestError(§8)
 │   └── lib/                              # 도메인 무관 로직, 전송 클라이언트
 │       ├── admin-api-client.ts           # 관리자 전송(Bearer, no-store)
 │       ├── public-api-client.ts          # 공개 전송(토큰 없음)
+│       ├── server-logger.ts              # 서버 로그 형식(pino)의 유일한 위치(§8)
+│       ├── request-error-log.ts          # onRequestError 필드 매핑(§8)
 │       └── http-status.ts
 └── test/unit/                            # src 구조를 따라 평탄화, architecture.test.ts
 ```
@@ -79,7 +82,7 @@ apps/web/
   - `features/*/api/**`와 `lib/*-api-client.ts`에는 `import 'server-only'`를 둔다. 패키지는 추가하지 않는다(Next 내장 처리). Vitest에서 해석되지 않으면 `vitest.config.ts`에 빈 모듈 alias 한 줄을 둔다.
   - `architecture.test.ts`가 다음을 검사한다.
     1. 클라이언트 진입점(`'use client'` 파일)에서 런타임 import·재export를 따라간다. 타입 전용 import는 제외하고, 모듈 수준 `'use server'` 파일의 Server Function 참조에서는 탐색을 멈춘다. 그 외 경로에서 서버 전용 API 모듈(`features/*/api/**`)·전송 클라이언트(`lib/*-api-client.ts`)·`next/headers`에 도달하면 Fail이다.
-    2. `process.env`는 `lib/`과 `features/*/api/`에서만 읽는다.
+    2. `process.env`는 `lib/`과 `features/*/api/`에서만 읽는다. 예외: `instrumentation.ts`의 `process.env.NEXT_RUNTIME` 접근만(§8, 그 파일의 다른 env 읽기는 Fail).
     3. 공개 라우트(`app/page.tsx`·`app/(public)/**`)와 공개 feature는 `features/admin-auth`·`lib/admin-api-client`·`next/headers`를 import하지 않는다.
 
 ## 4. 데이터
@@ -169,3 +172,10 @@ apps/web/
   - 동기 컴포넌트에 `renderToStaticMarkup`을 쓰고, 텍스트와 이름 있는 속성으로 단정한다.
   - 금지: async 컴포넌트 직접 await, 속성 순서 정규식, Tailwind 클래스·장식 문자 단정.
 - **WT3. 단위 시험은 소켓 서버를 띄우지 않는다.** 브라우저가 필요한 효과(키보드, 재시도 뒤 목록 반영)는 수동 검수 기록으로 남긴다. 시험 도구 추가는 별도 승인을 받는다.
+
+## 8. 서버 로그
+
+- **위치**: 형식은 `lib/server-logger.ts` 한 곳(`'server-only'`, pino). api·worker와 같은 형식이다([백엔드 §6.1](./backend-structure.md#61-로그)): 동기 stdout 한 줄 JSON, `level` 글자, `time` ISO 8601 UTC, base는 `service.name: aitube-web`만, 레벨 info 고정, 필드 이름은 OpenTelemetry semantic conventions.
+- **진입점**: `instrumentation.ts`가 `NEXT_RUNTIME === 'nodejs'`일 때만 로거를 동적 import한다. `register()`는 기동 info 한 줄(설정값·URL 없음), `onRequestError`는 서버 오류 error 한 줄(`lib/request-error-log.ts`: `http.request.method`, 쿼리 뗀 `url.path`, `next.route.path`·`next.router.kind`·`next.route.type`, `exception.type`, 프레임(`at …`) 줄만 남긴 `exception.stacktrace`, 있으면 `next.error.digest`). 예외 메시지와 비-Error 값의 원문은 싣지 않는다(Server Action 본문 등 요청 파생 값이 섞일 수 있다).
+- **api 호출 실패**: 전송 클라이언트(`lib/public-api-client.ts`, 관리자 호출 포함)만 남긴다. 응답 없음(`unreachable`·`timeout`·`invalid-base-url`)·본문 읽기 중 끊김(`unreachable`·`timeout`, 받은 상태 포함)·5xx(`http`)·성공 상태의 비-JSON(`invalid-json`)이 error 한 줄이고, 필드는 `http.request.method`, 쿼리 뗀 `url.path`, 받은 상태가 있으면 `http.response.status_code`, `error.type`이다. **4xx는 정상 흐름이라 남기지 않는다**(api 접근 로그가 남김).
+- **금지**: 요청·응답 헤더, 쿠키, 관리자 토큰, 본문, 쿼리, API 기준 URL(사용자 정보 포함)을 싣지 않는다. 허용 목록 필드만 싣고, `redact`(`authorization`·`cookie`·`set-cookie`)는 2차 방어다. feature·컴포넌트는 로거를 직접 쓰지 않는다.

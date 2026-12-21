@@ -35,26 +35,28 @@ docker compose -f infra/compose.yaml down -v
 
 > ⚠️ `down -v`는 Postgres·Redis·MongoDB(YouTube 원본 응답 로그 포함) 데이터 볼륨을 **영구 삭제**합니다.
 
-## 배포 이미지 (api·web)
+## 배포 이미지 (api·web·admin)
 
-빌드 컨텍스트는 저장소 루트이고, 베이스는 `.nvmrc`와 같은 `node:26.14.0-slim`입니다. 두 이미지 모두 `node` 사용자로 돌고, 설정은 컨테이너 환경변수로만 받습니다(`.env*`는 `.dockerignore`로 빌드 컨텍스트에서 뺍니다). 운영 서버(EC2 t4g.small)는 linux/arm64라 다른 아키텍처에서 빌드할 때는 `--platform linux/arm64`를 붙입니다.
+빌드 컨텍스트는 저장소 루트이고, 베이스는 `.nvmrc`와 같은 `node:26.14.0-slim`입니다. 세 이미지 모두 `node` 사용자로 돌고, 설정은 컨테이너 환경변수로만 받습니다(`.env*`는 `.dockerignore`로 빌드 컨텍스트에서 뺍니다). 운영 서버(EC2 t4g.small)는 linux/arm64라 다른 아키텍처에서 빌드할 때는 `--platform linux/arm64`를 붙입니다.
 
 ```sh
 docker build -f apps/api/Dockerfile -t aitube-api:local .
 docker build -f apps/web/Dockerfile -t aitube-web:local .
+docker build -f apps/admin/Dockerfile -t aitube-admin:local .
 
 docker run --rm -e ROLE=api  -e DATABASE_URL=… aitube-api:local                       # HTTP 서버(HOST=0.0.0.0, PORT 기본 3001)
 docker run --rm -e ROLE=jobs -e DATABASE_URL=… -e REDIS_URL=redis://… aitube-api:local # relay·예약 실행기(REDIS_URL 필수)
 docker run --rm -e DATABASE_URL=… aitube-api:local node dist/cli.js db:migrate         # 마이그레이션(같은 이미지)
 # 아래 `api`는 운영 Compose 네트워크의 api 서비스 이름을 전제로 한 값이다(단독 docker run에서는 닿지 않음)
 docker run --rm -e API_BASE_URL=http://api:3001 aitube-web:local                       # Next standalone(HOSTNAME=0.0.0.0, PORT=3000)
+docker run --rm -e API_BASE_URL=http://api:3001 aitube-admin:local                     # 관리자 Next standalone(HOSTNAME=0.0.0.0, PORT=3000)
 ```
 
-api 이미지는 `apps/api/dist`와 `apps/api/drizzle`을 형제로 두고 작업 폴더가 `apps/api`입니다. web 이미지는 요청 때 렌더하므로 빌드할 때 API가 없어도 됩니다. 포트 공개·healthcheck·네트워크는 운영 Compose에서 정합니다.
+api 이미지는 `apps/api/dist`와 `apps/api/drizzle`을 형제로 두고 작업 폴더가 `apps/api`입니다. web·admin 이미지는 요청 때 렌더하므로 빌드할 때 API가 없어도 됩니다. 포트 공개·healthcheck·네트워크는 운영 Compose에서 정합니다.
 
 ## 운영 Compose (`compose.prod.yaml`)
 
-EC2 t4g.small(2GB) 한 대에서 Compose 프로젝트 `aitube-prod`로 postgres·redis·mongo·migrate·api·jobs·web을 띄웁니다. 로컬 개발용 `compose.yaml`과는 따로 씁니다. 이미지는 빌드하지 않고 `aitube-api:${AITUBE_IMAGE_TAG}`·`aitube-web:${AITUBE_IMAGE_TAG}`를 씁니다(서버로 옮기는 방식은 D5에서 정함).
+EC2 t4g.small(2GB) 한 대에서 Compose 프로젝트 `aitube-prod`로 postgres·redis·mongo·migrate·api·jobs·web·admin을 띄웁니다. 로컬 개발용 `compose.yaml`과는 따로 씁니다. 이미지는 빌드하지 않고 `aitube-api:${AITUBE_IMAGE_TAG}`·`aitube-web:${AITUBE_IMAGE_TAG}`·`aitube-admin:${AITUBE_IMAGE_TAG}`를 씁니다(서버로 옮기는 방식은 D5에서 정함).
 
 ### 준비
 
@@ -62,7 +64,7 @@ EC2 t4g.small(2GB) 한 대에서 Compose 프로젝트 `aitube-prod`로 postgres�
 2. 비밀번호는 접속 URL에 그대로 들어가므로 URL 예약 문자가 없는 값으로 만듭니다(예: `openssl rand -hex 32`).
    - Postgres·Mongo 비밀번호는 새 볼륨을 처음 초기화할 때만 적용됩니다. 바꿀 때는 앞 절의 `ALTER ROLE`·`changeUserPassword`를 운영 컨테이너에서 실행한 뒤 `.env.prod`를 같은 값으로 고치고 `up -d --wait`로 api·jobs를 다시 띄웁니다.
    - Redis 비밀번호는 기동할 때마다 `--requirepass`로 적용되므로 `.env.prod`를 고치고 `up -d --wait`하면 바뀝니다. 이때 Mac 워커의 `REDIS_URL`도 같은 비밀번호로 바꿔야 합니다.
-3. 설정은 `--env-file`로 넘깁니다. Compose가 값을 치환해 서비스마다 실제로 읽는 변수만 넘기므로, 예를 들어 web 컨테이너에는 DB 비밀번호가 들어가지 않습니다. 서비스의 `env_file:`은 쓰지 않습니다(파일 전체가 모든 컨테이너에 들어감).
+3. 설정은 `--env-file`로 넘깁니다. Compose가 값을 치환해 서비스마다 실제로 읽는 변수만 넘기므로, 예를 들어 web·admin 컨테이너에는 DB 비밀번호가 들어가지 않습니다. GCP 쿼터 콘솔 링크 값(`AITUBE_GCP_PROJECT_ID`·`AITUBE_GCP_AUTHUSER`)은 관리자 화면이 쓰므로 admin에만 넘깁니다. 서비스의 `env_file:`은 쓰지 않습니다(파일 전체가 모든 컨테이너에 들어감).
 
 ### 기동·마이그레이션 (저장소 루트)
 
@@ -73,30 +75,39 @@ docker compose --env-file infra/.env.prod -f infra/compose.prod.yaml logs migrat
 docker compose --env-file infra/.env.prod -f infra/compose.prod.yaml down           # 중지(볼륨 유지)
 ```
 
-기동 순서(`depends_on`)는 다음과 같습니다. `migrate`(api 이미지의 `node dist/cli.js db:migrate`)는 Postgres만 쓰므로 postgres가 healthy가 되면 한 번 실행됩니다(Redis·Mongo 장애가 마이그레이션을 막지 않게). api는 migrate 성공(`service_completed_successfully`)과 postgres·mongo healthy를, jobs는 migrate 성공과 postgres·redis·mongo healthy를 기다립니다. web은 api가 healthy가 되면 뜹니다. 마이그레이션이 실패하면 api·jobs는 뜨지 않습니다. 새 이미지를 배포할 때도 `up -d --wait`를 다시 실행하면 migrate가 먼저 돕니다. 이미 적용된 마이그레이션은 건너뜁니다.
+기동 순서(`depends_on`)는 다음과 같습니다. `migrate`(api 이미지의 `node dist/cli.js db:migrate`)는 Postgres만 쓰므로 postgres가 healthy가 되면 한 번 실행됩니다(Redis·Mongo 장애가 마이그레이션을 막지 않게). api는 migrate 성공(`service_completed_successfully`)과 postgres·mongo healthy를, jobs는 migrate 성공과 postgres·redis·mongo healthy를 기다립니다. web·admin은 api가 healthy가 되면 뜹니다. 마이그레이션이 실패하면 api·jobs는 뜨지 않습니다. 새 이미지를 배포할 때도 `up -d --wait`를 다시 실행하면 migrate가 먼저 돕니다. 이미 적용된 마이그레이션은 건너뜁니다.
 
 > `docker compose … config`는 치환된 비밀번호를 그대로 출력합니다. 문법만 확인할 때는 `config -q`를 씁니다.
 
 ### 포트 정책
 
-- 호스트에 게시하는 포트는 Mac 워커용 두 개뿐입니다: Redis 6379(BullMQ), api 3001(`/internal/*`). 기본은 호스트 `127.0.0.1`에 게시하고, `AITUBE_TAILNET_BIND`에 서버 tailnet IP를 넣으면 그 주소에 게시합니다. 나머지 서비스는 호스트에 게시하지 않고 내부 네트워크(`internal`)에서 서비스 이름으로 접속합니다.
-- api 3001을 tailnet에 열면 `/internal/*`뿐 아니라 공개·관리자 경로도 tailnet에서 보입니다. 관리자 경로는 관리자 세션, 워커 경로는 워커 토큰을 api가 직접 검사해서 지킵니다(Caddy의 경로 제한은 tailnet 쪽에 적용되지 않음).
+| 서비스 | 호스트 게시                                  | 용도                                                    |
+| ------ | -------------------------------------------- | ------------------------------------------------------- |
+| redis  | `${AITUBE_TAILNET_BIND:-127.0.0.1}:6379`     | Mac 워커 BullMQ                                         |
+| api    | `${AITUBE_TAILNET_BIND:-127.0.0.1}:3001`     | Mac 워커 `/internal/*`                                  |
+| admin  | `127.0.0.1:${AITUBE_ADMIN_PORT:-3100}`(고정) | 관리자 화면. 공개 아님, Tailscale Serve가 프록시할 대상 |
+| 그 밖  | 없음                                         | 내부 네트워크(`internal`)에서 서비스 이름으로 접속      |
+
+- Mac 워커용 두 포트는 기본이 호스트 `127.0.0.1`이고, `AITUBE_TAILNET_BIND`에 서버 tailnet IP를 넣으면 그 주소에 게시합니다.
+- admin은 주소를 `127.0.0.1`로 고정합니다(`AITUBE_TAILNET_BIND`를 따르지 않음). 관리자 접근은 D5에서 서버의 `tailscale serve`로 이 루프백을 tailnet HTTPS로 엽니다. web은 호스트에 게시하지 않습니다(공개는 Caddy).
+- api 3001을 tailnet에 열면 `/internal/*`뿐 아니라 공개·관리자 경로도 tailnet에서 보입니다. 관리자 경로는 관리자 세션, 워커 경로는 워커 토큰을 api가 직접 검사해서 지킵니다(api는 Caddy를 거치지 않으므로 앞단의 경로 제한이 없음).
 - `AITUBE_TAILNET_BIND`에 `0.0.0.0`을 넣으면 안 됩니다. Docker가 게시한 포트는 호스트 방화벽(ufw)을 거치지 않습니다.
-- 공개 443은 Caddy(D4-3)가 열고 web·api 공개 경로를 내부 네트워크로 프록시합니다. 보안 그룹에는 6379·3001을 열지 않습니다.
+- 공개 443은 Caddy(D4-3)가 열고 web만 내부 네트워크로 프록시합니다(api는 공개·프록시하지 않음). 보안 그룹에는 6379·3001과 설정한 관리자 호스트 포트(`AITUBE_ADMIN_PORT`, 기본 3100)를 열지 않습니다.
 
 ### 메모리 예산 (2GB)
 
-| 서비스   | 한도(`mem_limit`) | 안쪽 설정                                                        |
-| -------- | ----------------- | ---------------------------------------------------------------- |
-| postgres | 224m              | `shared_buffers=48MB`, `work_mem=4MB`, `max_connections=30`      |
-| redis    | 128m              | `maxmemory 64mb`(AOF 재작성 fork 여유로 한도의 절반), noeviction |
-| mongo    | 448m              | `--wiredTigerCacheSizeGB 0.25`(로컬과 같음)                      |
-| api      | 288m              | `--max-old-space-size=192`                                       |
-| jobs     | 224m              | `--max-old-space-size=144`                                       |
-| web      | 256m              | `--max-old-space-size=160`                                       |
-| 합계     | 1568m             | 2048MiB 중 약 480MiB를 OS·Docker·Caddy·tailscaled 몫으로 남김    |
+| 서비스   | 한도(`mem_limit`) | 안쪽 설정                                                          |
+| -------- | ----------------- | ------------------------------------------------------------------ |
+| postgres | 224m              | `shared_buffers=48MB`, `work_mem=4MB`, `max_connections=30`        |
+| redis    | 128m              | `maxmemory 64mb`(AOF 재작성 fork 여유로 한도의 절반), noeviction   |
+| mongo    | 448m              | `--wiredTigerCacheSizeGB 0.25`(로컬과 같음)                        |
+| api      | 288m              | `--max-old-space-size=192`                                         |
+| jobs     | 224m              | `--max-old-space-size=144`                                         |
+| web      | 256m              | `--max-old-space-size=160`                                         |
+| admin    | 256m              | `--max-old-space-size=160`(web과 같은 Next standalone, 사용자 1명) |
+| 합계     | 1824m             | 2048MiB 중 약 224MiB만 OS·Docker·Caddy·tailscaled 몫으로 남음      |
 
-`migrate`(256m, 힙 160)는 api·jobs가 뜨기 전에 끝나므로 합계에 넣지 않습니다. 순간 사용량에 대비해 서버에 스왑(예: 1~2GB 스왑 파일)을 두는 것을 권합니다(D5).
+`migrate`(256m, 힙 160)는 api·jobs가 뜨기 전에 끝나므로 합계에 넣지 않습니다. 한도 합계는 최악값이고 유휴 실측(빈 DB, Docker Desktop arm64)은 7개 합 약 380MiB(admin 약 49MiB)로 훨씬 작지만, admin을 더하면 OS 몫이 224MiB로 빠듯합니다. **인스턴스 상향 기준**: 운영에서 `free -m`의 available이 200MiB 아래로 자주 내려가거나 스왑 사용·OOM kill(`docker inspect`의 `OOMKilled`)이 보이면 한도를 줄이지 말고 t4g.medium(4GB)으로 올립니다. 순간 사용량에 대비해 서버에 스왑(예: 1~2GB 스왑 파일)을 두는 것을 권합니다(D5).
 
 ## 확장(vector, pg_trgm)
 

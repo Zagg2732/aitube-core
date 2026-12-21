@@ -1,9 +1,10 @@
-# 운영 Compose(EC2 t4g.small 2GB 1대): postgres·redis·mongo → migrate(1회) → api·jobs → web.
+# 운영 Compose(EC2 t4g.small 2GB 1대): postgres·redis·mongo → migrate(1회) → api·jobs → web·admin.
 # 실행: docker compose --env-file infra/.env.prod -f infra/compose.prod.yaml up -d --wait (저장소 루트)
 # - 비밀은 이 파일에 쓰지 않는다. infra/.env.prod(저장소에 없음)를 --env-file로 넘겨 치환하고,
 #   서비스마다 실제로 읽는 변수만 environment로 넘긴다(env_file은 파일 전체를 모든 컨테이너에 넣어 web에도 DB 비밀번호가 들어간다).
 # - 비밀번호는 접속 URL에 그대로 들어가므로 URL 예약 문자가 없는 값(예: openssl rand -hex 32)을 쓴다.
-# - 호스트 포트는 Mac 워커용 두 개(Redis 6379·api 3001)만 AITUBE_TAILNET_BIND 주소에 연다. 공개 443은 Caddy(D4-3) 몫이다.
+# - Mac 워커용 호스트 포트 두 개(Redis 6379·api 3001)는 AITUBE_TAILNET_BIND 주소에 연다. 공개 443은 Caddy(D4-3) 몫이다.
+# - admin은 호스트 127.0.0.1에만 연다. 관리자 접근은 Tailscale Serve(D5)가 이 루프백을 tailnet HTTPS로 내보낸다.
 # - 이미지는 빌드하지 않는다(build: 없음). 서버로 옮기는 방식은 D5에서 정한다.
 name: aitube-prod
 
@@ -131,7 +132,7 @@ services:
       LEASE_TTL_MS: ${LEASE_TTL_MS:-}
       JOB_DEADLINE_TRANSCRIBE_MS: ${JOB_DEADLINE_TRANSCRIBE_MS:-}
       JOB_DEADLINE_SUMMARIZE_MS: ${JOB_DEADLINE_SUMMARIZE_MS:-}
-    # Mac 워커의 /internal/*용. Caddy(D4-3)는 내부 네트워크로 api:3001에 붙는다
+    # Mac 워커의 /internal/*용. web·admin은 내부 네트워크로 api:3001에 붙는다
     ports:
       - ${AITUBE_TAILNET_BIND:-127.0.0.1}:3001:3001
     depends_on:
@@ -189,12 +190,35 @@ services:
     environment:
       NODE_OPTIONS: --max-old-space-size=160
       API_BASE_URL: http://api:3001
-      AITUBE_GCP_PROJECT_ID: ${AITUBE_GCP_PROJECT_ID:-}
-      AITUBE_GCP_AUTHUSER: ${AITUBE_GCP_AUTHUSER:-}
     depends_on:
       api: { condition: service_healthy }
     healthcheck:
       # 포트 응답만 본다(node를 띄우지 않는 bash /dev/tcp 연결)
+      test: [ CMD, bash, -c, ":> /dev/tcp/127.0.0.1/3000" ]
+      interval: 30s
+      timeout: 3s
+      retries: 3
+      start_period: 15s
+
+  admin:
+    image: aitube-admin:${AITUBE_IMAGE_TAG:?AITUBE_IMAGE_TAG가 필요합니다}
+    restart: unless-stopped
+    logging: *logging
+    networks: [ internal ]
+    mem_limit: 256m
+    environment:
+      NODE_OPTIONS: --max-old-space-size=160
+      API_BASE_URL: http://api:3001
+      # 관리자 화면의 GCP 쿼터 콘솔 링크
+      AITUBE_GCP_PROJECT_ID: ${AITUBE_GCP_PROJECT_ID:-}
+      AITUBE_GCP_AUTHUSER: ${AITUBE_GCP_AUTHUSER:-}
+    # 루프백 고정: Tailscale Serve가 127.0.0.1만 본다. tailnet IP·0.0.0.0에 열지 않는다(Docker 게시 포트는 ufw를 거치지 않음)
+    ports:
+      - 127.0.0.1:${AITUBE_ADMIN_PORT:-3100}:3000
+    depends_on:
+      api: { condition: service_healthy }
+    healthcheck:
+      # web과 같다: 포트 응답만 본다(node를 띄우지 않는 bash /dev/tcp 연결)
       test: [ CMD, bash, -c, ":> /dev/tcp/127.0.0.1/3000" ]
       interval: 30s
       timeout: 3s

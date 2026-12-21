@@ -1,6 +1,6 @@
-# 웹 검수 체크리스트 (apps/web)
+# 웹 검수 체크리스트 (apps/web·apps/admin)
 
-기준 diff(`git diff <기준>` + 신규 파일 전체)에 아래 항목을 Pass/Fail로 적용한다. 규칙의 근거는 [`web-structure.md`](./web-structure.md)다. 항목 번호 옆 괄호가 규칙 ID다.
+두 Next 앱(공개 `apps/web`, 관리자 `apps/admin`)과 공용 패키지 `packages/web-shared`의 기준 diff(`git diff <기준>` + 신규 파일 전체)에 아래 항목을 Pass/Fail로 적용한다. 규칙의 근거는 [`web-structure.md`](./web-structure.md)이고, 앱별 차이는 그 문서 §1.2다. 항목 번호 옆 괄호가 규칙 ID다.
 
 - **판정**: 필수 항목이 하나라도 Fail이면 `CHANGES_REQUESTED`다. Fail에는 파일 위치와 증거(명령·출력, 시험 이름, 파일:줄)를 적는다.
 - **조건부 항목**: 해당 변경이 없고 diff에 위반이 없으면 Pass로 기록한다.
@@ -11,12 +11,12 @@
 
 ## A. 실행 검증 (필수)
 
-| #   | 항목                                                        | 증거                    |
-| --- | ----------------------------------------------------------- | ----------------------- |
-| A1  | 웹 코드 변경은 기존 `npm run verify:web`로 검증한다         | 마지막 출력과 종료 코드 |
-| A2  | 공용 코드 변경은 영향 범위에 맞는 기존 검증 명령을 실행한다 | 실행한 명령과 종료 코드 |
-| A3  | 문서 전용 변경은 문서·링크·재현 절차를 확인한다             | 확인한 링크·명령        |
-| A4  | (WT3) 시험 도구 추가는 별도 승인을 받는다                   | 명령 A4(변경 범위 확인) |
+| #   | 항목                                                                                                        | 증거                    |
+| --- | ----------------------------------------------------------------------------------------------------------- | ----------------------- |
+| A1  | 웹 코드 변경은 바뀐 앱의 `npm run verify:web`·`npm run verify:admin`으로 검증한다(공용 패키지 변경은 둘 다) | 마지막 출력과 종료 코드 |
+| A2  | 공용 코드 변경은 영향 범위에 맞는 기존 검증 명령을 실행한다                                                 | 실행한 명령과 종료 코드 |
+| A3  | 문서 전용 변경은 문서·링크·재현 절차를 확인한다                                                             | 확인한 링크·명령        |
+| A4  | (WT3) 시험 도구 추가는 별도 승인을 받는다                                                                   | 명령 A4(변경 범위 확인) |
 
 ## B. 구조 (필수)
 
@@ -34,15 +34,15 @@
 
 ## C. 서버·클라이언트 경계 (필수)
 
-| #   | 반려 항목                                             | 증거                                                |
-| --- | ----------------------------------------------------- | --------------------------------------------------- |
-| C1  | (W5) `'use client'` 범위·경계 props·함수 prop 위반    | `'use client'` 파일:줄과 그 파일이 쓰는 훅·이벤트   |
-| C2  | (W6) 서버 전용 모듈의 `import 'server-only'` 누락     | 명령 C2, 명령 A4                                    |
-| C3  | (W6) 클라이언트 그래프·env 위치·공개 경로 import 위반 | 아키텍처 테스트, 명령 C3, 변경분의 실제 import 경로 |
+| #   | 반려 항목                                          | 증거                                                |
+| --- | -------------------------------------------------- | --------------------------------------------------- |
+| C1  | (W5) `'use client'` 범위·경계 props·함수 prop 위반 | `'use client'` 파일:줄과 그 파일이 쓰는 훅·이벤트   |
+| C2  | (W6) 서버 전용 모듈의 `import 'server-only'` 누락  | 명령 C2, 명령 A4                                    |
+| C3  | (W6) 클라이언트 그래프·env 위치·앱 분리 위반       | 아키텍처 테스트, 명령 C3, 변경분의 실제 import 경로 |
 
 - C1: 훅·이벤트·브라우저 API를 직접 쓰지 않는 파일의 `'use client'`, 렌더에 쓰지 않는 필드를 경계 너머로 넘김, 서버→클라이언트 함수 prop이 Server Function이 아니거나 이름이 `action`·`*Action`이 아님. 클라이언트끼리의 `onX` 콜백은 대상이 아니다.
-- C2: `features/*/api/**`·`lib/*api-client.ts`·`lib/server-logger.ts`·`packages/web-shared`의 서버 전용 모듈(`api-client`·`server-logger`·`request-error-log`)에 `import 'server-only'`가 없음, `server-only` 패키지 추가.
-- C3: 클라이언트 진입점에서 런타임 import·재export를 따라가(공용 패키지 `@aitube/web-shared/*`는 패키지 소스로 이어서) 서버 전용 API 모듈·전송 클라이언트·공용 패키지 서버 전용 모듈·`next/headers`에 도달함. 타입 전용 import는 제외하고, 모듈 수준 `'use server'` 파일의 Server Function 참조에서는 탐색을 멈춘다. `process.env`를 `lib/`·`features/*/api/` 밖에서 읽음(예외: `instrumentation.ts`의 `process.env.NEXT_RUNTIME` 접근만, 그 파일의 다른 env 읽기는 Fail, 공용 패키지 `packages/web-shared/src`는 `api-client.ts`의 `process.env.API_BASE_URL`만, 다른 파일·변수는 Fail). 공개 라우트·feature가 `features/admin-auth`·`lib/admin-api-client`·`next/headers`를 import함. W6의 정적 검사가 구현되기 전에는 변경분의 실제 import 경로를 증거로 적는다.
+- C2: 두 앱의 `features/*/api/**`·`lib/*api-client.ts`·`lib/server-logger.ts`·`packages/web-shared`의 서버 전용 모듈(`api-client`·`server-logger`·`request-error-log`)에 `import 'server-only'`가 없음, `server-only` 패키지 추가.
+- C3: 클라이언트 진입점에서 런타임 import·재export를 따라가(공용 패키지 `@aitube/web-shared/*`는 패키지 소스로 이어서) 서버 전용 API 모듈·전송 클라이언트·공용 패키지 서버 전용 모듈·`next/headers`에 도달함. 타입 전용 import는 제외하고, 모듈 수준 `'use server'` 파일의 Server Function 참조에서는 탐색을 멈춘다. `process.env`를 `lib/`·`features/*/api/` 밖에서 읽음(예외: `instrumentation.ts`의 `process.env.NEXT_RUNTIME` 접근만, 그 파일의 다른 env 읽기는 Fail, 공용 패키지 `packages/web-shared/src`는 `api-client.ts`의 `process.env.API_BASE_URL`만, 다른 파일·변수는 Fail). 공개 앱 `apps/web`에 관리자 라우트(`app/admin`)·관리자 feature·`lib/admin-*`를 둠, 두 앱 사이 import(공유는 `@aitube/web-shared`로만), 공용 패키지에 관리자 전용 값(문구 등)을 둠(공개 빌드에 실린다). W6의 정적 검사가 구현되기 전에는 변경분의 실제 import 경로를 증거로 적는다.
 
 ## D. 데이터 (필수)
 
@@ -114,14 +114,20 @@
 - 출력은 검토 후보다. 각 후보가 기준 diff(신규 파일 포함)로 추가되거나 악화된 것인지 확인하고, 그런 위반만 Fail로 기록한다. 나머지는 기존 부채다.
 - grep의 exit 1은 일치 없음이고, 2 이상은 명령 오류다. 블록의 마지막 exit 코드는 판정에 쓰지 않는다.
 
+`W`는 검수할 앱의 `src`다. 두 앱이 모두 바뀌었으면 `W=apps/admin/src`로 바꿔 `# B1`부터 한 번 더 실행한다(`T`도 같은 앱의 `test`로).
+
 ```sh
 BASE=3b3b91a
 W=apps/web/src
+T=apps/web/test
 # 범위: 기준 diff의 변경 파일과 신규(미추적) 파일
-git diff --name-only "$BASE" -- apps/web packages/web-shared
-git ls-files --others --exclude-standard -- apps/web packages/web-shared
+git diff --name-only "$BASE" -- apps/web apps/admin packages/web-shared
+git ls-files --others --exclude-standard -- apps/web apps/admin packages/web-shared
 # A4 의존성·잠금 파일·버전(변경 범위 확인, 시험 도구 추가 여부)
-git diff --stat "$BASE" -- package-lock.json package.json apps/web/package.json packages/web-shared/package.json
+git diff --stat "$BASE" -- package-lock.json package.json apps/web/package.json apps/admin/package.json packages/web-shared/package.json
+# C3 앱 분리: 공개 앱의 관리자 라우트·feature·세션 모듈, 두 앱 사이 import
+find -E apps/web/src \( -path '*/app/admin' -o -path '*/lib/admin-*' -o -regex '.*/features/(admin-auth|catalog|discovery|pipeline|quota)' \) -print
+grep -rnE "from '[./]*/(admin|web)/src/|@aitube/(admin|web)'" apps/web/src apps/admin/src
 # B1 라우트의 규약 밖 export, 보조 함수·컴포넌트 선언, 직접 fetch
 ROUTES=$(find "$W/app" -name page.tsx -o -name layout.tsx)
 grep -nE '^export ' $ROUTES | grep -vE 'export default |export (const|async function|function) (metadata|generateMetadata|dynamic|revalidate|viewport|generateStaticParams)\b'
@@ -143,16 +149,16 @@ grep -rnE '\bfetch\(|fetchImpl|baseUrl\?' "$W"/features/*/api
 # D3 data 이름(결과·상태 타입의 data 필드인지 확인)
 grep -rnE '\bdata[?]?:' "$W/lib" "$W"/features/*/api
 # D4 관리자 force-dynamic 선언(주석 제외), use cache
-grep -rnE "^export const dynamic = 'force-dynamic'" "$W/app/admin"
+grep -rnE "^export const dynamic = 'force-dynamic'" apps/admin/src/app/admin
 grep -rnE "^[[:space:]]*'use cache'" "$W"
 # E1 다른 라우트의 actions import(같은 폴더 ./actions와 features/*/api/*-actions는 걸리지 않음)
 grep -rnE "from '(\.\.?/[^']*/|@/app/[^']*/)actions'" "$W/app"
 # G3 dangerouslySetInnerHTML
 grep -rn 'dangerouslySetInnerHTML' "$W"
 # H2 렌더 시험의 Tailwind 클래스·속성 순서 단정
-grep -rnE 'class(Name)?=|toMatch\(/<' apps/web/test
+grep -rnE 'class(Name)?=|toMatch\(/<' "$T"
 # H3 소켓 서버
-grep -rnE '\.listen\(|createServer\(' apps/web/test
+grep -rnE '\.listen\(|createServer\(' "$T"
 ```
 
 ## 보고 형식
@@ -160,10 +166,10 @@ grep -rnE '\.listen\(|createServer\(' apps/web/test
 ```text
 판정: APPROVED | CHANGES_REQUESTED
 기준: <커밋>, 범위: git diff --stat <커밋> + 신규 파일 N개
-A1 Pass — verify:web exit 0 (web N)
+A1 Pass — verify:web exit 0 (web N) / verify:admin exit 0 (admin N)
 …
-C2 Fail — apps/web/src/…:1  <명령과 출력>
-D2 Fail — apps/web/src/…:40  앞선 단언: apps/web/src/lib/admin-api-client.ts:18
+C2 Fail — apps/admin/src/…:1  <명령과 출력>
+D2 Fail — apps/admin/src/…:40  앞선 단언: apps/admin/src/lib/admin-api-client.ts:18
 기존 부채(판정 제외): …
 수동 검수 기록(WT3): …
 ```

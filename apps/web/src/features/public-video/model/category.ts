@@ -1,4 +1,4 @@
-// 공개 분류의 탭 순서·이름·설명. 관리자 화면(features/catalog)의 이름표와 따로 둔다(feature 간 import 금지).
+// 공개 분류의 탭 순서·이름·설명. 관리자 앱(apps/admin features/catalog)의 이름표와 따로 둔다.
 import type { PublicVideoCategory } from '@aitube/contracts'
 
 /** 분류 띠에 보이는 분류 */

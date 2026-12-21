@@ -1,0 +1,10 @@
+@import "tailwindcss";
+/* 두 웹 앱 공용 토큰(기본 배경·글자색)과 공용 컴포넌트 클래스 스캔 */
+@import "@aitube/web-shared/tokens.css";
+
+body {
+  background: var(--background);
+  color: var(--foreground);
+  font-family:
+    ui-sans-serif, system-ui, -apple-system, "Apple SD Gothic Neo", "Noto Sans KR", sans-serif;
+}

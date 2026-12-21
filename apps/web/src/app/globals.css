@@ -1,12 +1,12 @@
 @import "tailwindcss";
-/* 관리자·공개 공용 토큰(기본 배경·글자색)과 공용 컴포넌트 클래스 스캔 */
+/* 두 웹 앱 공용 토큰(기본 배경·글자색)과 공용 컴포넌트 클래스 스캔 */
 @import "@aitube/web-shared/tokens.css";
 
 /* 공개 화면 다크 모드: 공개 레이아웃의 인라인 스크립트가 <html data-theme>을 단다.
-   관리자 화면의 dark:(OS 설정)와 섞이지 않게 별도 변형 이름을 쓴다 */
+   Tailwind 기본 dark:(OS 설정)와 섞이지 않게 별도 변형 이름을 쓴다 */
 @custom-variant theme-dark (&:where([data-theme="dark"], [data-theme="dark"] *));
 
-/* 공개 화면 디자인 토큰(시안 30-trimmed-scoreboard). 관리자 화면이 쓰는 기본 팔레트·글꼴 이름과 겹치지 않는 이름만 쓴다 */
+/* 공개 화면 디자인 토큰(시안 30-trimmed-scoreboard). Tailwind 기본 팔레트·글꼴 이름과 겹치지 않는 이름만 쓴다 */
 @theme {
   --color-paper: #f7f5f0;
   --color-ink: #23252a;
@@ -74,7 +74,7 @@ body {
     ui-sans-serif, system-ui, -apple-system, "Apple SD Gothic Neo", "Noto Sans KR", sans-serif;
 }
 
-/* data-theme은 공개 화면 스크립트만 단다: 스크롤 끝 여백까지 공개 지면색으로 칠한다(관리자 문서에는 속성이 없다) */
+/* data-theme은 공개 화면 스크립트가 단다: 스크롤 끝 여백까지 공개 지면색으로 칠한다 */
 html[data-theme] body {
   background: var(--color-paper);
 }

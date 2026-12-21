@@ -6,6 +6,7 @@ ENV NEXT_TELEMETRY_DISABLED=1
 WORKDIR /app
 # npm ci는 잠금 파일의 모든 워크스페이스 package.json을 요구한다
 COPY package.json package-lock.json ./
+COPY apps/admin/package.json apps/admin/
 COPY apps/api/package.json apps/api/
 COPY apps/web/package.json apps/web/
 COPY apps/worker/package.json apps/worker/

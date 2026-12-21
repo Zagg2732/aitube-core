@@ -75,7 +75,7 @@
 
 ## F. 코드 스타일 (필수)
 
-규칙은 [`code-style.md`](./code-style.md)다. 이번 diff가 만든 위반만 Fail이다. apps/web 검수에도 같은 문서와 이 F절을 쓴다.
+규칙은 [`code-style.md`](./code-style.md)다. 이번 diff가 만든 위반만 Fail이다. apps/web·apps/admin 검수에도 같은 문서와 이 F절을 쓴다.
 
 | #   | 반려 항목                                                                                        | 증거                                             |
 | --- | ------------------------------------------------------------------------------------------------ | ------------------------------------------------ |
@@ -93,7 +93,7 @@ docker network ls --format '{{.Name}}' | grep -c aitube-verify
 npm run db:generate                      # "No schema changes"
 git diff --stat "$BASE" -- apps/api/drizzle
 # A4 의존성·잠금 파일·버전
-git diff --stat "$BASE" -- package-lock.json package.json apps/api/package.json apps/web/package.json packages/contracts/package.json
+git diff --stat "$BASE" -- package-lock.json package.json apps/api/package.json apps/web/package.json apps/admin/package.json packages/contracts/package.json
 # A5 고정 포트
 grep -rnE "listen\((3000|3001)" apps/api/test
 # B1 src 루트 폴더(common·modules만)

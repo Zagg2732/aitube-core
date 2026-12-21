@@ -9,7 +9,8 @@
     "./server-logger": "./src/server-logger.ts",
     "./request-error-log": "./src/request-error-log.ts",
     "./components/FailureAlert": "./src/components/FailureAlert.tsx",
-    "./tokens.css": "./src/tokens.css"
+    "./tokens.css": "./src/tokens.css",
+    "./testing/web-architecture": "./testing/web-architecture.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",

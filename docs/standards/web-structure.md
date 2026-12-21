@@ -1,11 +1,11 @@
-# 웹 구조 표준 (apps/web)
+# 웹 구조 표준 (apps/web·apps/admin)
 
-이 문서는 `apps/web`(Next.js App Router)의 구조·경계·데이터·변이·표현·시험 규칙의 **정본**이다. 코더와 검수자 모두 이 문서를 따른다.
+이 문서는 두 Next.js App Router 앱, 공개 앱 `apps/web`(`@aitube/web`)과 관리자 앱 `apps/admin`(`@aitube/admin`)에 **공통으로 적용하는** 구조·경계·데이터·변이·표현·시험 규칙의 **정본**이다. 코더와 검수자 모두 이 문서를 따른다. 앱별 차이는 [§1.2](#12-앱별-차이)에만 적고, 그 밖의 규칙에서 "앱"은 두 앱 각각을 뜻한다.
 
-- 요약: [`apps/web/AGENTS.md`](../../apps/web/AGENTS.md)
+- 요약: [`apps/web/AGENTS.md`](../../apps/web/AGENTS.md), [`apps/admin/AGENTS.md`](../../apps/admin/AGENTS.md)
 - 검수 게이트: [`web-review-checklist.md`](./web-review-checklist.md)
 - 코드 스타일(가독성·선언 순서·코드 안 명명, 모든 앱 공용): [`code-style.md`](./code-style.md)
-- 자동 강제: `apps/web/test/unit/architecture.test.ts`
+- 자동 강제: 검사 로직 `packages/web-shared/testing/web-architecture.ts` 한 곳, 실제 트리 검사는 앱마다 `apps/<앱>/test/unit/architecture.test.ts`, 합성 위반 사례는 `packages/web-shared/test/web-architecture.test.ts`
 - 공용 웹 패키지: `packages/web-shared`(`@aitube/web-shared`, [§1.1](#11-공용-웹-패키지-aitubeweb-shared))
 - Next API 근거: 설치본 `node_modules/next/dist/docs/`. 버전 차이가 있으니 학습 기억 대신 이 문서를 읽는다.
 
@@ -22,12 +22,12 @@
 ## 1. 폴더 구조
 
 ```text
-apps/web/
+apps/<web|admin>/
 ├── src/
 │   ├── app/                              # 라우트: 조립만(W1)
 │   │   ├── layout.tsx · page.tsx · globals.css
-│   │   ├── (public)/                     # 공개 화면(추후)
-│   │   └── admin/
+│   │   ├── (public)/                     # web: 공개 화면
+│   │   └── admin/                        # admin: 관리자 화면(URL /admin/*)
 │   │       ├── login/{page.tsx,actions.ts}
 │   │       └── (protected)/
 │   │           ├── layout.tsx
@@ -44,7 +44,8 @@ apps/web/
 │   ├── components/                       # 도메인 용어 없는 공용 UI(두 번째 사용처에서 승격)
 │   ├── instrumentation.ts                # Next 계측: 기동 줄·onRequestError(§8)
 │   └── lib/                              # 도메인 무관 로직, 전송 클라이언트
-│       ├── admin-api-client.ts           # 관리자 전송(Bearer, no-store)
+│       ├── admin-api-client.ts           # admin: 관리자 전송(Bearer, no-store)
+│       ├── admin-session.ts              # admin: 세션 쿠키 이름·토큰 읽기
 │       ├── api-client.ts                 # 공용 전송 핵심을 이 앱 로거에 묶음(토큰 없음)
 │       └── server-logger.ts              # 이 앱 서버 루트 로거(service.name만 정함, §8)
 └── test/unit/                            # src 구조를 따라 평탄화, architecture.test.ts
@@ -59,9 +60,10 @@ packages/web-shared/
 │   ├── server-logger.ts                  # 서버 로그 형식(pino)의 유일한 위치, service.name은 앱이 넘김('server-only', §8)
 │   ├── request-error-log.ts              # onRequestError 필드 매핑('server-only', §8)
 │   ├── http-status.ts                    # 분기하는 API 상태 코드 이름 상수
-│   ├── components/FailureAlert.tsx       # 조회 실패 안내
+│   ├── components/FailureAlert.tsx       # 조회 실패 안내(공통 제목만, 앱별 401 제목은 앱이 넘김)
 │   └── tokens.css                        # 공용 디자인 토큰 + 이 패키지 클래스 스캔(@source)
-└── test/                                 # 옮긴 모듈의 시험(src 구조를 따름)
+├── testing/web-architecture.ts           # 두 앱 공용 구조 검사(시험 전용, W6). 앱 src에서 import하지 않는다
+└── test/                                 # 패키지 모듈 시험(src 구조를 따름)·구조 검사 합성 사례
 ```
 
 - **두 웹 앱(공개·관리자)이 함께 쓰거나 둘 다 가져야 하는 것만 둔다.** 한 앱만 쓰는 모듈은 그 앱의 `src/lib`·`src/components`에 둔다.
@@ -70,7 +72,21 @@ packages/web-shared/
 - 루트 배럴 없이 모듈마다 하위 경로로 export한다(예: `@aitube/web-shared/server-logger`). 서버 전용 모듈(`api-client`·`server-logger`·`request-error-log`)은 `import 'server-only'`를 두고, 클라이언트에서도 쓰는 모듈(`http-status`·`components/*`)과 한 진입점에 섞지 않는다.
 - 상태를 갖지 않는다. 로거·전송 함수처럼 앱마다 값이 다른 것은 팩터리로 내보내고, 앱의 `src/lib`가 한 번 만들어 쓴다(`createServerLogger(service.name)`, `createApiClient(logger)`).
 - 앱 `globals.css`는 `@import "tailwindcss"` 다음에 `@import "@aitube/web-shared/tokens.css"`를 둔다. 앱 하나만 쓰는 토큰·스타일은 그 앱 `globals.css`에 남긴다.
-- 시험은 `packages/web-shared/test/`에 두고 루트 `verify`·`verify:web`이 패키지 `typecheck`·`test`를 실행한다.
+- 시험은 `packages/web-shared/test/`에 두고 루트 `verify`·`verify:web`·`verify:admin`이 패키지 `typecheck`·`test`를 실행한다.
+- `testing/`은 시험 전용 하위 경로(`@aitube/web-shared/testing/web-architecture`)다. 이미지에는 `src`만 들어가고(Dockerfile COPY), 앱 `src`는 이 경로를 import하지 않는다.
+
+### 1.2 앱별 차이
+
+두 앱은 같은 폴더 구조·규칙을 따르고, 아래만 다르다. 두 앱 사이에는 import가 없다(공유는 §1.1 패키지로만).
+
+| 항목           | 공개 앱 `apps/web`                                                        | 관리자 앱 `apps/admin`                                                                             |
+| -------------- | ------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
+| 라우트         | `app/(public)/**`. 관리자 전용 라우트·feature·세션 모듈이 없다(소스 분리) | `app/admin/**`(URL `/admin/*`, 세션 쿠키 `Path=/admin`). `app/page.tsx`는 `/admin/review`로 보낸다 |
+| feature        | `public-video`·`theme`                                                    | `admin-auth`·`catalog`·`discovery`·`pipeline`·`quota`                                              |
+| 전송           | `lib/api-client.ts`만(토큰 없음)                                          | `lib/api-client.ts`(로그인 호출) + `lib/admin-api-client.ts`(Bearer·`no-store`·401)                |
+| 스타일         | 공개 전용 테마(`data-theme`, `theme-dark` 변형, 공개 디자인 토큰)         | Tailwind 기본 팔레트, OS 설정 `dark:`                                                              |
+| `service.name` | `aitube-web`                                                              | `aitube-admin`                                                                                     |
+| 개발 포트      | 3000                                                                      | 3002                                                                                               |
 
 ## 2. 구조
 
@@ -102,15 +118,15 @@ packages/web-shared/
 - **W5. 서버 컴포넌트가 기본이다.** `'use client'`는 훅·이벤트·브라우저 API를 직접 쓰는 가장 작은 잎에만 붙인다. 경계를 넘는 props는 렌더에 쓰는 직렬화 가능한 필드로 좁힌다. 서버 컴포넌트가 클라이언트 컴포넌트에 넘기는 함수 prop은 Server Function뿐이고, 이름은 `action`·`*Action`이다. 클라이언트 컴포넌트끼리 주고받는 콜백(`onX`)은 이 규칙의 대상이 아니다.
 - **W6. 서버 전용 모듈은 정적으로 막는다.**
   - `features/*/api/**`, `lib/*api-client.ts`, `lib/server-logger.ts`와 공용 패키지의 서버 전용 모듈(§1.1)에는 `import 'server-only'`를 둔다. 패키지는 추가하지 않는다(Next 내장 처리). Vitest에서 해석되지 않으면 `vitest.config.ts`에 빈 모듈 alias 한 줄을 둔다.
-  - `architecture.test.ts`가 다음을 검사한다. 검사 입력은 `apps/web/src`와 공용 패키지 소스 `packages/web-shared/src`이고, `@aitube/web-shared/<하위 경로>` import는 패키지 `package.json`의 `exports`대로 패키지 소스 파일로 해석해 탐색을 잇는다.
+  - 앱마다 `architecture.test.ts`가 공용 검사(`@aitube/web-shared/testing/web-architecture`)로 다음을 검사한다. 검사 입력은 그 앱의 `src`와 공용 패키지 소스 `packages/web-shared/src`이고, `@aitube/web-shared/<하위 경로>` import는 패키지 `package.json`의 `exports`대로 패키지 소스 파일로 해석해 탐색을 잇는다.
     1. 클라이언트 진입점(`'use client'` 파일)에서 런타임 import·재export를 따라간다. 타입 전용 import는 제외하고, 모듈 수준 `'use server'` 파일의 Server Function 참조에서는 탐색을 멈춘다. 그 외 경로에서 서버 전용 API 모듈(`features/*/api/**`)·전송 클라이언트(`lib/*api-client.ts`)·공용 패키지 서버 전용 모듈(`packages/web-shared/src/{api-client,server-logger,request-error-log}.ts`, 공용 컴포넌트를 거친 전이 도달 포함)·`next/headers`에 도달하면 Fail이다.
     2. `process.env`는 `lib/`과 `features/*/api/`에서만 읽는다. 예외: `instrumentation.ts`의 `process.env.NEXT_RUNTIME` 접근만(§8, 그 파일의 다른 env 읽기는 Fail). 공용 패키지에서는 `packages/web-shared/src/api-client.ts`의 `process.env.API_BASE_URL`만 허용한다(다른 파일·다른 변수는 Fail).
-    3. 공개 라우트(`app/page.tsx`·`app/(public)/**`)와 공개 feature는 `features/admin-auth`·`lib/admin-api-client`·`next/headers`를 import하지 않는다.
+  - 관리자 전용 소스(라우트·feature·세션 모듈 `lib/admin-*`·관리자 전용 문구)는 `apps/admin`에만 두고 `apps/web`에 만들지 않는다(§1.2). 공용 패키지(§1.1)는 공개 빌드에도 들어가므로 관리자 전용 값을 두지 않는다(예: 401 제목은 admin `components/FailureAlert.tsx`가 넘김). 공개 빌드에 관리자 코드가 없는지는 소스 분리만으로 보장되지 않으므로 `apps/web/.next`(`server`·`static`) 산출물 검사로 확인한다.
 
 ## 4. 데이터
 
 - **W7. 백엔드 호출은 경로를 모르는 전송 클라이언트 하나를 거친다.**
-  - 전송 핵심 `@aitube/web-shared/api-client`가 기준 URL, 연결 실패, 비-JSON 응답 처리를 맡는다. 앱의 `lib/api-client.ts`가 이를 앱 로거에 묶고(토큰 없음), `lib/admin-api-client.ts`가 그 위에 Bearer, `cache: 'no-store'`, 401을 얹는다.
+  - 전송 핵심 `@aitube/web-shared/api-client`가 기준 URL, 연결 실패, 비-JSON 응답 처리를 맡는다. 앱의 `lib/api-client.ts`가 이를 앱 로거에 묶고(토큰 없음), admin의 `lib/admin-api-client.ts`가 그 위에 Bearer, `cache: 'no-store'`, 401을 얹는다.
   - feature `api/` 함수에는 경로·메서드·본문, 그리고 그 엔드포인트에만 있는 상태 코드 → 한국어 문구 표만 둔다.
   - 관리자 api 함수는 `token: string`을 필수 인자로 받는다.
   - 시험 전용 `fetchImpl`·`baseUrl` 주입은 두지 않는다. 시험은 `vi.stubGlobal('fetch')`·`vi.stubEnv`로 한다.
@@ -120,7 +136,7 @@ packages/web-shared/
     - 신뢰 경계 입력: FormData, URL, 액션 인자
     - 보안 싱크 직전: 쿠키에 쓰기, 경로 세그먼트, `href`·`src`, `redirect` 대상
   - 페이지·카드에서 같은 필드를 다시 검사하면 Fail이다.
-  - 전제: web과 api는 한 Compose로 같은 커밋에서 함께 배포한다. **배포 단위가 갈라지면 이 규칙을 재검토한다.**
+  - 전제: web·admin과 api는 한 Compose로 같은 커밋에서 함께 배포한다. **배포 단위가 갈라지면 이 규칙을 재검토한다.**
 - **W9. 결과 모양은 하나다.**
   - 전송 결과는 `ApiResult<T>`이고, feature `api/` 함수는 이를 그대로 돌려준다. `data`라는 이름은 쓰지 않는다([code-style §3.6](./code-style.md#3-명명품질)).
 
@@ -197,7 +213,7 @@ packages/web-shared/
 
 ## 8. 서버 로그
 
-- **위치**: 형식은 `@aitube/web-shared/server-logger` 한 곳(`'server-only'`, pino). 앱은 `lib/server-logger.ts`에서 `service.name`만 정해 루트 로거를 하나 만든다(web `aitube-web`). api·worker와 같은 형식이다([백엔드 §6.1](./backend-structure.md#61-로그)): 동기 stdout 한 줄 JSON, `level` 글자, `time` ISO 8601 UTC, base는 `service.name`만, 레벨 info 고정, 필드 이름은 OpenTelemetry semantic conventions.
+- **위치**: 형식은 `@aitube/web-shared/server-logger` 한 곳(`'server-only'`, pino). 앱은 `lib/server-logger.ts`에서 `service.name`만 정해 루트 로거를 하나 만든다(web `aitube-web`, admin `aitube-admin`). api·worker와 같은 형식이다([백엔드 §6.1](./backend-structure.md#61-로그)): 동기 stdout 한 줄 JSON, `level` 글자, `time` ISO 8601 UTC, base는 `service.name`만, 레벨 info 고정, 필드 이름은 OpenTelemetry semantic conventions.
 - **진입점**: `instrumentation.ts`가 `NEXT_RUNTIME === 'nodejs'`일 때만 로거를 동적 import한다. `register()`는 기동 info 한 줄(설정값·URL 없음), `onRequestError`는 서버 오류 error 한 줄(`@aitube/web-shared/request-error-log`, 앱 로거를 넘김: `http.request.method`, 쿼리 뗀 `url.path`, `next.route.path`·`next.router.kind`·`next.route.type`, `exception.type`, 프레임(`at …`) 줄만 남긴 `exception.stacktrace`, 있으면 `next.error.digest`). 예외 메시지와 비-Error 값의 원문은 싣지 않는다(Server Action 본문 등 요청 파생 값이 섞일 수 있다).
 - **api 호출 실패**: 전송 핵심(`@aitube/web-shared/api-client`, 관리자 호출 포함)만 앱 로거로 남긴다. 응답 없음(`unreachable`·`timeout`·`invalid-base-url`)·본문 읽기 중 끊김(`unreachable`·`timeout`, 받은 상태 포함)·5xx(`http`)·성공 상태의 비-JSON(`invalid-json`)이 error 한 줄이고, 필드는 `http.request.method`, 쿼리 뗀 `url.path`, 받은 상태가 있으면 `http.response.status_code`, `error.type`이다. **4xx는 정상 흐름이라 남기지 않는다**(api 접근 로그가 남김).
 - **금지**: 요청·응답 헤더, 쿠키, 관리자 토큰, 본문, 쿼리, API 기준 URL(사용자 정보 포함)을 싣지 않는다. 허용 목록 필드만 싣고, `redact`(`authorization`·`cookie`·`set-cookie`)는 2차 방어다. feature·컴포넌트는 로거를 직접 쓰지 않는다.

@@ -18,6 +18,7 @@ Upgrade reminders emitted by this project's installed Next.js CLI during `next d
 
 ## 저장소 규칙
 
+- 공개 앱(`@aitube/web`)이다. 관리자 화면은 `apps/admin`에 있고 두 앱은 같은 웹 표준을 따른다.
 - 구조·경계·데이터·변이·표현·시험 규칙(W1~W15, WT1~WT3)의 정본은 [`docs/standards/web-structure.md`](../../docs/standards/web-structure.md)다.
 - 가독성·선언 순서·코드 안 명명은 [`docs/standards/code-style.md`](../../docs/standards/code-style.md)를 따른다.
 - 검수는 [`docs/standards/web-review-checklist.md`](../../docs/standards/web-review-checklist.md)를 쓴다.

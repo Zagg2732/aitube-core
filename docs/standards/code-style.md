@@ -1,6 +1,6 @@
 # 코드 스타일 표준 (모든 TS 코드)
 
-이 문서는 `apps/api`·`apps/worker`·`apps/web`과 `packages/*`의 TypeScript 코드에 공통으로 적용하는 가독성·선언 순서·명명 규칙의 **정본**이다. 구조·계층·검증 위치는 [`backend-structure.md`](./backend-structure.md)(web은 [`web-structure.md`](./web-structure.md))가 정하고, 이 문서는 그 안에서 코드를 어떻게 쓰는지만 정한다. 두 문서가 겹치면 아래에 적은 예외를 따른다.
+이 문서는 `apps/api`·`apps/worker`·`apps/web`·`apps/admin`과 `packages/*`의 TypeScript 코드에 공통으로 적용하는 가독성·선언 순서·명명 규칙의 **정본**이다. 구조·계층·검증 위치는 [`backend-structure.md`](./backend-structure.md)(web·admin은 [`web-structure.md`](./web-structure.md))가 정하고, 이 문서는 그 안에서 코드를 어떻게 쓰는지만 정한다. 두 문서가 겹치면 아래에 적은 예외를 따른다.
 
 - 검수: [`backend-review-checklist.md`](./backend-review-checklist.md) F절. web 검수는 [`web-review-checklist.md`](./web-review-checklist.md) F절이 이 F절을 가리킨다.
 - 위반을 보고할 때는 파일:줄과 이 문서의 규칙 번호(예: 2.2)를 적는다.
@@ -46,7 +46,7 @@ Biome로 강제할 수 있는 규칙은 lint(`npm run lint`, `npm run verify`에
 
 - **1.4 중첩**: 블록·콜백 모두 `max: 2`(3단계부터 위반)다. 시험 파일(`**/test/**`)은 Vitest 구조인 `describe → it` 두 단계를 더해 콜백만 `max: 4`다.
 - **2.2**: `useConsistentFunctionStyle`은 `style: "declaration"`이다. 화살표 `const` 함수를 잡고, 인자로 넘기는 인라인 콜백은 허용한다.
-- **3.7**: `noMagicNumbers`는 시험 파일에서 끈다(시험 데이터 예외). 이 규칙은 파일 상단 이름 상수의 초기식 안 곱셈·배열 숫자(`30 * 60_000`, `[1, 100]`)도 보고하므로, 그런 상수 선언만 `// biome-ignore lint/style/noMagicNumbers: …`(여러 줄이면 `biome-ignore-start`·`biome-ignore-end`)로 뺀다. HTTP 상태 코드는 이름 상수(api·worker는 Nest `HttpStatus`, web은 `@aitube/web-shared/http-status`)로 쓴다. 웹 로그인 429 분기는 코드 정리 티켓에서 `packages/web-shared/src/http-status.ts`에 이름 상수를 추가해 쓴다.
+- **3.7**: `noMagicNumbers`는 시험 파일에서 끈다(시험 데이터 예외). 이 규칙은 파일 상단 이름 상수의 초기식 안 곱셈·배열 숫자(`30 * 60_000`, `[1, 100]`)도 보고하므로, 그런 상수 선언만 `// biome-ignore lint/style/noMagicNumbers: …`(여러 줄이면 `biome-ignore-start`·`biome-ignore-end`)로 뺀다. HTTP 상태 코드는 이름 상수(api·worker는 Nest `HttpStatus`, web·admin은 `@aitube/web-shared/http-status`)로 쓴다. 웹 로그인 429 분기는 코드 정리 티켓에서 `packages/web-shared/src/http-status.ts`에 이름 상수를 추가해 쓴다.
 - **3.5**: 현재 외부 계약 이름 중 걸리는 것이 없어 `ignore`를 두지 않았다. 생기면 그 이름만 `ignore`에 더한다.
 - 프레임워크가 요구하는 형태(예: Nest 동적 모듈의 static 전용 클래스)는 그 줄에 `biome-ignore`와 이유를 적는다.
 

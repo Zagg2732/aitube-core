@@ -17,10 +17,10 @@ vi.mock('../../src/lib/server-logger', async () => {
 
 const COOKIE_VALUE = 'synthetic-session-cookie-0001'
 const BODY_MARKER = 'OBS_SYNTHETIC_BODY'
-const ERROR_REQUEST = { path: '/admin/review', method: 'POST', headers: {} }
+const ERROR_REQUEST = { path: '/', method: 'POST', headers: {} }
 const ACTION_CONTEXT = {
   routerKind: 'App Router',
-  routePath: '/admin/review',
+  routePath: '/',
   routeType: 'action',
   renderSource: 'react-server-components',
   revalidateReason: undefined,
@@ -41,7 +41,7 @@ describe('instrumentation onRequestError', () => {
       {
         path: '/videos/v1?q=합성검색',
         method: 'GET',
-        headers: { cookie: `aitube_admin_session=${COOKIE_VALUE}` },
+        headers: { cookie: `session=${COOKIE_VALUE}` },
       },
       {
         routerKind: 'App Router',

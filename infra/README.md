@@ -56,7 +56,7 @@ api 이미지는 `apps/api/dist`와 `apps/api/drizzle`을 형제로 두고 작�
 
 ## 운영 Compose (`compose.prod.yaml`)
 
-EC2 t4g.small(2GB) 한 대에서 Compose 프로젝트 `aitube-prod`로 postgres·redis·mongo·migrate·api·jobs·web·admin을 띄웁니다. 로컬 개발용 `compose.yaml`과는 따로 씁니다. 이미지는 빌드하지 않고 `aitube-api:${AITUBE_IMAGE_TAG}`·`aitube-web:${AITUBE_IMAGE_TAG}`·`aitube-admin:${AITUBE_IMAGE_TAG}`를 씁니다(서버로 옮기는 방식은 D5에서 정함).
+EC2 t4g.small(2GB) 한 대에서 Compose 프로젝트 `aitube-prod`로 postgres·redis·mongo·migrate·api·jobs·web·admin·caddy를 띄웁니다. 로컬 개발용 `compose.yaml`과는 따로 씁니다. 이미지는 빌드하지 않고 `aitube-api:${AITUBE_IMAGE_TAG}`·`aitube-web:${AITUBE_IMAGE_TAG}`·`aitube-admin:${AITUBE_IMAGE_TAG}`를 씁니다(서버로 옮기는 방식은 D5에서 정함).
 
 ### 준비
 
@@ -64,7 +64,8 @@ EC2 t4g.small(2GB) 한 대에서 Compose 프로젝트 `aitube-prod`로 postgres�
 2. 비밀번호는 접속 URL에 그대로 들어가므로 URL 예약 문자가 없는 값으로 만듭니다(예: `openssl rand -hex 32`).
    - Postgres·Mongo 비밀번호는 새 볼륨을 처음 초기화할 때만 적용됩니다. 바꿀 때는 앞 절의 `ALTER ROLE`·`changeUserPassword`를 운영 컨테이너에서 실행한 뒤 `.env.prod`를 같은 값으로 고치고 `up -d --wait`로 api·jobs를 다시 띄웁니다.
    - Redis 비밀번호는 기동할 때마다 `--requirepass`로 적용되므로 `.env.prod`를 고치고 `up -d --wait`하면 바뀝니다. 이때 Mac 워커의 `REDIS_URL`도 같은 비밀번호로 바꿔야 합니다.
-3. 설정은 `--env-file`로 넘깁니다. Compose가 값을 치환해 서비스마다 실제로 읽는 변수만 넘기므로, 예를 들어 web·admin 컨테이너에는 DB 비밀번호가 들어가지 않습니다. GCP 쿼터 콘솔 링크 값(`AITUBE_GCP_PROJECT_ID`·`AITUBE_GCP_AUTHUSER`)은 관리자 화면이 쓰므로 admin에만 넘깁니다. 서비스의 `env_file:`은 쓰지 않습니다(파일 전체가 모든 컨테이너에 들어감).
+3. 공개 도메인(`AITUBE_DOMAIN`)과 ACME 연락 이메일(`AITUBE_ACME_EMAIL`)을 채웁니다. 아래 「공개 HTTPS (Caddy)」를 먼저 확인합니다.
+4. 설정은 `--env-file`로 넘깁니다. Compose가 값을 치환해 서비스마다 실제로 읽는 변수만 넘기므로, 예를 들어 web·admin 컨테이너에는 DB 비밀번호가 들어가지 않습니다. GCP 쿼터 콘솔 링크 값(`AITUBE_GCP_PROJECT_ID`·`AITUBE_GCP_AUTHUSER`)은 관리자 화면이 쓰므로 admin에만 넘깁니다. 서비스의 `env_file:`은 쓰지 않습니다(파일 전체가 모든 컨테이너에 들어감).
 
 ### 기동·마이그레이션 (저장소 루트)
 
@@ -75,7 +76,7 @@ docker compose --env-file infra/.env.prod -f infra/compose.prod.yaml logs migrat
 docker compose --env-file infra/.env.prod -f infra/compose.prod.yaml down           # 중지(볼륨 유지)
 ```
 
-기동 순서(`depends_on`)는 다음과 같습니다. `migrate`(api 이미지의 `node dist/cli.js db:migrate`)는 Postgres만 쓰므로 postgres가 healthy가 되면 한 번 실행됩니다(Redis·Mongo 장애가 마이그레이션을 막지 않게). api는 migrate 성공(`service_completed_successfully`)과 postgres·mongo healthy를, jobs는 migrate 성공과 postgres·redis·mongo healthy를 기다립니다. web·admin은 api가 healthy가 되면 뜹니다. 마이그레이션이 실패하면 api·jobs는 뜨지 않습니다. 새 이미지를 배포할 때도 `up -d --wait`를 다시 실행하면 migrate가 먼저 돕니다. 이미 적용된 마이그레이션은 건너뜁니다.
+기동 순서(`depends_on`)는 다음과 같습니다. `migrate`(api 이미지의 `node dist/cli.js db:migrate`)는 Postgres만 쓰므로 postgres가 healthy가 되면 한 번 실행됩니다(Redis·Mongo 장애가 마이그레이션을 막지 않게). api는 migrate 성공(`service_completed_successfully`)과 postgres·mongo healthy를, jobs는 migrate 성공과 postgres·redis·mongo healthy를 기다립니다. web·admin은 api가 healthy가 되면 뜨고, caddy는 web이 healthy가 되면 뜹니다. 마이그레이션이 실패하면 api·jobs는 뜨지 않습니다. 새 이미지를 배포할 때도 `up -d --wait`를 다시 실행하면 migrate가 먼저 돕니다. 이미 적용된 마이그레이션은 건너뜁니다.
 
 > `docker compose … config`는 치환된 비밀번호를 그대로 출력합니다. 문법만 확인할 때는 `config -q`를 씁니다.
 
@@ -86,13 +87,14 @@ docker compose --env-file infra/.env.prod -f infra/compose.prod.yaml down       
 | redis  | `${AITUBE_TAILNET_BIND:-127.0.0.1}:6379`     | Mac 워커 BullMQ                                         |
 | api    | `${AITUBE_TAILNET_BIND:-127.0.0.1}:3001`     | Mac 워커 `/internal/*`                                  |
 | admin  | `127.0.0.1:${AITUBE_ADMIN_PORT:-3100}`(고정) | 관리자 화면. 공개 아님, Tailscale Serve가 프록시할 대상 |
+| caddy  | `80`·`443`·`443/udp`(모든 주소, **공개**)    | 공개 HTTPS. web만 프록시(이 파일에서 유일한 공개 게시)  |
 | 그 밖  | 없음                                         | 내부 네트워크(`internal`)에서 서비스 이름으로 접속      |
 
 - Mac 워커용 두 포트는 기본이 호스트 `127.0.0.1`이고, `AITUBE_TAILNET_BIND`에 서버 tailnet IP를 넣으면 그 주소에 게시합니다.
 - admin은 주소를 `127.0.0.1`로 고정합니다(`AITUBE_TAILNET_BIND`를 따르지 않음). 관리자 접근은 D5에서 서버의 `tailscale serve`로 이 루프백을 tailnet HTTPS로 엽니다. web은 호스트에 게시하지 않습니다(공개는 Caddy).
 - api 3001을 tailnet에 열면 `/internal/*`뿐 아니라 공개·관리자 경로도 tailnet에서 보입니다. 관리자 경로는 관리자 세션, 워커 경로는 워커 토큰을 api가 직접 검사해서 지킵니다(api는 Caddy를 거치지 않으므로 앞단의 경로 제한이 없음).
 - `AITUBE_TAILNET_BIND`에 `0.0.0.0`을 넣으면 안 됩니다. Docker가 게시한 포트는 호스트 방화벽(ufw)을 거치지 않습니다.
-- 공개 443은 Caddy(D4-3)가 열고 web만 내부 네트워크로 프록시합니다(api는 공개·프록시하지 않음). 보안 그룹에는 6379·3001과 설정한 관리자 호스트 포트(`AITUBE_ADMIN_PORT`, 기본 3100)를 열지 않습니다.
+- 공개 80·443은 caddy가 열고 web만 내부 네트워크로 프록시합니다(api는 공개·프록시하지 않음). EC2 보안 그룹은 80·443(TCP, 443은 HTTP/3용 UDP 포함)만 공개합니다. 6379·3001과 설정한 관리자 호스트 포트(`AITUBE_ADMIN_PORT`, 기본 3100)는 열지 않습니다.
 
 ### 메모리 예산 (2GB)
 
@@ -105,9 +107,23 @@ docker compose --env-file infra/.env.prod -f infra/compose.prod.yaml down       
 | jobs     | 224m              | `--max-old-space-size=144`                                         |
 | web      | 256m              | `--max-old-space-size=160`                                         |
 | admin    | 256m              | `--max-old-space-size=160`(web과 같은 Next standalone, 사용자 1명) |
-| 합계     | 1824m             | 2048MiB 중 약 224MiB만 OS·Docker·Caddy·tailscaled 몫으로 남음      |
+| caddy    | 96m               | Go 런타임 기본값(유휴 실측 약 24MiB의 4배)                         |
+| 합계     | 1920m             | 2048MiB 중 약 128MiB만 OS·Docker·tailscaled 몫으로 남음            |
 
-`migrate`(256m, 힙 160)는 api·jobs가 뜨기 전에 끝나므로 합계에 넣지 않습니다. 한도 합계는 최악값이고 유휴 실측(빈 DB, Docker Desktop arm64)은 7개 합 약 380MiB(admin 약 49MiB)로 훨씬 작지만, admin을 더하면 OS 몫이 224MiB로 빠듯합니다. **인스턴스 상향 기준**: 운영에서 `free -m`의 available이 200MiB 아래로 자주 내려가거나 스왑 사용·OOM kill(`docker inspect`의 `OOMKilled`)이 보이면 한도를 줄이지 말고 t4g.medium(4GB)으로 올립니다. 순간 사용량에 대비해 서버에 스왑(예: 1~2GB 스왑 파일)을 두는 것을 권합니다(D5).
+`migrate`(256m, 힙 160)는 api·jobs가 뜨기 전에 끝나므로 합계에 넣지 않습니다. 한도 합계는 최악값이고 유휴 실측(빈 DB, Docker Desktop arm64)은 8개 합 약 410MiB(admin 약 41MiB, caddy 약 24MiB)로 훨씬 작습니다. 그러나 한도를 모두 채우면 OS 몫이 128MiB뿐이라, 동시에 최악값에 가까워지면 메모리가 부족합니다. **인스턴스 상향 기준**: 운영에서 `free -m`의 available이 200MiB 아래로 자주 내려가거나 스왑 사용·OOM kill(`docker inspect`의 `OOMKilled`)이 보이면 한도를 줄이지 말고 t4g.medium(4GB)으로 올립니다. 순간 사용량에 대비해 서버에 스왑(예: 1~2GB 스왑 파일)을 두는 것을 권합니다(D5).
+
+### 공개 HTTPS (Caddy)
+
+`caddy`(`caddy:2.11.9-alpine`)가 `infra/Caddyfile`(읽기 전용 마운트)로 `AITUBE_DOMAIN`의 HTTPS를 열고 web(`web:3000`)만 프록시합니다. 인증서는 Caddy 자동 HTTPS가 ACME(Let's Encrypt, 실패 시 ZeroSSL)로 발급·갱신하고, 80은 ACME HTTP 검증과 https 리다이렉트에 씁니다.
+
+- **DNS**: 기동 전에 `AITUBE_DOMAIN`의 A 레코드가 서버 공인 IP(탄력적 IP)를 가리켜야 합니다. 가리키지 않으면 발급이 실패하고 재시도가 발급 한도를 소모합니다.
+- **보안 그룹**: 80·443(TCP)과 443(UDP)만 공개합니다.
+- **`caddy-data` 볼륨을 지우지 않습니다**: 인증서와 ACME 계정이 들어 있습니다. 지우면 재발급하게 되고, 반복하면 Let's Encrypt 발급 한도(같은 도메인 주당 발급 수)에 걸려 HTTPS를 한동안 못 엽니다. 운영 스택에 `down -v`를 쓰지 않는 이유이기도 합니다.
+- **공개 접근 규칙(fail-closed)**: GET·HEAD 외 메서드는 경로와 무관하게 `405`입니다. 원본 request-target(`{http.request.orig_uri}`)이 `/`, `/videos/<영상 ID 11자>`(끝 슬래시 허용), `/favicon.ico`, `/_next/static/…`이거나 여기에 쿼리만 붙은 경우(쿼리는 없어도 됨)에만 web으로 보내고, 나머지는 `404`입니다. 디코딩·정리 전 문자열을 검사하므로 대소문자·`%` 인코딩·`//`·`\`·`..`로 우회할 수 없습니다. 관리자 화면은 tailnet 전용(별도 admin 컨테이너)이라 공개 사이트에는 관리자 경로가 없습니다. **공개 페이지나 정적 경로(`robots.txt`·`public/` 파일·`next/image`)나 POST를 추가하면 `Caddyfile`의 이 규칙을 함께 고칩니다**(고치지 않으면 새 경로가 404).
+- 응답 헤더: HSTS(`max-age=31536000`, preload 없음), `X-Content-Type-Options: nosniff`, `Referrer-Policy: strict-origin-when-cross-origin`, `X-Frame-Options: DENY`, `Server`·`X-Powered-By` 제거. CSP는 아직 없습니다.
+- **적용 범위**: 위 접근 규칙과 응답 헤더는 `AITUBE_DOMAIN`으로 들어온 HTTPS 요청에만 적용됩니다. 그 밖의 요청은 사이트 블록에 들어오지 않고 web에도 가지 않습니다. 다른 이름의 SNI는 인증서가 없어 TLS 단계에서 거절됩니다. SNI는 맞는데 `Host`가 다른 요청은 전역 `strict_sni_host`가 `421 Misdirected Request`로 거절합니다. 80의 자동 리다이렉트(`308` → `https://…`)와 이 421은 Caddy 서버 수준 응답이라 보안 헤더가 없고 `Server: Caddy`가 붙습니다.
+- 접근 로그는 Caddy 기본 JSON 형식으로 stdout에 남습니다(`docker compose … logs caddy`, 회전은 다른 서비스와 같은 json-file 10m×3).
+- `Caddyfile`을 고친 뒤에는 `docker compose --env-file infra/.env.prod -f infra/compose.prod.yaml up -d --force-recreate caddy`로 컨테이너를 다시 만듭니다(파일 하나를 바인드 마운트하므로 편집기가 파일을 새로 쓰면 실행 중인 컨테이너에는 옛 파일이 보일 수 있음). 인증서는 `caddy-data`에 있어 다시 발급하지 않습니다.
 
 ## 확장(vector, pg_trgm)
 

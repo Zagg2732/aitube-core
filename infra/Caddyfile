@@ -1,0 +1,48 @@
+# 공개 HTTPS(compose.prod.yaml의 caddy 서비스). 인증서는 Caddy 자동 HTTPS(ACME)가 발급·갱신하고 caddy-data 볼륨에 둔다.
+# 사이트는 web(:3000)만 프록시한다. api(/internal/* 포함)는 공개하지 않는다(브라우저는 web만 부르고 web이 내부 네트워크로 api를 부른다).
+# 관리자 화면은 별도 admin 컨테이너이고 tailnet 전용(Tailscale Serve, D5)이다. 여기에 관리자 경로를 추가하지 않는다.
+{
+	email {$AITUBE_ACME_EMAIL}
+	# TLS SNI(인증서 이름)와 Host가 다른 HTTPS 요청은 사이트 블록에 들어오지 않아 빈 200이 된다. 421로 명시적으로 거절한다
+	servers {
+		strict_sni_host on
+	}
+}
+
+{$AITUBE_DOMAIN} {
+	encode zstd gzip
+
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options nosniff
+		Referrer-Policy strict-origin-when-cross-origin
+		X-Frame-Options DENY
+		-Server
+		-X-Powered-By
+	}
+
+	# 접근 로그: Caddy 기본 JSON 형식 그대로 stdout(Docker json-file 로그 회전)
+	log {
+		output stdout
+		format json
+	}
+
+	# 공개 접근 규칙(fail-closed). 공개 사이트는 읽기 전용이라 GET·HEAD 외 메서드는 경로와 무관하게 먼저 405로 끊는다.
+	# 경로는 원본 request-target({http.request.orig_uri}, 디코딩·정리 전 문자열)을 엄격한 문자 집합 정규식으로 검사해
+	# Caddy와 Next의 경로 해석 차이(대소문자·%인코딩·//·\·..)를 없앤다. 목록 밖은 web에 보내지 않고 404.
+	# 공개 페이지·정적 경로(robots.txt·public/ 파일·next/image 등)나 POST(서버 액션·폼)를 추가하면 이 규칙을 함께 고친다.
+	@notReadOnly not method GET HEAD
+	handle @notReadOnly {
+		header Allow "GET, HEAD"
+		respond 405
+	}
+
+	@public vars_regexp {http.request.orig_uri} ^(/|/videos/[A-Za-z0-9_-]{11}/?|/favicon\.ico|/_next/static/([A-Za-z0-9_-][A-Za-z0-9_.-]*/)*[A-Za-z0-9_-][A-Za-z0-9_.-]*)(\?.*)?$
+	handle @public {
+		reverse_proxy web:3000
+	}
+
+	handle {
+		respond 404
+	}
+}

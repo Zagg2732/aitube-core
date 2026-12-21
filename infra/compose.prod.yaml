@@ -1,9 +1,9 @@
-# 운영 Compose(EC2 t4g.small 2GB 1대): postgres·redis·mongo → migrate(1회) → api·jobs → web·admin.
+# 운영 Compose(EC2 t4g.small 2GB 1대): postgres·redis·mongo → migrate(1회) → api·jobs → web·admin → caddy.
 # 실행: docker compose --env-file infra/.env.prod -f infra/compose.prod.yaml up -d --wait (저장소 루트)
 # - 비밀은 이 파일에 쓰지 않는다. infra/.env.prod(저장소에 없음)를 --env-file로 넘겨 치환하고,
 #   서비스마다 실제로 읽는 변수만 environment로 넘긴다(env_file은 파일 전체를 모든 컨테이너에 넣어 web에도 DB 비밀번호가 들어간다).
 # - 비밀번호는 접속 URL에 그대로 들어가므로 URL 예약 문자가 없는 값(예: openssl rand -hex 32)을 쓴다.
-# - Mac 워커용 호스트 포트 두 개(Redis 6379·api 3001)는 AITUBE_TAILNET_BIND 주소에 연다. 공개 443은 Caddy(D4-3) 몫이다.
+# - Mac 워커용 호스트 포트 두 개(Redis 6379·api 3001)는 AITUBE_TAILNET_BIND 주소에 연다. 공개 80·443은 caddy만 연다(web만 프록시).
 # - admin은 호스트 127.0.0.1에만 연다. 관리자 접근은 Tailscale Serve(D5)가 이 루프백을 tailnet HTTPS로 내보낸다.
 # - 이미지는 빌드하지 않는다(build: 없음). 서버로 옮기는 방식은 D5에서 정한다.
 name: aitube-prod
@@ -225,6 +225,36 @@ services:
       retries: 3
       start_period: 15s
 
+  caddy:
+    image: caddy:2.11.9-alpine
+    restart: unless-stopped
+    logging: *logging
+    networks: [ internal ]
+    mem_limit: 96m
+    environment:
+      # infra/Caddyfile이 {$…}로 읽는다. 도메인의 DNS A 레코드가 이 서버를 가리켜야 인증서가 발급된다
+      AITUBE_DOMAIN: ${AITUBE_DOMAIN:?AITUBE_DOMAIN이 필요합니다}
+      AITUBE_ACME_EMAIL: ${AITUBE_ACME_EMAIL:?AITUBE_ACME_EMAIL이 필요합니다}
+    # 이 파일에서 유일한 공개(0.0.0.0) 게시: 80(ACME HTTP 검증·https 리다이렉트), 443(HTTPS), 443/udp(HTTP/3)
+    ports:
+      - 80:80
+      - 443:443
+      - 443:443/udp
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      # 인증서·ACME 계정. 지우면 재발급하며 Let's Encrypt 발급 한도에 걸릴 수 있다(down -v 금지)
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on:
+      web: { condition: service_healthy }
+    healthcheck:
+      # 컨테이너 안 루프백 관리 API(2019)가 설정을 돌려주는지만 본다(외부 요청·인증서와 무관)
+      test: [ CMD, wget, -q, -O, /dev/null, http://127.0.0.1:2019/config/ ]
+      interval: 30s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+
 networks:
   internal:
 
@@ -232,3 +262,5 @@ volumes:
   pg-data:
   redis-data:
   mongo-data:
+  caddy-data:
+  caddy-config:

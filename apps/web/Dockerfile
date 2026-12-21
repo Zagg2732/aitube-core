@@ -11,11 +11,14 @@ COPY apps/web/package.json apps/web/
 COPY apps/worker/package.json apps/worker/
 COPY packages/contracts/package.json packages/contracts/
 COPY packages/job-contracts/package.json packages/job-contracts/
+COPY packages/web-shared/package.json packages/web-shared/
 # contracts가 job-contracts 타입(src, zod)을 import하므로 타입 검사에 함께 둔다(런타임 값 import 없음, 빌드 불필요)
-RUN npm ci -w @aitube/web -w @aitube/contracts -w @aitube/job-contracts --include-workspace-root
+RUN npm ci -w @aitube/web -w @aitube/web-shared -w @aitube/contracts -w @aitube/job-contracts --include-workspace-root
 COPY tsconfig.json ./
 COPY packages/contracts/src packages/contracts/src
 COPY packages/job-contracts/src packages/job-contracts/src
+# 공용 웹 패키지는 소스(TS·TSX·CSS)를 그대로 export하고 Next가 함께 컴파일한다(transpilePackages)
+COPY packages/web-shared/src packages/web-shared/src
 COPY apps/web/tsconfig.json apps/web/next.config.ts apps/web/postcss.config.mjs apps/web/
 COPY apps/web/scripts apps/web/scripts
 COPY apps/web/src apps/web/src

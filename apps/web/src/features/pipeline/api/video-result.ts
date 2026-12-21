@@ -1,8 +1,8 @@
 import 'server-only'
 import type { AdminVideoResultResponse } from '@aitube/contracts'
+import type { ApiMessages, ApiResult } from '@aitube/web-shared/api-client'
+import { HttpStatus } from '@aitube/web-shared/http-status'
 import { requestAdminApi } from '../../../lib/admin-api-client'
-import { HttpStatus } from '../../../lib/http-status'
-import type { ApiMessages, ApiResult } from '../../../lib/public-api-client'
 import { type GenerationSelection, toGenerationQuery } from '../model/video-result-query'
 
 const VIDEOS_API_PATH = '/admin/pipeline/videos'

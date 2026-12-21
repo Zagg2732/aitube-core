@@ -4,9 +4,9 @@ import type {
   AdminVideoCategoryResponse,
   UpdateAdminVideoCategoryRequest,
 } from '@aitube/contracts'
+import type { ApiResult } from '@aitube/web-shared/api-client'
+import { HttpStatus } from '@aitube/web-shared/http-status'
 import { requestAdminApi } from '@/lib/admin-api-client'
-import { HttpStatus } from '@/lib/http-status'
-import type { ApiResult } from '@/lib/public-api-client'
 import { type CategoryListQuery, toCategoryListQuery } from '../model/video-category'
 
 const CATEGORY_API_PATH = '/admin/catalog/categories'

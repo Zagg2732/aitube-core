@@ -1,7 +1,7 @@
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
-import { FailureAlert } from '../../../src/components/FailureAlert'
+import { FailureAlert } from '../../src/components/FailureAlert'
 
 describe('조회 실패 안내(FailureAlert)', () => {
   it.each([

@@ -2,7 +2,8 @@
 // 허용 목록 필드만 싣는다: 요청 헤더·쿠키·쿼리·본문은 싣지 않는다.
 import 'server-only'
 import type { Instrumentation } from 'next'
-import { serverLogger, toUrlPath } from './server-logger'
+import type { Logger } from 'pino'
+import { toUrlPath } from './server-logger'
 
 type RequestErrorArgs = Parameters<Instrumentation.onRequestError>
 type ErrorRequest = RequestErrorArgs[1]
@@ -10,13 +11,14 @@ type ErrorContext = RequestErrorArgs[2]
 
 const STACK_FRAME_PREFIX = 'at '
 
-/** 서버 오류 한 줄. digest가 있으면 함께 싣는다 */
+/** 서버 오류 한 줄을 앱 로거에 남긴다. digest가 있으면 함께 싣는다 */
 export function logRequestError(
+  logger: Logger,
   error: unknown,
   request: ErrorRequest,
   context: ErrorContext,
 ): void {
-  serverLogger.error(
+  logger.error(
     {
       'http.request.method': request.method,
       'url.path': toUrlPath(request.path),

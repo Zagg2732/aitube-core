@@ -6,9 +6,9 @@ import type {
   DiscoverySearchResponse,
   DiscoveryUploadsResponse,
 } from '@aitube/contracts'
+import type { ApiResult } from '@aitube/web-shared/api-client'
+import { HttpStatus } from '@aitube/web-shared/http-status'
 import { requestAdminApi } from '@/lib/admin-api-client'
-import { HttpStatus } from '@/lib/http-status'
-import type { ApiResult } from '@/lib/public-api-client'
 import { SEARCH_COPY } from '../model/discovery-search'
 
 export function fetchDiscoverySearchDefaults(

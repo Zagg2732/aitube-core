@@ -3,11 +3,11 @@ import type {
   AdminModelClassification,
   AdminVideoCategoryListResponse,
 } from '@aitube/contracts'
+import type { ApiResult } from '@aitube/web-shared/api-client'
+import { FailureAlert } from '@aitube/web-shared/components/FailureAlert'
 import Link from 'next/link'
-import { FailureAlert } from '@/components/FailureAlert'
 import { FilterTabs } from '@/components/FilterTabs'
 import { formatDateTime } from '@/lib/format-date-time'
-import type { ApiResult } from '@/lib/public-api-client'
 import {
   CATEGORY_LABELS,
   NO_CATEGORY_LABEL,

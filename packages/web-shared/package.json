@@ -1,0 +1,29 @@
+{
+  "name": "@aitube/web-shared",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./api-client": "./src/api-client.ts",
+    "./http-status": "./src/http-status.ts",
+    "./server-logger": "./src/server-logger.ts",
+    "./request-error-log": "./src/request-error-log.ts",
+    "./components/FailureAlert": "./src/components/FailureAlert.tsx",
+    "./tokens.css": "./src/tokens.css"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "pino": "10.4.0"
+  },
+  "peerDependencies": {
+    "next": "16.5.0",
+    "react": "19.3.1"
+  },
+  "devDependencies": {
+    "@types/react": "19.3.3",
+    "react-dom": "19.3.1"
+  }
+}

@@ -10,6 +10,11 @@ interface SourceFile {
   source: string
 }
 
+interface WebSharedManifest {
+  /** 하위 경로('./x') → 패키지 기준 소스 경로('./src/x.ts') */
+  exports: Record<string, string>
+}
+
 interface SourceTree {
   files: SourceFile[]
   allFiles: string[]
@@ -17,6 +22,12 @@ interface SourceTree {
 }
 
 const SRC_DIR = path.resolve(import.meta.dirname, '../../src')
+/** 공용 웹 패키지(@aitube/web-shared): 소스를 W6 그래프·env 검사 입력에 함께 넣는다 */
+const WEB_SHARED_DIR = path.resolve(import.meta.dirname, '../../../../packages/web-shared')
+const WEB_SHARED_NAME = '@aitube/web-shared'
+/** 패키지 소스의 검사용 경로(저장소 루트 기준). exports 대상도 같은 기준으로 바꾼다 */
+const WEB_SHARED_PATH = 'packages/web-shared'
+const WEB_SHARED_SRC_PREFIX = `${WEB_SHARED_PATH}/src/`
 const SOURCE_FILE_PATTERN = /\.(?:ts|tsx|mts)$/
 /** features/<domain>/… 경로의 도메인 이름 */
 const FEATURE_PATH_PATTERN = /^features\/([^/]+)(?:\/|$)/
@@ -34,12 +45,18 @@ const NAMED_CLAUSE_PATTERN = /^\{([\s\S]*)\}$/
 const CLIENT_DIRECTIVE_PATTERN = /^\s*(['"])use client\1/
 const SERVER_DIRECTIVE_PATTERN = /^\s*(['"])use server\1/
 /** 클라이언트 그래프에서 닿으면 안 되는 서버 전용 모듈(W6) */
-const SERVER_ONLY_PATH_PATTERN = /^(?:features\/[^/]+\/api\/|lib\/[^/]+-api-client(?:\.ts)?$)/
+const SERVER_ONLY_PATH_PATTERN = /^(?:features\/[^/]+\/api\/|lib\/(?:[^/]+-)?api-client(?:\.ts)?$)/
+/** 공용 웹 패키지의 서버 전용 모듈(전송 핵심·로거·오류 로그) */
+const SERVER_ONLY_PACKAGE_PATTERN =
+  /^packages\/web-shared\/src\/(?:api-client|server-logger|request-error-log)(?:\.ts)?$/
 const NEXT_HEADERS = 'next/headers'
 const ENV_ALLOWED_PATH_PATTERN = /^(?:lib\/|features\/[^/]+\/api\/)/
 /** instrumentation.ts는 Next 문서 방식대로 NEXT_RUNTIME으로 런타임만 가른다(그 접근만 허용) */
 const INSTRUMENTATION_PATH = 'instrumentation.ts'
 const NEXT_RUNTIME_ACCESS_PATTERN = /\bprocess\.env\.NEXT_RUNTIME\b/g
+/** 공용 패키지에서 env를 읽는 유일한 곳: 전송 핵심의 API_BASE_URL(그 파일의 다른 env 읽기는 위반) */
+const WEB_SHARED_API_CLIENT_PATH = `${WEB_SHARED_SRC_PREFIX}api-client.ts`
+const API_BASE_URL_ACCESS_PATTERN = /\bprocess\.env\.API_BASE_URL\b/g
 const PROCESS_ENV_PATTERN = /\bprocess\.env\b/
 const PUBLIC_ROUTE_PATTERN = /^app\/(?:page\.tsx$|\(public\)\/)/
 /** 공개 라우트·공개 feature가 import하면 안 되는 관리자 모듈(W6, 관리자 세션 쿠키 헬퍼 포함) */
@@ -61,6 +78,11 @@ const COMMENT_OR_STRING =
   /\/\/[^\n]*|\/\*[\s\S]*?(?:\*\/|$)|'(?:\\[\s\S]|[^'\\])*'?|"(?:\\[\s\S]|[^"\\])*"?|`(?:\\[\s\S]|[^`\\])*`?/g
 
 const tree = loadSourceTree(SRC_DIR)
+const webSharedFiles = loadSourceTree(path.join(WEB_SHARED_DIR, 'src')).files.map((file) =>
+  createSourceFile(`${WEB_SHARED_SRC_PREFIX}${file.path}`, file.source),
+)
+/** '@aitube/web-shared/<하위 경로>' → 패키지 소스 경로(package.json exports 그대로) */
+const webSharedExports = loadWebSharedExports()
 
 describe('apps/web 구조 규칙 — 실제 src 검사', () => {
   it('B-6 features 간 직접 import가 없고 공용 components·lib가 features에 의존하지 않는다', () => {
@@ -76,11 +98,11 @@ describe('apps/web 구조 규칙 — 실제 src 검사', () => {
   })
 
   it('W6 클라이언트 진입점의 런타임 import 그래프가 서버 전용 API 모듈·전송 클라이언트·next/headers에 닿지 않는다', () => {
-    expect(checkClientGraph(tree.files)).toEqual([])
+    expect(checkClientGraph([...tree.files, ...webSharedFiles])).toEqual([])
   })
 
-  it('W6 process.env는 lib/·features/*/api/에서만 읽고 instrumentation.ts는 NEXT_RUNTIME만 읽는다', () => {
-    expect(checkEnvAccess(tree.files)).toEqual([])
+  it('W6 process.env는 lib/·features/*/api/에서만 읽고 instrumentation.ts는 NEXT_RUNTIME만, 공용 패키지는 api-client.ts의 API_BASE_URL만 읽는다', () => {
+    expect(checkEnvAccess([...tree.files, ...webSharedFiles])).toEqual([])
   })
 
   it('W6 공개 라우트와 공개 feature는 admin-auth·관리자 전송 클라이언트·next/headers를 import하지 않는다', () => {
@@ -196,33 +218,55 @@ describe('apps/web 구조 규칙 — 합성 위반 사례 자체 검증', () => 
       ),
       createSourceFile(
         'features/a/components/Other.tsx',
-        ["'use client'", "import { cookies } from 'next/headers'"].join('\n'),
+        [
+          "'use client'",
+          "import { cookies } from 'next/headers'",
+          "import type { ApiResult } from '@aitube/web-shared/api-client'",
+          "import { serverLogger } from '@aitube/web-shared/server-logger'",
+        ].join('\n'),
       ),
       createSourceFile('features/a/components/Server.tsx', "import { fetchA } from '../api/a'"),
+      createSourceFile(
+        'features/a/components/Notice.tsx',
+        [
+          "'use client'",
+          "import { FailureAlert } from '@aitube/web-shared/components/FailureAlert'",
+        ].join('\n'),
+      ),
+      createSourceFile(
+        'packages/web-shared/src/components/FailureAlert.tsx',
+        "import { createApiClient } from '../api-client'",
+      ),
+      createSourceFile('packages/web-shared/src/api-client.ts', "import 'server-only'"),
     ]
     expect(checkClientGraph(files)).toEqual([
       'features/a/components/Form.tsx → features/a/api/a.ts: 클라이언트 그래프에서 서버 전용 모듈 도달',
       'features/a/components/Other.tsx → next/headers: 클라이언트 그래프에서 서버 전용 모듈 도달',
+      'features/a/components/Other.tsx → packages/web-shared/src/server-logger.ts: 클라이언트 그래프에서 서버 전용 모듈 도달',
+      'features/a/components/Notice.tsx → packages/web-shared/src/api-client.ts: 클라이언트 그래프에서 서버 전용 모듈 도달',
     ])
   })
 
-  it('W6 lib/·features/*/api/ 밖의 process.env 읽기를 잡고 instrumentation.ts는 NEXT_RUNTIME만 허용한다', () => {
+  it('W6 lib/·features/*/api/ 밖의 process.env 읽기를 잡고 instrumentation.ts는 NEXT_RUNTIME만, 공용 패키지는 api-client.ts의 API_BASE_URL만 허용한다', () => {
     const files = [
-      createSourceFile('lib/public-api-client.ts', 'process.env.API_BASE_URL'),
+      createSourceFile('lib/api-client.ts', 'process.env.API_BASE_URL'),
+      createSourceFile('packages/web-shared/src/api-client.ts', 'process.env.API_BASE_URL'),
+      createSourceFile('packages/web-shared/src/http-status.ts', 'process.env.A'),
       createSourceFile('features/a/api/a.ts', 'process.env.A'),
       createSourceFile('instrumentation.ts', 'process.env.NEXT_RUNTIME'),
       createSourceFile('features/a/components/Link.tsx', 'process.env.A'),
       createSourceFile('app/page.tsx', '// process.env는 주석이면 무시한다'),
     ]
     expect(checkEnvAccess(files)).toEqual([
-      'features/a/components/Link.tsx: process.env는 lib/·features/*/api/에서만 읽는다(instrumentation.ts는 NEXT_RUNTIME만)',
+      'packages/web-shared/src/http-status.ts: process.env는 lib/·features/*/api/에서만 읽는다(instrumentation.ts는 NEXT_RUNTIME만, 공용 패키지는 api-client.ts의 API_BASE_URL만)',
+      'features/a/components/Link.tsx: process.env는 lib/·features/*/api/에서만 읽는다(instrumentation.ts는 NEXT_RUNTIME만, 공용 패키지는 api-client.ts의 API_BASE_URL만)',
     ])
     const instrumentation = createSourceFile(
       'instrumentation.ts',
       "process.env.NEXT_RUNTIME === 'nodejs' && process.env.API_BASE_URL",
     )
     expect(checkEnvAccess([instrumentation])).toEqual([
-      'instrumentation.ts: process.env는 lib/·features/*/api/에서만 읽는다(instrumentation.ts는 NEXT_RUNTIME만)',
+      'instrumentation.ts: process.env는 lib/·features/*/api/에서만 읽는다(instrumentation.ts는 NEXT_RUNTIME만, 공용 패키지는 api-client.ts의 API_BASE_URL만)',
     ])
   })
 
@@ -397,7 +441,9 @@ function findServerOnlyReach(entry: SourceFile, byPath: ReadonlyMap<string, Sour
 
 function isServerOnlyTarget(target: string, byPath: ReadonlyMap<string, SourceFile>): boolean {
   if (target === NEXT_HEADERS) return true
-  if (!SERVER_ONLY_PATH_PATTERN.test(target)) return false
+  if (!SERVER_ONLY_PATH_PATTERN.test(target) && !SERVER_ONLY_PACKAGE_PATTERN.test(target)) {
+    return false
+  }
   const file = byPath.get(target)
   return file === undefined || !isServerActionModule(file)
 }
@@ -417,15 +463,16 @@ function checkEnvAccess(files: readonly SourceFile[]): string[] {
     .filter((file) => PROCESS_ENV_PATTERN.test(toEnvCheckedCode(file)))
     .map(
       (file) =>
-        `${file.path}: process.env는 lib/·features/*/api/에서만 읽는다(instrumentation.ts는 NEXT_RUNTIME만)`,
+        `${file.path}: process.env는 lib/·features/*/api/에서만 읽는다(instrumentation.ts는 NEXT_RUNTIME만, 공용 패키지는 api-client.ts의 API_BASE_URL만)`,
     )
 }
 
-/** 주석을 지우고, instrumentation.ts면 허용된 NEXT_RUNTIME 접근도 지운 코드 */
+/** 주석을 지우고, instrumentation.ts·공용 패키지 api-client.ts면 그 파일에 허용된 env 접근도 지운 코드 */
 function toEnvCheckedCode(file: SourceFile): string {
   const code = stripComments(file.source)
-  if (file.path !== INSTRUMENTATION_PATH) return code
-  return code.replace(NEXT_RUNTIME_ACCESS_PATTERN, '')
+  if (file.path === INSTRUMENTATION_PATH) return code.replace(NEXT_RUNTIME_ACCESS_PATTERN, '')
+  if (file.path === WEB_SHARED_API_CLIENT_PATH) return code.replace(API_BASE_URL_ACCESS_PATTERN, '')
+  return code
 }
 
 /** W6: 공개 라우트와 공개 라우트가 import하는 feature(공개 feature)의 관리자 모듈·next/headers import 금지. */
@@ -469,14 +516,14 @@ function isTypeOnlyImport(typeKeyword: string | undefined, clause: string | unde
   return specifiers.length > 0 && specifiers.every((name) => name.startsWith('type '))
 }
 
-/** src 파일이면 확장자까지 붙인 경로(없으면 정규화한 경로), next/headers면 그대로, 그 밖의 패키지는 null. */
+/** src·공용 패키지 파일이면 확장자까지 붙인 경로(없으면 정규화한 경로), next/headers면 그대로, 그 밖의 패키지는 null. */
 function resolveImport(
   from: string,
   specifier: string,
   byPath: ReadonlyMap<string, SourceFile>,
 ): string | null {
   if (specifier === NEXT_HEADERS) return NEXT_HEADERS
-  const target = findSrcPath(from, specifier)
+  const target = webSharedExports.get(specifier) ?? findSrcPath(from, specifier)
   if (target === null) return null
   const candidate = RESOLVE_EXTENSIONS.map((extension) => `${target}${extension}`).find(
     (filePath) => byPath.has(filePath),
@@ -541,6 +588,18 @@ function loadSourceTree(root: string): SourceTree {
 function stripComments(source: string): string {
   return source.replace(COMMENT_OR_STRING, (token) =>
     token.startsWith('//') || token.startsWith('/*') ? '' : token,
+  )
+}
+
+/** 공용 웹 패키지 package.json의 exports를 '@aitube/web-shared/<하위 경로>' → 소스 경로 표로 읽는다 */
+function loadWebSharedExports(): ReadonlyMap<string, string> {
+  const manifestPath = path.join(WEB_SHARED_DIR, 'package.json')
+  const manifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as WebSharedManifest
+  return new Map(
+    Object.entries(manifest.exports).map(([subpath, target]) => [
+      `${WEB_SHARED_NAME}${subpath.slice(1)}`,
+      path.posix.join(WEB_SHARED_PATH, target),
+    ]),
   )
 }
 

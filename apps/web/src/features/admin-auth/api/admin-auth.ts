@@ -1,9 +1,10 @@
 // 관리자 로그인·로그아웃·세션 확인 HTTP 호출(Next 서버 → Nest API). 결과는 전송 클라이언트의 ApiResult 그대로다.
 // 자격증명·토큰은 로그·오류 메시지에 싣지 않는다. 쿠키 변환과 세션 판정은 ./session.ts가 맡는다.
 import 'server-only'
+import type { ApiMessages, ApiResult } from '@aitube/web-shared/api-client'
+import { HttpStatus } from '@aitube/web-shared/http-status'
 import { requestAdminApi, sendAdminApi } from '../../../lib/admin-api-client'
-import { HttpStatus } from '../../../lib/http-status'
-import { type ApiMessages, type ApiResult, requestPublicApi } from '../../../lib/public-api-client'
+import { requestApi } from '../../../lib/api-client'
 
 /** 로그인 응답. 쿠키에 쓰기 전(보안 싱크) ./session.ts가 존재와 형식을 확인한다 */
 export type AdminLoginResponse = { token?: unknown; expiresAt?: unknown } | null
@@ -29,7 +30,7 @@ export function loginAdmin(
   username: string,
   password: string,
 ): Promise<ApiResult<AdminLoginResponse>> {
-  return requestPublicApi(
+  return requestApi(
     {
       path: '/admin/auth/login',
       method: 'POST',

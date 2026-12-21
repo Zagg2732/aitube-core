@@ -4,8 +4,8 @@ import type {
   ManualChannelRequest,
   ManualChannelResponse,
 } from '@aitube/contracts'
+import { HttpStatus } from '@aitube/web-shared/http-status'
 import { requestAdminApi } from '@/lib/admin-api-client'
-import { HttpStatus } from '@/lib/http-status'
 
 export function saveManualChannel(token: string, body: ManualChannelRequest) {
   return requestAdminApi<ManualChannelResponse, ManualChannelRejectedResponse>(

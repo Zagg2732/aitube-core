@@ -1,4 +1,4 @@
-import { FailureAlert } from '@/components/FailureAlert'
+import { FailureAlert } from '@aitube/web-shared/components/FailureAlert'
 import { FilterTabs } from '@/components/FilterTabs'
 import type { DiscoveryPreviewResult } from '../api/discovery-preview'
 import {

@@ -7,9 +7,9 @@ import type {
   SubmitJobRequest,
   SubmitJobResponse,
 } from '@aitube/contracts'
+import type { ApiMessages, ApiResult } from '@aitube/web-shared/api-client'
+import { HttpStatus } from '@aitube/web-shared/http-status'
 import { requestAdminApi } from '../../../lib/admin-api-client'
-import { HttpStatus } from '../../../lib/http-status'
-import type { ApiMessages, ApiResult } from '../../../lib/public-api-client'
 
 /** 관리자 화면은 모델을 고르지 않고 항상 이 Whisper 모델로 제출한다 */
 const WHISPER_MODEL = 'large-v3'

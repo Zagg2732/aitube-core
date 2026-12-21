@@ -4,9 +4,9 @@ import type {
   HumanReviewRequest,
   HumanReviewResult,
 } from '@aitube/contracts'
+import type { ApiMessages, ApiResult } from '@aitube/web-shared/api-client'
+import { HttpStatus } from '@aitube/web-shared/http-status'
 import { requestAdminApi } from '../../../lib/admin-api-client'
-import { HttpStatus } from '../../../lib/http-status'
-import type { ApiMessages, ApiResult } from '../../../lib/public-api-client'
 
 const CHANNEL_NOT_FOUND_MESSAGE = '발굴 후보 채널을 찾을 수 없습니다.'
 const SAVE_REVIEW_MESSAGES: ApiMessages = {

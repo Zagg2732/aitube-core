@@ -1,4 +1,4 @@
-/** web이 분기하는 API 응답 상태 코드 */
+/** 웹 앱이 분기하는 API 응답 상태 코드 */
 export const HttpStatus = {
   BAD_REQUEST: 400,
   UNAUTHORIZED: 401,

@@ -5,11 +5,10 @@ const TOKEN = 'synthetic-session-token-0001'
 
 const logLines = vi.hoisted((): string[] => [])
 
-vi.mock('../../../src/lib/server-logger', async (importOriginal) => {
-  const original = await importOriginal<typeof import('../../../src/lib/server-logger')>()
+vi.mock('../../../src/lib/server-logger', async () => {
+  const { createServerLogger } = await import('@aitube/web-shared/server-logger')
   return {
-    ...original,
-    serverLogger: original.createServerLogger({
+    serverLogger: createServerLogger('aitube-web', {
       write: (line: string) => void logLines.push(line),
     }),
   }

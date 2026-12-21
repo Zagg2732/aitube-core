@@ -1,6 +1,8 @@
 'use server'
 
 import type { ApprovedChannelCollectionsResponse } from '@aitube/contracts'
+import type { ApiResult } from '@aitube/web-shared/api-client'
+import { HttpStatus } from '@aitube/web-shared/http-status'
 import { revalidatePath } from 'next/cache'
 import { redirect } from 'next/navigation'
 import { saveApprovedChannelCollections } from '@/features/discovery/api/discovery-collection'
@@ -11,8 +13,6 @@ import {
   readManualChannelForm,
 } from '@/features/discovery/model/manual-channel-form'
 import { ADMIN_LOGIN_PATH, requireAdminToken } from '@/lib/admin-session'
-import { HttpStatus } from '@/lib/http-status'
-import type { ApiResult } from '@/lib/public-api-client'
 
 export async function collectApprovedChannelsAction(): Promise<
   ApiResult<ApprovedChannelCollectionsResponse>

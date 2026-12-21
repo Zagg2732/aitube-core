@@ -1,6 +1,7 @@
+import { FailureAlert } from '@aitube/web-shared/components/FailureAlert'
+import { HttpStatus } from '@aitube/web-shared/http-status'
 import Link from 'next/link'
 import { notFound, redirect } from 'next/navigation'
-import { FailureAlert } from '@/components/FailureAlert'
 import { fetchFeaturedVideo } from '@/features/catalog/api/admin-featured-video'
 import { FeaturedVideoForm } from '@/features/catalog/components/FeaturedVideoForm'
 import { fetchVideoResult } from '@/features/pipeline/api/video-result'
@@ -9,7 +10,6 @@ import { JOBS_PATH } from '@/features/pipeline/model/jobs-nav'
 import { isVideoId } from '@/features/pipeline/model/video-id'
 import { parseGenerationSelection } from '@/features/pipeline/model/video-result-query'
 import { ADMIN_LOGIN_PATH, requireAdminToken } from '@/lib/admin-session'
-import { HttpStatus } from '@/lib/http-status'
 import { setFeaturedVideoAction } from './actions'
 
 /** 관리자 영상 결과 상세: 요약·전사 결과(세대 선택 ?transcriptGeneration=·?summaryGeneration=) */

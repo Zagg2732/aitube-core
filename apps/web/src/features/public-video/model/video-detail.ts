@@ -6,8 +6,8 @@ import type {
   PublicVideoDetail,
   PublicVideoListItem,
 } from '@aitube/contracts'
-import { HttpStatus } from '@/lib/http-status'
-import type { ApiResult } from '@/lib/public-api-client'
+import type { ApiResult } from '@aitube/web-shared/api-client'
+import { HttpStatus } from '@aitube/web-shared/http-status'
 import { toVideoHref } from './feed-page'
 import { NO_TITLE } from './video-display'
 

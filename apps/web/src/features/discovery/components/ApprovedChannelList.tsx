@@ -1,4 +1,4 @@
-import { FailureAlert } from '@/components/FailureAlert'
+import { FailureAlert } from '@aitube/web-shared/components/FailureAlert'
 import type { ApprovedChannelListResult } from '../api/approved-channels'
 import { ApprovedChannelCard } from './ApprovedChannelCard'
 import type { ReviewAction } from './ChannelReviewForm'

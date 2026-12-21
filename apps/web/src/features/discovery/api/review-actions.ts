@@ -3,10 +3,10 @@
 // 관리자 판정 서버 액션(1차·2차 판정·승인 채널 화면이 함께 쓴다). 서버 액션은 POST만 받고, Next가 Origin과 Host가 다르면 거부한다.
 // 관리자 식별자는 API가 세션에서 정한다.
 import 'server-only'
+import { HttpStatus } from '@aitube/web-shared/http-status'
 import { revalidatePath } from 'next/cache'
 import { redirect } from 'next/navigation'
 import { ADMIN_LOGIN_PATH, requireAdminToken } from '../../../lib/admin-session'
-import { HttpStatus } from '../../../lib/http-status'
 import { APPROVED_CHANNELS_PATH } from '../model/approved-channels-nav'
 import {
   type ReviewFormState,

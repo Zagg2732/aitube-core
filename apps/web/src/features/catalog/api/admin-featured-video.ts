@@ -1,8 +1,8 @@
 import 'server-only'
 import type { AdminFeaturedVideoResponse, UpdateAdminFeaturedVideoRequest } from '@aitube/contracts'
+import type { ApiResult } from '@aitube/web-shared/api-client'
+import { HttpStatus } from '@aitube/web-shared/http-status'
 import { requestAdminApi, sendAdminApi } from '@/lib/admin-api-client'
-import { HttpStatus } from '@/lib/http-status'
-import type { ApiResult } from '@/lib/public-api-client'
 
 const FEATURED_VIDEO_PATH = '/admin/catalog/featured'
 const FEATURED_CONFLICT_MESSAGE =

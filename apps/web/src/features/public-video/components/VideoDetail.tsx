@@ -1,6 +1,6 @@
 import type { PublicVideoDetail, PublicVideoListResponse } from '@aitube/contracts'
+import type { ApiResult } from '@aitube/web-shared/api-client'
 import type { ReactNode } from 'react'
-import type { ApiResult } from '@/lib/public-api-client'
 import type { TabCategory } from '../model/category'
 import { toFeedHref } from '../model/feed-page'
 import {

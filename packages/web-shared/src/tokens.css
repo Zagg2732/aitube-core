@@ -1,0 +1,22 @@
+/* 공개·관리자 웹 앱 공용 디자인 토큰: 기본 배경·글자색(OS 다크 모드 포함).
+   앱 globals.css가 tailwindcss 다음에 import한다. 앱 하나만 쓰는 토큰·스타일은 그 앱에 둔다 */
+
+/* 이 패키지 컴포넌트의 Tailwind 클래스를 앱 CSS 생성에 포함한다(경로는 이 파일 기준) */
+@source ".";
+
+:root {
+  --background: #ffffff;
+  --foreground: #171717;
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --background: #0a0a0a;
+    --foreground: #ededed;
+  }
+}

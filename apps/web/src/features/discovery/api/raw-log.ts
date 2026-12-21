@@ -1,8 +1,8 @@
 import 'server-only'
 import type { RawLogDetail, RawLogListResponse } from '@aitube/contracts'
+import type { ApiMessages, ApiResult } from '@aitube/web-shared/api-client'
+import { HttpStatus } from '@aitube/web-shared/http-status'
 import { requestAdminApi } from '../../../lib/admin-api-client'
-import { HttpStatus } from '../../../lib/http-status'
-import type { ApiMessages, ApiResult } from '../../../lib/public-api-client'
 import { INVALID_RAW_LOG_ID_MESSAGE } from '../model/raw-log-id'
 
 const RAW_LOG_LIST_PATH = '/admin/discovery/raw'

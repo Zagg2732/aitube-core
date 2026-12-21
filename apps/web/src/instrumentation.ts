@@ -13,6 +13,9 @@ export async function register(): Promise<void> {
 
 export async function onRequestError(...args: RequestErrorArgs): Promise<void> {
   if (process.env.NEXT_RUNTIME !== 'nodejs') return
-  const { logRequestError } = await import('./lib/request-error-log')
-  logRequestError(...args)
+  const [{ serverLogger }, { logRequestError }] = await Promise.all([
+    import('./lib/server-logger'),
+    import('@aitube/web-shared/request-error-log'),
+  ])
+  logRequestError(serverLogger, ...args)
 }

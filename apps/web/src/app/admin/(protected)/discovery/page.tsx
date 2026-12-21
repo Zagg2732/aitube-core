@@ -1,5 +1,5 @@
+import { FailureAlert } from '@aitube/web-shared/components/FailureAlert'
 import { redirect } from 'next/navigation'
-import { FailureAlert } from '@/components/FailureAlert'
 import { fetchDiscoverySearchDefaults } from '@/features/discovery/api/discovery-collection'
 import { fetchDiscoveryPreview } from '@/features/discovery/api/discovery-preview'
 import {

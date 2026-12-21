@@ -1,7 +1,8 @@
 import 'server-only'
 import type { PublicVideoDetail, PublicVideoListResponse } from '@aitube/contracts'
-import { HttpStatus } from '@/lib/http-status'
-import { type ApiResult, requestPublicApi } from '@/lib/public-api-client'
+import type { ApiResult } from '@aitube/web-shared/api-client'
+import { HttpStatus } from '@aitube/web-shared/http-status'
+import { requestApi } from '@/lib/api-client'
 import { type FeedQuery, toPublicVideosQuery } from '../model/feed-page'
 
 const PUBLIC_VIDEOS_PATH = '/public/videos'
@@ -14,7 +15,7 @@ const INVALID_CURSOR_MESSAGE = '쪽 주소가 올바르지 않습니다. 첫 쪽
 
 /** 한 분류의 공개 목록 한 쪽. 400은 잘못된 커서다(분류는 탭에 있는 값만 보낸다) */
 export function fetchPublicVideos(query: FeedQuery): Promise<ApiResult<PublicVideoListResponse>> {
-  return requestPublicApi(
+  return requestApi(
     {
       path: `${PUBLIC_VIDEOS_PATH}${toPublicVideosQuery(query)}`,
       revalidate: PUBLIC_VIDEOS_REVALIDATE_SECONDS,
@@ -32,7 +33,7 @@ export function fetchPublicVideos(query: FeedQuery): Promise<ApiResult<PublicVid
  * generateMetadata와 page가 같은 주소·옵션으로 부르므로 한 요청 안에서는 한 번만 나간다
  */
 export function fetchPublicVideoDetail(videoId: string): Promise<ApiResult<PublicVideoDetail>> {
-  return requestPublicApi(
+  return requestApi(
     {
       path: `${PUBLIC_VIDEOS_PATH}/${encodeURIComponent(videoId)}`,
       revalidate: PUBLIC_VIDEOS_REVALIDATE_SECONDS,

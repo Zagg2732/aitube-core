@@ -1,6 +1,6 @@
 import type { AdminVideoResultResponse } from '@aitube/contracts'
-import { FailureAlert } from '@/components/FailureAlert'
-import type { ApiResult } from '@/lib/public-api-client'
+import type { ApiResult } from '@aitube/web-shared/api-client'
+import { FailureAlert } from '@aitube/web-shared/components/FailureAlert'
 import { toYoutubeWatchHref } from '../model/video-result-display'
 import type { GenerationSelection } from '../model/video-result-query'
 import { SummaryPanel } from './SummaryPanel'

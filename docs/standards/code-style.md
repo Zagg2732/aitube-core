@@ -46,7 +46,7 @@ Biome로 강제할 수 있는 규칙은 lint(`npm run lint`, `npm run verify`에
 
 - **1.4 중첩**: 블록·콜백 모두 `max: 2`(3단계부터 위반)다. 시험 파일(`**/test/**`)은 Vitest 구조인 `describe → it` 두 단계를 더해 콜백만 `max: 4`다.
 - **2.2**: `useConsistentFunctionStyle`은 `style: "declaration"`이다. 화살표 `const` 함수를 잡고, 인자로 넘기는 인라인 콜백은 허용한다.
-- **3.7**: `noMagicNumbers`는 시험 파일에서 끈다(시험 데이터 예외). 이 규칙은 파일 상단 이름 상수의 초기식 안 곱셈·배열 숫자(`30 * 60_000`, `[1, 100]`)도 보고하므로, 그런 상수 선언만 `// biome-ignore lint/style/noMagicNumbers: …`(여러 줄이면 `biome-ignore-start`·`biome-ignore-end`)로 뺀다. HTTP 상태 코드는 이름 상수(api·worker는 Nest `HttpStatus`, web은 `src/lib/http-status.ts`)로 쓴다. 웹 로그인 429 분기는 코드 정리 티켓에서 `src/lib/http-status.ts`에 이름 상수를 추가해 쓴다.
+- **3.7**: `noMagicNumbers`는 시험 파일에서 끈다(시험 데이터 예외). 이 규칙은 파일 상단 이름 상수의 초기식 안 곱셈·배열 숫자(`30 * 60_000`, `[1, 100]`)도 보고하므로, 그런 상수 선언만 `// biome-ignore lint/style/noMagicNumbers: …`(여러 줄이면 `biome-ignore-start`·`biome-ignore-end`)로 뺀다. HTTP 상태 코드는 이름 상수(api·worker는 Nest `HttpStatus`, web은 `@aitube/web-shared/http-status`)로 쓴다. 웹 로그인 429 분기는 코드 정리 티켓에서 `packages/web-shared/src/http-status.ts`에 이름 상수를 추가해 쓴다.
 - **3.5**: 현재 외부 계약 이름 중 걸리는 것이 없어 `ignore`를 두지 않았다. 생기면 그 이름만 `ignore`에 더한다.
 - 프레임워크가 요구하는 형태(예: Nest 동적 모듈의 static 전용 클래스)는 그 줄에 `biome-ignore`와 이유를 적는다.
 

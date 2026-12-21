@@ -1,5 +1,5 @@
-import { FailureAlert } from '@/components/FailureAlert'
-import type { ApiFailure } from '@/lib/public-api-client'
+import type { ApiFailure } from '@aitube/web-shared/api-client'
+import { FailureAlert } from '@aitube/web-shared/components/FailureAlert'
 import { CategoryStrip } from './CategoryStrip'
 
 interface VideoDetailFailureProps {

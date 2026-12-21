@@ -4,9 +4,9 @@ import type {
   ApprovedChannelCollectionsResponse,
   DiscoveryUploadsResponse,
 } from '@aitube/contracts'
+import type { ApiResult } from '@aitube/web-shared/api-client'
+import { FailureAlert } from '@aitube/web-shared/components/FailureAlert'
 import { useActionState } from 'react'
-import { FailureAlert } from '@/components/FailureAlert'
-import type { ApiResult } from '@/lib/public-api-client'
 import {
   APPROVED_COLLECTION_COPY,
   formatApprovedCollectionItem,

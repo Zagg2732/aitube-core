@@ -1,21 +1,15 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { requestPublicApi, sendPublicApi } from '../../../src/lib/public-api-client'
+import { createApiClient } from '../src/api-client'
+import { createServerLogger } from '../src/server-logger'
 
 type Respond = () => Promise<Response>
 
-const logLines = vi.hoisted((): string[] => [])
-
-vi.mock('../../../src/lib/server-logger', async (importOriginal) => {
-  const original = await importOriginal<typeof import('../../../src/lib/server-logger')>()
-  return {
-    ...original,
-    serverLogger: original.createServerLogger({
-      write: (line: string) => void logLines.push(line),
-    }),
-  }
-})
-
 const BASE_URL = 'http://api.test'
+
+const logLines: string[] = []
+const { requestApi, sendApi } = createApiClient(
+  createServerLogger('aitube-test', { write: (line: string) => void logLines.push(line) }),
+)
 
 afterEach(() => {
   logLines.length = 0
@@ -23,7 +17,7 @@ afterEach(() => {
   vi.unstubAllEnvs()
 })
 
-describe('공개 전송 클라이언트(requestPublicApi) — 요청', () => {
+describe('전송 핵심(requestApi) — 요청', () => {
   it.each([
     ['없으면', undefined, 'http://127.0.0.1:3001/health'],
     ['공백뿐이면', '  ', 'http://127.0.0.1:3001/health'],
@@ -31,7 +25,7 @@ describe('공개 전송 클라이언트(requestPublicApi) — 요청', () => {
   ])('API_BASE_URL이 %s 그에 맞는 기준 주소로 보낸다', async (_label, value, expected) => {
     vi.stubEnv('API_BASE_URL', value)
     const fetchMock = stubFetch(async () => Response.json({}))
-    await requestPublicApi({ path: '/health' })
+    await requestApi({ path: '/health' })
     expect(String(fetchMock.mock.calls[0][0])).toBe(expected)
   })
 
@@ -39,7 +33,7 @@ describe('공개 전송 클라이언트(requestPublicApi) — 요청', () => {
     vi.stubEnv('API_BASE_URL', BASE_URL)
     const fetchMock = stubFetch(async () => Response.json({ 항목: '합성' }))
     expect(
-      await requestPublicApi({ path: '/x', method: 'POST', body: { a: 1 }, cache: 'no-store' }),
+      await requestApi({ path: '/x', method: 'POST', body: { a: 1 }, cache: 'no-store' }),
     ).toEqual({ ok: true, body: { 항목: '합성' } })
     expect(fetchMock.mock.calls[0][1]).toMatchObject({
       method: 'POST',
@@ -49,14 +43,14 @@ describe('공개 전송 클라이언트(requestPublicApi) — 요청', () => {
     })
   })
 
-  it('본문 없는 호출(sendPublicApi)만 204를 본문 없는 성공으로 돌려주고, JSON 호출의 빈 본문은 http 실패다', async () => {
+  it('본문 없는 호출(sendApi)만 204를 본문 없는 성공으로 돌려주고, JSON 호출의 빈 본문은 http 실패다', async () => {
     vi.stubEnv('API_BASE_URL', BASE_URL)
     stubFetch(async () => new Response(null, { status: 204 }))
-    expect(await sendPublicApi({ path: '/x', method: 'POST' })).toEqual({
+    expect(await sendApi({ path: '/x', method: 'POST' })).toEqual({
       ok: true,
       body: undefined,
     })
-    expect(await requestPublicApi({ path: '/x', method: 'POST' })).toMatchObject({
+    expect(await requestApi({ path: '/x', method: 'POST' })).toMatchObject({
       ok: false,
       failure: 'http',
       status: 204,
@@ -64,16 +58,16 @@ describe('공개 전송 클라이언트(requestPublicApi) — 요청', () => {
   })
 })
 
-describe('공개 전송 클라이언트(requestPublicApi) — 공통 실패', () => {
+describe('전송 핵심(requestApi) — 공통 실패', () => {
   it('연결 실패는 unreachable이고, 엔드포인트 문구가 있으면 그 문구를 쓴다', async () => {
     vi.stubEnv('API_BASE_URL', BASE_URL)
     stubFetch(() => Promise.reject(new TypeError('fetch failed')))
-    expect(await requestPublicApi({ path: '/x' })).toEqual({
+    expect(await requestApi({ path: '/x' })).toEqual({
       ok: false,
       failure: 'unreachable',
       message: 'API에 연결할 수 없습니다.',
     })
-    expect(await requestPublicApi({ path: '/x' }, { unreachable: '합성 연결 안내' })).toEqual({
+    expect(await requestApi({ path: '/x' }, { unreachable: '합성 연결 안내' })).toEqual({
       ok: false,
       failure: 'unreachable',
       message: '합성 연결 안내',
@@ -83,14 +77,14 @@ describe('공개 전송 클라이언트(requestPublicApi) — 공통 실패', ()
   it('2xx가 아니면 상태를 담은 http 실패이고, 엔드포인트 표에 있는 상태만 그 문구를 쓴다', async () => {
     vi.stubEnv('API_BASE_URL', BASE_URL)
     stubFetch(async () => new Response('합성 내부 오류', { status: 503 }))
-    expect(await requestPublicApi({ path: '/x' })).toEqual({
+    expect(await requestApi({ path: '/x' })).toEqual({
       ok: false,
       failure: 'http',
       status: 503,
       message: 'API가 오류 상태코드(503)를 반환했습니다.',
     })
     stubFetch(async () => new Response('합성 내부 오류', { status: 404 }))
-    expect(await requestPublicApi({ path: '/x' }, { byStatus: { 404: '합성 없음' } })).toEqual({
+    expect(await requestApi({ path: '/x' }, { byStatus: { 404: '합성 없음' } })).toEqual({
       ok: false,
       failure: 'http',
       status: 404,
@@ -101,7 +95,7 @@ describe('공개 전송 클라이언트(requestPublicApi) — 공통 실패', ()
   it('성공 상태의 JSON이 아닌 본문은 http 실패이고, 따로 정하지 않으면 결과를 모르는 실패라 연결 안내를 쓴다', async () => {
     vi.stubEnv('API_BASE_URL', BASE_URL)
     stubFetch(async () => new Response('<html>합성</html>'))
-    expect(await requestPublicApi({ path: '/x' }, { unreachable: '합성 연결 안내' })).toEqual({
+    expect(await requestApi({ path: '/x' }, { unreachable: '합성 연결 안내' })).toEqual({
       ok: false,
       failure: 'http',
       status: 200,
@@ -127,7 +121,7 @@ describe('공개 전송 클라이언트(requestPublicApi) — 공통 실패', ()
   ])('%s는 엔드포인트가 정한 안내를 쓴다', async (_label, baseUrl, respond, message) => {
     vi.stubEnv('API_BASE_URL', baseUrl)
     stubFetch(respond)
-    const result = await requestPublicApi(
+    const result = await requestApi(
       { path: '/x' },
       {
         otherStatus: (status) => `상태 ${status}`,
@@ -147,7 +141,7 @@ describe('공개 전송 클라이언트(requestPublicApi) — 공통 실패', ()
     async (_label, baseUrl) => {
       vi.stubEnv('API_BASE_URL', baseUrl)
       stubFetch(() => Promise.reject(new TypeError('fetch failed')))
-      const serialized = JSON.stringify(await requestPublicApi({ path: '/health' }))
+      const serialized = JSON.stringify(await requestApi({ path: '/health' }))
       expect(serialized).toContain('unreachable')
       expect(serialized).not.toContain('s3cret')
       expect(serialized).not.toContain('internal-api.local')
@@ -155,11 +149,11 @@ describe('공개 전송 클라이언트(requestPublicApi) — 공통 실패', ()
   )
 })
 
-describe('공개 전송 클라이언트 — 실패 로그', () => {
+describe('전송 핵심 — 실패 로그', () => {
   it('연결 실패는 쿼리 없는 경로와 error.type만 담은 error 한 줄이다', async () => {
     vi.stubEnv('API_BASE_URL', BASE_URL)
     stubFetch(() => Promise.reject(new TypeError('fetch failed')))
-    await requestPublicApi({ path: '/videos?q=합성검색', method: 'GET' })
+    await requestApi({ path: '/videos?q=합성검색', method: 'GET' })
     expect(logLines).toHaveLength(1)
     expect(logLines[0]).not.toContain('합성검색')
     expect(logLines[0]).not.toContain('api.test')
@@ -179,7 +173,7 @@ describe('공개 전송 클라이언트 — 실패 로그', () => {
       start: (controller) => controller.error(new DOMException('합성', 'TimeoutError')),
     })
     stubFetch(async () => new Response(body, { status: 200 }))
-    await requestPublicApi({ path: '/videos' })
+    await requestApi({ path: '/videos' })
     expect(logLines).toHaveLength(1)
     expect(JSON.parse(logLines[0])).toMatchObject({
       'url.path': '/videos',
@@ -191,7 +185,7 @@ describe('공개 전송 클라이언트 — 실패 로그', () => {
   it('5xx는 상태 코드를 담은 error 한 줄이고, 404는 남기지 않는다', async () => {
     vi.stubEnv('API_BASE_URL', BASE_URL)
     stubFetch(async () => new Response('합성 내부 오류', { status: 503 }))
-    await sendPublicApi({ path: '/admin/x?page=2', method: 'POST' })
+    await sendApi({ path: '/admin/x?page=2', method: 'POST' })
     expect(logLines).toHaveLength(1)
     expect(JSON.parse(logLines[0])).toMatchObject({
       level: 'error',
@@ -203,7 +197,7 @@ describe('공개 전송 클라이언트 — 실패 로그', () => {
 
     logLines.length = 0
     stubFetch(async () => new Response('합성 없음', { status: 404 }))
-    await requestPublicApi({ path: '/videos/v1' })
+    await requestApi({ path: '/videos/v1' })
     expect(logLines).toEqual([])
   })
 })

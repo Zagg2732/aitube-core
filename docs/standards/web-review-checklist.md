@@ -41,8 +41,8 @@
 | C3  | (W6) 클라이언트 그래프·env 위치·공개 경로 import 위반 | 아키텍처 테스트, 명령 C3, 변경분의 실제 import 경로 |
 
 - C1: 훅·이벤트·브라우저 API를 직접 쓰지 않는 파일의 `'use client'`, 렌더에 쓰지 않는 필드를 경계 너머로 넘김, 서버→클라이언트 함수 prop이 Server Function이 아니거나 이름이 `action`·`*Action`이 아님. 클라이언트끼리의 `onX` 콜백은 대상이 아니다.
-- C2: `features/*/api/**`·`lib/*-api-client.ts`에 `import 'server-only'`가 없음, `server-only` 패키지 추가.
-- C3: 클라이언트 진입점에서 런타임 import·재export를 따라가 서버 전용 API 모듈·전송 클라이언트·`next/headers`에 도달함. 타입 전용 import는 제외하고, 모듈 수준 `'use server'` 파일의 Server Function 참조에서는 탐색을 멈춘다. `process.env`를 `lib/`·`features/*/api/` 밖에서 읽음(예외: `instrumentation.ts`의 `process.env.NEXT_RUNTIME` 접근만, 그 파일의 다른 env 읽기는 Fail). 공개 라우트·feature가 `features/admin-auth`·`lib/admin-api-client`·`next/headers`를 import함. W6의 정적 검사가 구현되기 전에는 변경분의 실제 import 경로를 증거로 적는다.
+- C2: `features/*/api/**`·`lib/*api-client.ts`·`lib/server-logger.ts`·`packages/web-shared`의 서버 전용 모듈(`api-client`·`server-logger`·`request-error-log`)에 `import 'server-only'`가 없음, `server-only` 패키지 추가.
+- C3: 클라이언트 진입점에서 런타임 import·재export를 따라가(공용 패키지 `@aitube/web-shared/*`는 패키지 소스로 이어서) 서버 전용 API 모듈·전송 클라이언트·공용 패키지 서버 전용 모듈·`next/headers`에 도달함. 타입 전용 import는 제외하고, 모듈 수준 `'use server'` 파일의 Server Function 참조에서는 탐색을 멈춘다. `process.env`를 `lib/`·`features/*/api/` 밖에서 읽음(예외: `instrumentation.ts`의 `process.env.NEXT_RUNTIME` 접근만, 그 파일의 다른 env 읽기는 Fail, 공용 패키지 `packages/web-shared/src`는 `api-client.ts`의 `process.env.API_BASE_URL`만, 다른 파일·변수는 Fail). 공개 라우트·feature가 `features/admin-auth`·`lib/admin-api-client`·`next/headers`를 import함. W6의 정적 검사가 구현되기 전에는 변경분의 실제 import 경로를 증거로 적는다.
 
 ## D. 데이터 (필수)
 
@@ -118,10 +118,10 @@
 BASE=3b3b91a
 W=apps/web/src
 # 범위: 기준 diff의 변경 파일과 신규(미추적) 파일
-git diff --name-only "$BASE" -- apps/web
-git ls-files --others --exclude-standard -- apps/web
+git diff --name-only "$BASE" -- apps/web packages/web-shared
+git ls-files --others --exclude-standard -- apps/web packages/web-shared
 # A4 의존성·잠금 파일·버전(변경 범위 확인, 시험 도구 추가 여부)
-git diff --stat "$BASE" -- package-lock.json package.json apps/web/package.json
+git diff --stat "$BASE" -- package-lock.json package.json apps/web/package.json packages/web-shared/package.json
 # B1 라우트의 규약 밖 export, 보조 함수·컴포넌트 선언, 직접 fetch
 ROUTES=$(find "$W/app" -name page.tsx -o -name layout.tsx)
 grep -nE '^export ' $ROUTES | grep -vE 'export default |export (const|async function|function) (metadata|generateMetadata|dynamic|revalidate|viewport|generateStaticParams)\b'
@@ -133,9 +133,11 @@ find "$W/features" -name index.ts
 # B4 CSS-in-JS
 grep -rnE "from '(styled-components|@emotion/[a-z-]+)'" "$W"
 # C2 server-only 누락
-for f in $(find "$W/features" -path '*/api/*' -name '*.ts') $(find "$W/lib" -name '*-api-client.ts'); do grep -q "^import 'server-only'" "$f" || echo "$f"; done
+for f in $(find "$W/features" -path '*/api/*' -name '*.ts') $(find "$W/lib" -name '*api-client.ts') "$W/lib/server-logger.ts" packages/web-shared/src/{api-client,server-logger,request-error-log}.ts; do grep -q "^import 'server-only'" "$f" || echo "$f"; done
 # C3 process.env 위치(instrumentation.ts는 변수명이 끝나는 process.env.NEXT_RUNTIME 접근만 지우고 남은 env 읽기를 본다. NEXT_RUNTIME_X는 후보)
 grep -rn 'process\.env' "$W" | grep -vE "^$W/(lib/|features/[a-z0-9-]+/api/)" | sed -E "\#^$W/instrumentation\.ts:#s/process\.env\.NEXT_RUNTIME([^A-Za-z0-9_\$]|\$)/\1/g" | grep 'process\.env'
+# C3 공용 패키지 env(api-client.ts의 변수명이 끝나는 process.env.API_BASE_URL 접근만 지우고 남은 env 읽기를 본다)
+grep -rn 'process\.env' packages/web-shared/src | sed -E "\#^packages/web-shared/src/api-client\.ts:#s/process\.env\.API_BASE_URL([^A-Za-z0-9_\$]|\$)/\1/g" | grep 'process\.env'
 # D1 feature api의 직접 fetch·주입 옵션
 grep -rnE '\bfetch\(|fetchImpl|baseUrl\?' "$W"/features/*/api
 # D3 data 이름(결과·상태 타입의 data 필드인지 확인)

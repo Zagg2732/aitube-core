@@ -1,13 +1,8 @@
 // 관리자 API 전송 클라이언트. 세션 토큰을 Bearer로 붙여 캐시 없이 보낸다. 토큰은 결과·오류 문구에 싣지 않는다.
 import 'server-only'
-import { HttpStatus } from './http-status'
-import {
-  type ApiMessages,
-  type ApiRequest,
-  type ApiResult,
-  requestPublicApi,
-  sendPublicApi,
-} from './public-api-client'
+import type { ApiMessages, ApiRequest, ApiResult } from '@aitube/web-shared/api-client'
+import { HttpStatus } from '@aitube/web-shared/http-status'
+import { requestApi, sendApi } from './api-client'
 
 // 관리자 호출은 항상 캐시 없이 보낸다(no-store)
 type AdminApiRequest = Omit<ApiRequest, 'cache' | 'revalidate'>
@@ -20,9 +15,7 @@ export async function requestAdminApi<T, ErrorBody = never>(
   request: AdminApiRequest,
   messages?: ApiMessages,
 ): Promise<ApiResult<T, ErrorBody>> {
-  return toAdminResult(
-    await requestPublicApi<T, ErrorBody>(toAdminRequest(token, request), messages),
-  )
+  return toAdminResult(await requestApi<T, ErrorBody>(toAdminRequest(token, request), messages))
 }
 
 /** 응답 본문이 없는 관리자 호출(예: 로그아웃) */
@@ -31,7 +24,7 @@ export async function sendAdminApi(
   request: AdminApiRequest,
   messages?: ApiMessages,
 ): Promise<ApiResult<undefined>> {
-  return toAdminResult(await sendPublicApi(toAdminRequest(token, request), messages))
+  return toAdminResult(await sendApi(toAdminRequest(token, request), messages))
 }
 
 function toAdminRequest(token: string, request: AdminApiRequest): ApiRequest {

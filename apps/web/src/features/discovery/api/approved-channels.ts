@@ -1,7 +1,7 @@
 import 'server-only'
 import type { ApprovedChannelListResponse } from '@aitube/contracts'
+import type { ApiResult } from '@aitube/web-shared/api-client'
 import { requestAdminApi } from '../../../lib/admin-api-client'
-import type { ApiResult } from '../../../lib/public-api-client'
 
 export type ApprovedChannelListResult = ApiResult<ApprovedChannelListResponse>
 

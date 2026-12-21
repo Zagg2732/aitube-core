@@ -2,6 +2,7 @@
 
 // 관리자 영상 처리 화면 전용 서버 액션. 서버 액션은 POST만 받고, Next가 Origin과 Host가 다르면 거부한다.
 import 'server-only'
+import { HttpStatus } from '@aitube/web-shared/http-status'
 import { revalidatePath } from 'next/cache'
 import { redirect } from 'next/navigation'
 import { deleteFeaturedVideo } from '@/features/catalog/api/admin-featured-video'
@@ -19,7 +20,6 @@ import {
 } from '@/features/pipeline/model/job-forms'
 import { JOBS_PATH } from '@/features/pipeline/model/jobs-nav'
 import { ADMIN_LOGIN_PATH, requireAdminToken } from '@/lib/admin-session'
-import { HttpStatus } from '@/lib/http-status'
 
 export async function clearFeaturedVideoAction(): Promise<FeaturedVideoFormState> {
   const token = await requireAdminToken()

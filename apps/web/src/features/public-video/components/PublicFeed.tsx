@@ -1,7 +1,7 @@
 import type { PublicVideoListResponse } from '@aitube/contracts'
-import { FailureAlert } from '@/components/FailureAlert'
-import { HttpStatus } from '@/lib/http-status'
-import type { ApiResult } from '@/lib/public-api-client'
+import type { ApiResult } from '@aitube/web-shared/api-client'
+import { FailureAlert } from '@aitube/web-shared/components/FailureAlert'
+import { HttpStatus } from '@aitube/web-shared/http-status'
 import {
   CATEGORY_DESCRIPTIONS,
   CATEGORY_NAMES,

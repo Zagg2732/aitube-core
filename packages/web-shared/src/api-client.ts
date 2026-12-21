@@ -1,9 +1,10 @@
-// 우리 API 전송 클라이언트(경로를 모른다). 기준 URL, JSON 본문, 연결 실패·오류 상태·비-JSON 응답을 한 곳에서 처리한다.
-// 응답 본문은 계약 타입으로 단언하고 다시 검사하지 않는다(web과 api는 같은 커밋으로 함께 배포한다).
-// 응답 없음·5xx·성공 상태의 비-JSON만 error 한 줄로 남긴다. 4xx는 정상 흐름이라 남기지 않는다(api 접근 로그가 남김).
+// 우리 API 전송 핵심(경로·토큰을 모른다). 기준 URL, JSON 본문, 연결 실패·오류 상태·비-JSON 응답을 한 곳에서 처리한다.
+// 응답 본문은 계약 타입으로 단언하고 다시 검사하지 않는다(웹 앱과 api는 같은 커밋으로 함께 배포한다).
+// 응답 없음·5xx·성공 상태의 비-JSON만 앱 로거에 error 한 줄로 남긴다. 4xx는 정상 흐름이라 남기지 않는다(api 접근 로그가 남김).
 import 'server-only'
+import type { Logger } from 'pino'
 import { HttpStatus } from './http-status'
-import { serverLogger, toUrlPath } from './server-logger'
+import { toUrlPath } from './server-logger'
 
 export type ApiFailure<ErrorBody = never> =
   | { failure: 'unauthorized' | 'unreachable' }
@@ -43,6 +44,17 @@ export interface ApiMessages {
   invalidJson?: string
 }
 
+/** 앱 로거에 묶인 전송 함수 한 벌. 토큰을 붙이는 클라이언트는 이 위에 얹는다 */
+export interface ApiClient {
+  /** JSON 응답을 받는 호출. 예상된 실패(연결·오류 상태·빈 본문·비-JSON)는 예외 대신 결과로 돌려준다 */
+  requestApi<T, ErrorBody = never>(
+    request: ApiRequest,
+    messages?: ApiMessages,
+  ): Promise<ApiResult<T, ErrorBody>>
+  /** 응답 본문이 없는 호출(예: 로그아웃 204). 2xx면 본문을 읽지 않고 성공이다 */
+  sendApi(request: ApiRequest, messages?: ApiMessages): Promise<ApiResult<undefined>>
+}
+
 type ApiFailureResult<ErrorBody = never> = Extract<ApiResult<never, ErrorBody>, { ok: false }>
 type SendResult = { ok: true; response: Response } | ApiFailureResult
 /** 로그의 error.type: 결과의 failure보다 원인을 자세히 나눈다 */
@@ -54,12 +66,24 @@ const DEFAULT_API_BASE_URL = 'http://127.0.0.1:3001'
 const UNREACHABLE_MESSAGE = 'API에 연결할 수 없습니다.'
 const DEFAULT_METHOD = 'GET'
 
-/** JSON 응답을 받는 호출. 예상된 실패(연결·오류 상태·빈 본문·비-JSON)는 예외 대신 결과로 돌려준다 */
-export async function requestPublicApi<T, ErrorBody = never>(
+/** 앱마다 서버 루트 로거 하나로 전송 함수를 만든다(실패 로그의 service.name이 앱 것이 된다) */
+export function createApiClient(logger: Logger): ApiClient {
+  return {
+    requestApi<T, ErrorBody = never>(request: ApiRequest, messages?: ApiMessages) {
+      return requestJson<T, ErrorBody>(logger, request, messages)
+    },
+    sendApi(request: ApiRequest, messages?: ApiMessages) {
+      return sendWithoutBody(logger, request, messages)
+    },
+  }
+}
+
+async function requestJson<T, ErrorBody>(
+  logger: Logger,
   request: ApiRequest,
   messages: ApiMessages = {},
 ): Promise<ApiResult<T, ErrorBody>> {
-  const sent = await sendRequest(request, messages)
+  const sent = await sendRequest(logger, request, messages)
   if (!sent.ok) return sent
   if (!sent.response.ok) {
     const failure = toHttpFailure(sent.response.status, messages)
@@ -73,10 +97,10 @@ export async function requestPublicApi<T, ErrorBody = never>(
     // 본문 읽기 중 끊김·시간 초과는 연결 실패, 해석 실패(빈 본문 포함)만 비-JSON 응답이다
     if (!(error instanceof SyntaxError)) {
       const errorType = toUnreachableErrorType(error)
-      logApiFailure(request, errorType, sent.response.status)
+      logApiFailure(logger, request, errorType, sent.response.status)
       return toUnreachableFailure(errorType, messages)
     }
-    logApiFailure(request, 'invalid-json', sent.response.status)
+    logApiFailure(logger, request, 'invalid-json', sent.response.status)
     return {
       ok: false,
       failure: 'http',
@@ -86,24 +110,28 @@ export async function requestPublicApi<T, ErrorBody = never>(
   }
 }
 
-/** 응답 본문이 없는 호출(예: 로그아웃 204). 2xx면 본문을 읽지 않고 성공이다 */
-export async function sendPublicApi(
+async function sendWithoutBody(
+  logger: Logger,
   request: ApiRequest,
   messages: ApiMessages = {},
 ): Promise<ApiResult<undefined>> {
-  const sent = await sendRequest(request, messages)
+  const sent = await sendRequest(logger, request, messages)
   if (!sent.ok) return sent
   if (!sent.response.ok) return toHttpFailure(sent.response.status, messages)
   await sent.response.body?.cancel().catch(() => {})
   return { ok: true, body: undefined }
 }
 
-async function sendRequest(request: ApiRequest, messages: ApiMessages): Promise<SendResult> {
+async function sendRequest(
+  logger: Logger,
+  request: ApiRequest,
+  messages: ApiMessages,
+): Promise<SendResult> {
   let url: URL
   try {
     url = new URL(request.path, resolveApiBaseUrl())
   } catch {
-    logApiFailure(request, 'invalid-base-url')
+    logApiFailure(logger, request, 'invalid-base-url')
     return {
       ok: false,
       failure: 'unreachable',
@@ -115,11 +143,11 @@ async function sendRequest(request: ApiRequest, messages: ApiMessages): Promise<
     response = await fetch(url, toRequestInit(request))
   } catch (error) {
     const errorType = toUnreachableErrorType(error)
-    logApiFailure(request, errorType)
+    logApiFailure(logger, request, errorType)
     return toUnreachableFailure(errorType, messages)
   }
   if (response.status >= HttpStatus.INTERNAL_SERVER_ERROR) {
-    logApiFailure(request, 'http', response.status)
+    logApiFailure(logger, request, 'http', response.status)
   }
   return { ok: true, response }
 }
@@ -155,8 +183,13 @@ function toUnreachableErrorType(error: unknown): UnreachableErrorType {
 }
 
 /** api 호출 실패 한 줄. 헤더(관리자 토큰)·본문·기준 URL·쿼리는 싣지 않는다 */
-function logApiFailure(request: ApiRequest, errorType: ApiErrorType, status?: number): void {
-  serverLogger.error(
+function logApiFailure(
+  logger: Logger,
+  request: ApiRequest,
+  errorType: ApiErrorType,
+  status?: number,
+): void {
+  logger.error(
     {
       'http.request.method': request.method ?? DEFAULT_METHOD,
       'url.path': toUrlPath(request.path),

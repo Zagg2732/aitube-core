@@ -6,10 +6,10 @@ import type {
   DiscoverySearchRequest,
   DiscoverySearchResponse,
 } from '@aitube/contracts'
+import type { ApiResult } from '@aitube/web-shared/api-client'
+import { FailureAlert } from '@aitube/web-shared/components/FailureAlert'
+import { HttpStatus } from '@aitube/web-shared/http-status'
 import { useEffect, useRef, useState, useTransition } from 'react'
-import { FailureAlert } from '@/components/FailureAlert'
-import { HttpStatus } from '@/lib/http-status'
-import type { ApiResult } from '@/lib/public-api-client'
 import {
   findCurrentSearchPage,
   findNextSearchPage,

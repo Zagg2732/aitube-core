@@ -1,4 +1,4 @@
-import type { ApiFailure } from '@/lib/public-api-client'
+import type { ApiFailure } from '../api-client'
 
 interface FailureAlertProps {
   failure: ApiFailure['failure']

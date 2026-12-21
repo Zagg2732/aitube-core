@@ -1,6 +1,6 @@
 import type { RawLogDetail, RawLogListResponse } from '@aitube/contracts'
+import type { ApiResult } from '@aitube/web-shared/api-client'
 import Link from 'next/link'
-import type { ApiResult } from '@/lib/public-api-client'
 import { formatRawLogDetail, toRawLogDetailHref } from '../model/raw-log-display'
 
 /** 상세 영역 상태: 조회 결과, 또는 조회 전에 거른 입력 형식 오류 안내 */

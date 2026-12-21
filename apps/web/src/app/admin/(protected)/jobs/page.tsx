@@ -1,5 +1,5 @@
+import { FailureAlert } from '@aitube/web-shared/components/FailureAlert'
 import { redirect } from 'next/navigation'
-import { FailureAlert } from '@/components/FailureAlert'
 import { fetchFeaturedVideo } from '@/features/catalog/api/admin-featured-video'
 import { FeaturedVideoCard } from '@/features/catalog/components/FeaturedVideoCard'
 import { fetchJobList } from '@/features/pipeline/api/pipeline-jobs'

@@ -11,6 +11,7 @@ COPY apps/web/package.json apps/web/
 COPY apps/worker/package.json apps/worker/
 COPY packages/contracts/package.json packages/contracts/
 COPY packages/job-contracts/package.json packages/job-contracts/
+COPY packages/web-shared/package.json packages/web-shared/
 
 FROM manifests AS build
 RUN npm ci -w @aitube/api -w @aitube/job-contracts -w @aitube/contracts --include-workspace-root

@@ -37,7 +37,7 @@ docker compose -f infra/compose.yaml down -v
 
 ## 배포 이미지 (api·web·admin)
 
-빌드 컨텍스트는 저장소 루트이고, 베이스는 `.nvmrc`와 같은 `node:26.14.0-slim`입니다. 세 이미지 모두 `node` 사용자로 돌고, 설정은 컨테이너 환경변수로만 받습니다(`.env*`는 `.dockerignore`로 빌드 컨텍스트에서 뺍니다). 운영 서버(EC2 t4g.small)는 linux/arm64라 다른 아키텍처에서 빌드할 때는 `--platform linux/arm64`를 붙입니다.
+빌드 컨텍스트는 저장소 루트이고, 베이스는 `.nvmrc`와 같은 `node:26.14.0-slim`입니다. 세 이미지 모두 `node` 사용자로 돌고, 설정은 컨테이너 환경변수로만 받습니다(`.env*`는 `.dockerignore`로 빌드 컨텍스트에서 뺍니다). 운영 서버(EC2 t4g)는 linux/arm64라 다른 아키텍처에서 빌드할 때는 `--platform linux/arm64`를 붙입니다.
 
 ```sh
 docker build -f apps/api/Dockerfile -t aitube-api:local .
@@ -56,7 +56,7 @@ api 이미지는 `apps/api/dist`와 `apps/api/drizzle`을 형제로 두고 작�
 
 ## 운영 Compose (`compose.prod.yaml`)
 
-EC2 t4g.small(2GB) 한 대에서 Compose 프로젝트 `aitube-prod`로 postgres·redis·mongo·migrate·api·jobs·web·admin·caddy를 띄웁니다. 로컬 개발용 `compose.yaml`과는 따로 씁니다. 이미지는 빌드하지 않고 `aitube-api:${AITUBE_IMAGE_TAG}`·`aitube-web:${AITUBE_IMAGE_TAG}`·`aitube-admin:${AITUBE_IMAGE_TAG}`를 씁니다(서버로 옮기는 방식은 D5에서 정함).
+EC2 한 대(t4g.medium 4GB, 서비스 메모리 한도는 아래 2GB 예산 그대로)에서 Compose 프로젝트 `aitube-prod`로 postgres·redis·mongo·migrate·api·jobs·web·admin·caddy를 띄웁니다. 로컬 개발용 `compose.yaml`과는 따로 씁니다. 이미지는 빌드하지 않고 `aitube-api:${AITUBE_IMAGE_TAG}`·`aitube-web:${AITUBE_IMAGE_TAG}`·`aitube-admin:${AITUBE_IMAGE_TAG}`를 씁니다(서버로 옮기는 방식은 아래 「운영 서버 구성」).
 
 ### 준비
 
@@ -124,6 +124,121 @@ docker compose --env-file infra/.env.prod -f infra/compose.prod.yaml down       
 - **적용 범위**: 위 접근 규칙과 응답 헤더는 `AITUBE_DOMAIN`으로 들어온 HTTPS 요청에만 적용됩니다. 그 밖의 요청은 사이트 블록에 들어오지 않고 web에도 가지 않습니다. 다른 이름의 SNI는 인증서가 없어 TLS 단계에서 거절됩니다. SNI는 맞는데 `Host`가 다른 요청은 전역 `strict_sni_host`가 `421 Misdirected Request`로 거절합니다. 80의 자동 리다이렉트(`308` → `https://…`)와 이 421은 Caddy 서버 수준 응답이라 보안 헤더가 없고 `Server: Caddy`가 붙습니다.
 - 접근 로그는 Caddy 기본 JSON 형식으로 stdout에 남습니다(`docker compose … logs caddy`, 회전은 다른 서비스와 같은 json-file 10m×3).
 - `Caddyfile`을 고친 뒤에는 `docker compose --env-file infra/.env.prod -f infra/compose.prod.yaml up -d --force-recreate caddy`로 컨테이너를 다시 만듭니다(파일 하나를 바인드 마운트하므로 편집기가 파일을 새로 쓰면 실행 중인 컨테이너에는 옛 파일이 보일 수 있음). 인증서는 `caddy-data`에 있어 다시 발급하지 않습니다.
+
+## 운영 서버 구성
+
+운영자가 서버를 처음 만들거나 다시 만들 때 보는 순서입니다. `<…>`는 자리표시이고, 실제 값은 이 저장소에 쓰지 않습니다. `<server>`는 SSH 대상입니다. 처음에는 `ubuntu@<elastic-ip>`이고, Tailscale SSH를 확인한 뒤에는 tailnet 기기 이름입니다.
+
+### 1. AWS
+
+- 리전 서울(`ap-northeast-2`), 인스턴스 `t4g.medium`(arm64, 4GB), AMI Ubuntu Server 24.04 LTS arm64, 루트 디스크 gp3 30GiB(이미지 3개 × 보관 태그 몇 개 + DB·Mongo 원본 로그 30일 보관분).
+- 보안 그룹 인바운드: 80/TCP·443/TCP·443/UDP는 `0.0.0.0/0`(IPv6를 쓰면 `::/0`도 추가), 22/TCP는 **내 IP만** 엽니다. 22 규칙은 7단계에서 Tailscale SSH를 확인한 뒤에 지웁니다. 6379·3001·3100·8443은 열지 않습니다(tailnet으로만 접근). 선택: Tailscale 직접 연결용 UDP 41641을 열면 릴레이(DERP)를 덜 거칩니다.
+- 탄력적 IP를 할당해 인스턴스에 연결하고, 도메인의 DNS A 레코드를 이 IP로 둡니다.
+
+### 2. 서버 준비 (`server/bootstrap.sh`)
+
+```sh
+scp infra/server/bootstrap.sh <server>:      # Mac, 저장소 루트
+ssh <server> 'sudo bash bootstrap.sh'         # 다시 실행해도 안전. 실패하면 어느 단계인지 출력
+```
+
+Docker Engine·compose 플러그인(Docker 공식 apt 저장소), Tailscale(공식 apt 저장소), 스왑 파일 2GB, 자동 보안 업데이트(`unattended-upgrades`), `net.ipv4.ip_nonlocal_bind=1`, `/opt/aitube`(root 전용 `0700`)를 준비합니다. 끝나면 사람이 Tailscale에 로그인합니다. 태그를 붙이려면 정책 파일에 아래 7단계 예시의 `tagOwners`를 먼저 등록합니다(`acls`·`ssh`는 7단계에서 적용).
+
+- 자동 업데이트는 Ubuntu 보안 저장소 패키지만 올립니다. Docker·Tailscale 외부 저장소 패키지는 자동 업그레이드 대상이 아닙니다. 자동 재부팅은 하지 않지만, Ubuntu 24.04의 needrestart가 보안 업데이트 뒤 영향받은 서비스(예: 라이브러리를 쓰는 데몬)를 재시작할 수 있습니다.
+- 운영 중에 bootstrap을 다시 실행하면 Docker·Tailscale 패키지가 새 버전으로 올라가 컨테이너·tailnet 연결이 재시작될 수 있으니 정비 시간에 실행합니다.
+
+```sh
+sudo tailscale up --ssh --advertise-tags=tag:aitube-server   # 브라우저 인증. 태그 기기는 키 만료가 꺼진다
+tailscale ip -4                                              # .env.prod의 AITUBE_TAILNET_BIND 값
+```
+
+> **재부팅 순서**: redis 6379·api 3001은 tailnet IP에 게시하는데, 부팅 때 Docker가 `tailscale0`에 주소가 붙기 전에 컨테이너를 띄우면 bind가 실패해 그 컨테이너가 뜨지 않습니다. bootstrap이 `ip_nonlocal_bind=1`을 켜서 아직 없는 주소에도 bind되게 하고, 주소가 붙으면 그때부터 받습니다. 대신 `AITUBE_TAILNET_BIND`에 잘못된 IP를 넣어도 오류가 나지 않으므로, 기동 뒤 `sudo ss -ltn | grep -E ':(6379|3001) '`의 주소가 `tailscale ip -4`와 같은지 확인합니다.
+
+### 3. 서버에 둘 파일
+
+`/opt/aitube`에 `compose.prod.yaml`·`Caddyfile`·`.env.prod`(chmod 600)를 두고, Compose가 마운트하는 `postgres/init/001-extensions.sql`(새 볼륨 최초 기동 때 확장 생성)도 함께 둡니다. 서버에는 소스를 두지 않습니다.
+
+```sh
+# Mac, 저장소 루트. 파일을 고쳐 다시 보낼 때도 같은 명령
+ssh <server> 'sudo tee /opt/aitube/compose.prod.yaml >/dev/null' < infra/compose.prod.yaml
+ssh <server> 'sudo tee /opt/aitube/Caddyfile >/dev/null' < infra/Caddyfile
+ssh <server> 'sudo tee /opt/aitube/postgres/init/001-extensions.sql >/dev/null' < infra/postgres/init/001-extensions.sql
+# .env.prod는 서버에서 직접 만든다(infra/.env.prod.example 참고). 비밀값을 Mac 파일로 두지 않는다
+ssh -t <server> 'sudo touch /opt/aitube/.env.prod && sudo chmod 600 /opt/aitube/.env.prod && sudo nano /opt/aitube/.env.prod'
+```
+
+### 4. 이미지 전송
+
+서버에서 빌드하지 않습니다. Mac에서 커밋된 상태(`git status`가 깨끗)로 빌드하고 태그는 커밋 해시를 씁니다. 1명령 배포 스크립트는 D7에서 만듭니다.
+
+```sh
+TAG=$(git rev-parse --short=12 HEAD)
+for app in api web admin; do docker build --platform linux/arm64 -f apps/$app/Dockerfile -t aitube-$app:$TAG .; done
+docker save aitube-api:$TAG aitube-web:$TAG aitube-admin:$TAG | gzip | ssh <server> 'gunzip | sudo docker load'
+```
+
+그다음 서버 `.env.prod`의 `AITUBE_IMAGE_TAG`를 그 `$TAG`로 바꿉니다.
+
+### 5. 기동·확인
+
+```sh
+ssh <server>
+sudo -i                 # /opt/aitube는 root 전용
+cd /opt/aitube
+docker compose --env-file .env.prod -f compose.prod.yaml up -d --wait
+docker compose --env-file .env.prod -f compose.prod.yaml ps -a
+```
+
+- 공개 사이트(Mac): `curl -sI https://<domain>/`가 200, `curl -s -o /dev/null -w '%{http_code}\n' https://<domain>/admin`이 404, `curl -vsI https://<domain>/ 2>&1 | grep -iE 'issuer|expire'`로 Let's Encrypt(또는 ZeroSSL) 인증서 확인.
+- 메모리(서버): `free -m`, `docker stats --no-stream`. 서버는 4GB이고 컨테이너 한도는 「[메모리 예산](#메모리-예산-2gb)」의 2GB 예산(합계 1920m) 그대로라, 부족은 두 가지로 나눠 봅니다.
+  - **컨테이너 한도 부족**: `docker inspect -f '{{.State.OOMKilled}}' <컨테이너>`가 `true`이거나 `docker stats`에서 한 서비스가 늘 한도 가까이면, 호스트에 여유가 있는 동안은 그 서비스의 `mem_limit`(과 Node 힙)부터 올립니다.
+  - **호스트 메모리 부족**: `free -m`의 available이 200MiB 아래로 자주 내려가거나 스왑 사용이 계속 늘면 한도를 더 올리지 말고 인스턴스를 상향(`t4g.large`)합니다.
+- 재부팅 확인: `sudo reboot` 뒤 `ps -a`에서 상시 8개(postgres·redis·mongo·api·jobs·web·admin·caddy)가 `healthy`이고 `migrate`는 `Exited (0)`이면 정상입니다(1회 실행 뒤 끝나는 서비스). 6379·3001이 tailnet IP에 열렸는지 위 `ss` 명령으로 보고, 실제 연결은 승인된 tailnet 기기(Mac 워커)에서 확인합니다(워커 연결은 D7).
+
+### 6. 관리자 접속 (Tailscale Serve)
+
+```sh
+sudo tailscale serve --bg --https=8443 http://127.0.0.1:3100   # AITUBE_ADMIN_PORT를 바꿨으면 그 값. --bg는 재부팅 뒤에도 유지
+tailscale serve status
+```
+
+접속 주소는 `https://<server>.<tailnet>.ts.net:8443`입니다. tailnet 관리 콘솔에서 MagicDNS와 HTTPS 인증서를 켜 둬야 합니다. Funnel(인터넷 공개)은 쓰지 않습니다. **443 대신 8443을 쓰는 이유**: caddy가 `0.0.0.0:443`에 게시하므로 서버의 tailnet IP 443도 caddy 몫입니다. Serve 기본값(443)을 쓰면 같은 tailnet IP:443을 tailscaled와 caddy가 함께 주장해, 어느 쪽이 받는지가 tailscaled 내부 동작에 달립니다. 다른 포트를 쓰면 겹칠 일이 없습니다.
+
+### 7. tailnet 접근 정책 (예시)
+
+관리자 기기만 22(Tailscale SSH)·8443(관리자 화면), Mac 워커만 6379·3001에 닿게 합니다. 정책 파일에 `acls`를 쓰면 기본 전체 허용이 사라지므로, 다른 기기에 필요한 규칙도 함께 적습니다. 워커가 관리자 개인 Mac이라 태그를 붙이지 않는다면 그룹 규칙의 `dst`에 `6379,3001`을 더합니다.
+
+```json
+{
+  "groups": { "group:aitube-admins": ["<admin-login>"] },
+  "tagOwners": {
+    "tag:aitube-server": ["group:aitube-admins"],
+    "tag:aitube-worker": ["group:aitube-admins"]
+  },
+  "acls": [
+    { "action": "accept", "src": ["group:aitube-admins"], "dst": ["tag:aitube-server:22,8443"] },
+    { "action": "accept", "src": ["tag:aitube-worker"], "dst": ["tag:aitube-server:6379,3001"] }
+  ],
+  "ssh": [
+    {
+      "action": "accept",
+      "src": ["group:aitube-admins"],
+      "dst": ["tag:aitube-server"],
+      "users": ["ubuntu", "root"]
+    }
+  ]
+}
+```
+
+적용 순서는 이렇게 지킵니다. 순서를 바꾸면 SSH가 잠길 수 있습니다.
+
+1. 위 정책을 tailnet 관리 콘솔에 저장합니다.
+2. 기존 SSH 세션은 닫지 않은 채, 관리자 기기에서 **새** Tailscale SSH 세션(`ssh ubuntu@<server>`, tailnet 이름)으로 접속되는지 확인합니다.
+3. 접속되면 그 뒤에 보안 그룹의 22 규칙을 지웁니다.
+
+### 복구 순서
+
+새 서버: 1(AWS, 탄력적 IP를 옮겨 붙임) → 2(bootstrap·`tailscale up`) → 3(파일 3개와 init SQL) → 4(이미지) → 백업 복원(D6) → 5(기동) → 6(`tailscale serve`) → 7(정책 확인, 보안 그룹 22 삭제).
 
 ## 확장(vector, pg_trgm)
 

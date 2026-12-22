@@ -1,11 +1,11 @@
-# 운영 Compose(EC2 t4g.small 2GB 1대): postgres·redis·mongo → migrate(1회) → api·jobs → web·admin → caddy.
+# 운영 Compose(EC2 t4g 1대, 메모리 한도는 2GB 예산): postgres·redis·mongo → migrate(1회) → api·jobs → web·admin → caddy.
 # 실행: docker compose --env-file infra/.env.prod -f infra/compose.prod.yaml up -d --wait (저장소 루트)
 # - 비밀은 이 파일에 쓰지 않는다. infra/.env.prod(저장소에 없음)를 --env-file로 넘겨 치환하고,
 #   서비스마다 실제로 읽는 변수만 environment로 넘긴다(env_file은 파일 전체를 모든 컨테이너에 넣어 web에도 DB 비밀번호가 들어간다).
 # - 비밀번호는 접속 URL에 그대로 들어가므로 URL 예약 문자가 없는 값(예: openssl rand -hex 32)을 쓴다.
 # - Mac 워커용 호스트 포트 두 개(Redis 6379·api 3001)는 AITUBE_TAILNET_BIND 주소에 연다. 공개 80·443은 caddy만 연다(web만 프록시).
 # - admin은 호스트 127.0.0.1에만 연다. 관리자 접근은 Tailscale Serve(D5)가 이 루프백을 tailnet HTTPS로 내보낸다.
-# - 이미지는 빌드하지 않는다(build: 없음). 서버로 옮기는 방식은 D5에서 정한다.
+# - 이미지는 빌드하지 않는다(build: 없음). Mac에서 빌드해 docker save | ssh docker load로 옮긴다(infra/README.md 「운영 서버 구성」).
 name: aitube-prod
 
 x-logging: &logging

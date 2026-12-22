@@ -1,0 +1,12 @@
+# 매일 서울 03:30 기준, 무작위 지연(RandomizedDelaySec) 뒤 실행. Persistent=true: 서버나 timer가 꺼져 있어 놓친 실행은
+# 다시 켜진 뒤 한 번 따라잡는다(이때도 무작위 지연이 붙는다)
+[Unit]
+Description=Daily aitube Postgres backup
+
+[Timer]
+OnCalendar=*-*-* 03:30:00 Asia/Seoul
+RandomizedDelaySec=10m
+Persistent=true
+
+[Install]
+WantedBy=timers.target

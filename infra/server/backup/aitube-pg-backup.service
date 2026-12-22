@@ -1,0 +1,12 @@
+# 운영 Postgres 백업 1회(S3). aitube-pg-backup.timer가 매일 시작한다. 실패하면 상태가 failed로 남는다(journalctl -u aitube-pg-backup.service)
+[Unit]
+Description=aitube Postgres backup to S3
+Requires=docker.service
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+# AITUBE_BACKUP_S3_URI를 읽는다
+EnvironmentFile=/opt/aitube/.env.prod
+ExecStart=/opt/aitube/backup/aitube-pg-backup.sh

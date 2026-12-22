@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # 운영 서버(Ubuntu 24.04 arm64) 1회 준비. root로 실행하고, 다시 실행해도 안전하다(이미 된 단계는 그대로 둔다).
 #   sudo bash bootstrap.sh
-# 하는 일: Docker Engine·compose 플러그인, Tailscale, 스왑 2GB, 자동 보안 업데이트, 비로컬 바인드 sysctl, /opt/aitube.
+# 하는 일: Docker Engine·compose 플러그인, Tailscale, 스왑 2GB, 자동 보안 업데이트, 비로컬 바인드 sysctl, /opt/aitube(backup/ 포함).
 # 비밀값·도메인은 받지 않는다. tailscale 로그인은 사람이 해야 하므로 마지막에 명령만 안내한다(infra/README.md 「운영 서버 구성」).
 set -Eeuo pipefail
 
@@ -85,6 +85,8 @@ begin "운영 폴더 /opt/aitube"
 # compose.prod.yaml·Caddyfile·.env.prod(600)·postgres/init/을 둔다. .env.prod에 비밀이 있으므로 root만 읽는다
 install -d -m 0700 -o root -g root /opt/aitube
 install -d -m 0755 -o root -g root /opt/aitube/postgres /opt/aitube/postgres/init
+# Postgres 백업 스크립트(server/backup/*.sh). 유닛은 /etc/systemd/system에 둔다(infra/README.md 「8. Postgres 백업 (S3)」)
+install -d -m 0700 -o root -g root /opt/aitube/backup
 
 step="완료"
 docker --version

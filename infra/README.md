@@ -56,7 +56,7 @@ api 이미지는 `apps/api/dist`와 `apps/api/drizzle`을 형제로 두고 작�
 
 ## 운영 Compose (`compose.prod.yaml`)
 
-EC2 한 대(t4g.medium 4GB, 서비스 메모리 한도는 아래 2GB 예산 그대로)에서 Compose 프로젝트 `aitube-prod`로 postgres·redis·mongo·migrate·api·jobs·web·admin·caddy를 띄웁니다. 로컬 개발용 `compose.yaml`과는 따로 씁니다. 이미지는 빌드하지 않고 `aitube-api:${AITUBE_IMAGE_TAG}`·`aitube-web:${AITUBE_IMAGE_TAG}`·`aitube-admin:${AITUBE_IMAGE_TAG}`를 씁니다(서버로 옮기는 방식은 아래 「운영 서버 구성」).
+EC2 한 대(현재 t4g.small 2GB, 필요하면 t4g.medium 4GB로 상향. 서비스 메모리 한도는 아래 2GB 예산)에서 Compose 프로젝트 `aitube-prod`로 postgres·redis·mongo·migrate·api·jobs·web·admin·caddy를 띄웁니다. 로컬 개발용 `compose.yaml`과는 따로 씁니다. 이미지는 빌드하지 않고 `aitube-api:${AITUBE_IMAGE_TAG}`·`aitube-web:${AITUBE_IMAGE_TAG}`·`aitube-admin:${AITUBE_IMAGE_TAG}`를 씁니다(서버로 옮기는 방식은 아래 「운영 서버 구성」).
 
 ### 준비
 
@@ -131,7 +131,7 @@ docker compose --env-file infra/.env.prod -f infra/compose.prod.yaml down       
 
 ### 1. AWS
 
-- 리전 서울(`ap-northeast-2`), 인스턴스 `t4g.medium`(arm64, 4GB), AMI Ubuntu Server 24.04 LTS arm64, 루트 디스크 gp3 30GiB(이미지 3개 × 보관 태그 몇 개 + DB·Mongo 원본 로그 30일 보관분).
+- 리전 서울(`ap-northeast-2`), 인스턴스 `t4g.small`(arm64, 2GB, 메모리가 부족하면 `t4g.medium` 4GB로 상향 — 아래 5단계), AMI Ubuntu Server 24.04 LTS arm64, 루트 디스크 gp3 30GiB(이미지 3개 × 보관 태그 몇 개 + DB·Mongo 원본 로그 30일 보관분).
 - 보안 그룹 인바운드: 80/TCP·443/TCP·443/UDP는 `0.0.0.0/0`(IPv6를 쓰면 `::/0`도 추가), 22/TCP는 **내 IP만** 엽니다. 22 규칙은 7단계에서 Tailscale SSH를 확인한 뒤에 지웁니다. 6379·3001·3100·8443은 열지 않습니다(tailnet으로만 접근). 선택: Tailscale 직접 연결용 UDP 41641을 열면 릴레이(DERP)를 덜 거칩니다.
 - 탄력적 IP를 할당해 인스턴스에 연결하고, 도메인의 DNS A 레코드를 이 IP로 둡니다.
 
@@ -190,9 +190,9 @@ docker compose --env-file .env.prod -f compose.prod.yaml ps -a
 ```
 
 - 공개 사이트(Mac): `curl -sI https://<domain>/`가 200, `curl -s -o /dev/null -w '%{http_code}\n' https://<domain>/admin`이 404, `curl -vsI https://<domain>/ 2>&1 | grep -iE 'issuer|expire'`로 Let's Encrypt(또는 ZeroSSL) 인증서 확인.
-- 메모리(서버): `free -m`, `docker stats --no-stream`. 서버는 4GB이고 컨테이너 한도는 「[메모리 예산](#메모리-예산-2gb)」의 2GB 예산(합계 1920m) 그대로라, 부족은 두 가지로 나눠 봅니다.
-  - **컨테이너 한도 부족**: `docker inspect -f '{{.State.OOMKilled}}' <컨테이너>`가 `true`이거나 `docker stats`에서 한 서비스가 늘 한도 가까이면, 호스트에 여유가 있는 동안은 그 서비스의 `mem_limit`(과 Node 힙)부터 올립니다.
-  - **호스트 메모리 부족**: `free -m`의 available이 200MiB 아래로 자주 내려가거나 스왑 사용이 계속 늘면 한도를 더 올리지 말고 인스턴스를 상향(`t4g.large`)합니다.
+- 메모리(서버): `free -m`, `docker stats --no-stream`. 서버는 2GB(t4g.small)이고 컨테이너 한도 합계는 「[메모리 예산](#메모리-예산-2gb)」의 1920m입니다. 부족은 두 가지로 나눠 봅니다.
+  - **컨테이너 한도 부족**: `docker inspect -f '{{.State.OOMKilled}}' <컨테이너>`가 `true`이거나 `docker stats`에서 한 서비스가 늘 한도 가까이면, `free -m`의 available에 여유가 있는 동안만 그 서비스의 `mem_limit`(과 Node 힙)을 조금 올립니다.
+  - **호스트 메모리 부족**: `free -m`의 available이 200MiB 아래로 자주 내려가거나 스왑 사용이 계속 늘면 한도를 더 올리지 말고 인스턴스를 `t4g.medium`(4GB)으로 상향합니다.
 - 재부팅 확인: `sudo reboot` 뒤 `ps -a`에서 상시 8개(postgres·redis·mongo·api·jobs·web·admin·caddy)가 `healthy`이고 `migrate`는 `Exited (0)`이면 정상입니다(1회 실행 뒤 끝나는 서비스). 6379·3001이 tailnet IP에 열렸는지 위 `ss` 명령으로 보고, 실제 연결은 승인된 tailnet 기기(Mac 워커)에서 확인합니다(워커 연결은 D7).
 
 ### 6. 관리자 접속 (Tailscale Serve)
@@ -236,9 +236,130 @@ tailscale serve status
 2. 기존 SSH 세션은 닫지 않은 채, 관리자 기기에서 **새** Tailscale SSH 세션(`ssh ubuntu@<server>`, tailnet 이름)으로 접속되는지 확인합니다.
 3. 접속되면 그 뒤에 보안 그룹의 22 규칙을 지웁니다.
 
+### 8. Postgres 백업 (S3)
+
+Postgres만 매일 S3에 올립니다. Mongo(YouTube 원본 응답 로그, 30일 TTL)와 Redis(큐, outbox에서 다시 발행)는 백업하지 않습니다. 상시 컨테이너를 늘리지 않고 서버의 systemd timer가 매일 서울 03:30을 기준으로 `aitube-pg-backup.sh`를 한 번 실행합니다. 실제 시작은 무작위 지연(`RandomizedDelaySec=10m`)만큼 늦어집니다. 서버가 꺼져 있거나 timer가 꺼져 있어 놓친 실행은 다시 켜진 뒤 한 번만 따라잡고(`Persistent=true`), 이때도 무작위 지연이 붙습니다. 실패 알림은 아직 없으니 아래 「최근 백업 확인」으로 봅니다.
+
+- 백업: `pg_dump -Fc`(운영 postgres 컨테이너 안) → 임시 파일 → `s3://<backup-bucket>/<prefix>/YYYY/MM/aitube-<UTC 시각>.dump` → 임시 파일 삭제. 업로드가 실패하면 서비스가 `failed`로 끝납니다.
+- AWS CLI는 서버에 설치하지 않고 고정 버전 `amazon/aws-cli` 컨테이너를 `--network host`로 실행합니다(IMDSv2 홉 제한 기본값 1에서도 역할 자격 증명을 받음). 버전을 올릴 때는 두 스크립트의 `aws_image`를 함께 바꿉니다.
+- 인증은 EC2 인스턴스 프로파일(IAM 역할)입니다. 액세스 키를 만들지 않습니다. 서버 권한에는 삭제가 없어 서버가 털려도 기존 백업을 지울 수 없고, 같은 키로 덮어써도 버전 관리가 이전 버전을 남깁니다.
+
+#### 8.1 버킷 (AWS 콘솔, 1회)
+
+S3 → 버킷 만들기:
+
+- 리전 서울(`ap-northeast-2`), 이름 `<backup-bucket>`, 객체 소유권 "ACL 비활성화"(기본값).
+- **퍼블릭 액세스 차단 4개 모두 켬**, **버킷 버전 관리 활성화**, 기본 암호화 **SSE-S3**(기본값).
+- 만든 뒤 관리 → 수명 주기 규칙을 **2개** 만듭니다(둘 다 범위 접두사 `<prefix>/`). S3는 한 규칙에 현재 버전 만료와 만료된 삭제 마커 삭제를 함께 넣지 못하게 합니다.
+  - 규칙 1: "객체의 현재 버전 만료" 30일 + "객체의 이전 버전 영구 삭제" 이전 버전이 된 뒤 30일.
+  - 규칙 2: "만료된 객체 삭제 마커 삭제".
+- 그래서 한 백업은 통상 약 60일(현재 30일 + 이전 버전 30일) 뒤에 지워집니다. 실제 삭제는 S3가 비동기로 하므로 이 날짜는 보장된 상한이 아닙니다.
+
+#### 8.2 IAM 역할과 인스턴스 프로파일 (AWS 콘솔, 1회)
+
+1. IAM → 정책 생성(JSON). 이름 예: `<backup-policy>`. `<prefix>`는 위 수명 주기 접두사와 같습니다.
+
+   ```json
+   {
+     "Version": "2012-10-17",
+     "Statement": [
+       {
+         "Sid": "ListBackupPrefix",
+         "Effect": "Allow",
+         "Action": "s3:ListBucket",
+         "Resource": "arn:aws:s3:::<backup-bucket>",
+         "Condition": { "StringLike": { "s3:prefix": ["<prefix>/*"] } }
+       },
+       {
+         "Sid": "PutGetBackupObjects",
+         "Effect": "Allow",
+         "Action": ["s3:PutObject", "s3:GetObject"],
+         "Resource": "arn:aws:s3:::<backup-bucket>/<prefix>/*"
+       }
+     ]
+   }
+   ```
+
+2. IAM → 역할 생성: 신뢰할 엔터티 "AWS 서비스" → 사용 사례 **EC2**, 위 정책만 연결. 이름 예: `<backup-role>`. 콘솔에서 EC2 역할을 만들면 같은 이름의 인스턴스 프로파일이 함께 생깁니다.
+3. EC2 → 인스턴스 선택 → 작업 → 보안 → **IAM 역할 수정** → `<backup-role>`. 재시작은 필요 없습니다.
+
+#### 8.3 서버에 설치 (멱등, 파일을 고쳐 다시 보낼 때도 같은 명령)
+
+순서: ① 폴더·파일·유닛 배치 → ② `.env.prod`에 `AITUBE_BACKUP_S3_URI` → ③ 수동 백업 1회 성공 확인 → ④ timer 켜기. timer를 먼저 켜면 설정이 없는 채로 예약 실행이 실패하거나, 새 서버에서는 복원 전의 빈 DB가 백업으로 올라갈 수 있습니다.
+
+```sh
+# ① Mac, 저장소 루트. 폴더는 bootstrap 이전에 만든 서버에는 없으므로 먼저 만든다(이미 있으면 그대로)
+ssh <server> 'sudo install -d -m 0700 -o root -g root /opt/aitube/backup'
+for f in aitube-pg-backup.sh aitube-pg-restore-check.sh; do
+  ssh <server> "sudo tee /opt/aitube/backup/$f >/dev/null && sudo chmod 700 /opt/aitube/backup/$f" < infra/server/backup/$f
+done
+for f in aitube-pg-backup.service aitube-pg-backup.timer; do
+  ssh <server> "sudo tee /etc/systemd/system/$f >/dev/null" < infra/server/backup/$f
+done
+ssh <server> 'sudo systemctl daemon-reload'
+```
+
+② 서버 `/opt/aitube/.env.prod`에 `AITUBE_BACKUP_S3_URI=s3://<backup-bucket>/<prefix>`를 넣습니다(끝 슬래시 없음). 서비스가 이 파일을 systemd `EnvironmentFile`로 읽으므로 값에 따옴표·공백을 넣지 않습니다.
+
+```sh
+# ③ 서버. 실패하면 0이 아닌 종료와 함께 멈추니, journal로 원인을 고친 뒤 다시 한다(8.4)
+sudo systemctl start aitube-pg-backup.service && sudo systemctl enable --now aitube-pg-backup.timer   # ④는 ③이 성공할 때만
+```
+
+새 서버 복구 때는 ①·②만 먼저 하고, ③·④는 8.6의 복원과 전체 기동이 끝난 뒤에 합니다.
+
+#### 8.4 수동 실행·최근 백업 확인
+
+```sh
+sudo systemctl start aitube-pg-backup.service          # 지금 1회(끝날 때까지 기다림, 실패하면 0이 아닌 종료)
+systemctl list-timers aitube-pg-backup.timer           # 다음·마지막 실행 시각
+systemctl status aitube-pg-backup.service              # 마지막 결과(failed면 실패)
+journalctl -u aitube-pg-backup.service -n 30 --no-pager
+sudo docker run --rm --network host amazon/aws-cli:2.44.6 s3 ls --recursive s3://<backup-bucket>/<prefix>/ | tail -n 3
+```
+
+#### 8.5 복원 점검
+
+```sh
+sudo /opt/aitube/backup/aitube-pg-restore-check.sh                 # S3 최신 백업
+sudo /opt/aitube/backup/aitube-pg-restore-check.sh s3://<backup-bucket>/<prefix>/YYYY/MM/aitube-….dump
+sudo /opt/aitube/backup/aitube-pg-restore-check.sh /path/to/aitube-….dump
+```
+
+덤프를 운영과 같은 pgvector 이미지의 **임시 컨테이너**(호스트 포트·네트워크 없음, 메모리 256m)에 `pg_restore --exit-on-error --single-transaction`으로 복원하고 테이블별 행 수를 출력한 뒤 컨테이너와 그 볼륨, 내려받은 파일을 지웁니다. 운영 컨테이너·볼륨은 건드리지 않습니다. 행 수는 운영의 현재 값과 비교합니다(백업 뒤에 늘어난 만큼 운영이 더 많을 수 있음).
+
+#### 8.6 새 서버에 복원
+
+1~4단계(새 서버에는 8.2의 IAM 역할도 붙이고 8.3의 ①·②까지) 뒤, 5단계 전체 기동 **전에** postgres만 띄워 복원합니다. 복원이 실패한 채 전체를 띄우면 migrate가 빈 DB에 스키마를 새로 만들어, 앱은 정상처럼 뜨지만 데이터는 없는 상태가 됩니다. 그래서 아래 명령은 `&&`로 이어 한 단계라도 실패하면 거기서 멈춥니다.
+
+```sh
+sudo -i
+cd /opt/aitube
+dc() { docker compose --env-file .env.prod -f compose.prod.yaml "$@"; }
+dc up -d --wait postgres &&                                                       # 새 볼륨: init SQL이 확장만 만든다
+docker run --rm --network host -v /opt/aitube/backup:/restore amazon/aws-cli:2.44.6 \
+  s3 cp s3://<backup-bucket>/<prefix>/YYYY/MM/aitube-….dump /restore/restore.dump &&   # 최신 키는 8.4의 ls로 찾는다
+dc exec -T postgres pg_restore -U aitube -d aitube --exit-on-error --single-transaction < /opt/aitube/backup/restore.dump &&
+dc exec -T postgres psql -X -U aitube -d aitube -c "
+  SELECT (SELECT count(*) FROM drizzle.__drizzle_migrations) AS migrations,
+         (SELECT count(*) FROM discovery.channel_candidates) AS channels,
+         (SELECT count(*) FROM pipeline.jobs) AS jobs,
+         (SELECT count(*) FROM catalog.featured_videos) AS featured" &&
+echo '복원 성공: 위 행 수를 확인한 뒤에만 전체 기동'
+```
+
+위 명령이 끝까지 성공하고 행 수가 백업 시점 운영 값(또는 8.5 복원 점검 출력)과 맞을 때만 전체를 띄웁니다. 실패했으면 전체 `up`을 하지 않습니다. `pg_restore`는 한 트랜잭션이라 실패하면 DB가 복원 전(빈) 상태로 돌아가므로, 원인을 고친 뒤 같은 명령을 다시 실행합니다.
+
+```sh
+dc up -d --wait                 # migrate는 이미 적용된 마이그레이션을 건너뛴다
+rm /opt/aitube/backup/restore.dump
+```
+
+그다음 8.3의 ③(수동 백업 1회)·④(timer 켜기)를 합니다.
+
 ### 복구 순서
 
-새 서버: 1(AWS, 탄력적 IP를 옮겨 붙임) → 2(bootstrap·`tailscale up`) → 3(파일 3개와 init SQL) → 4(이미지) → 백업 복원(D6) → 5(기동) → 6(`tailscale serve`) → 7(정책 확인, 보안 그룹 22 삭제).
+새 서버: 1(AWS, 탄력적 IP를 옮겨 붙임) → 2(bootstrap·`tailscale up`) → 3(파일 3개와 init SQL) → 4(이미지) → 8(IAM 역할, 8.3 ①·②, 8.6 Postgres 복원) → 5(기동) → 8.3 ③·④(수동 백업 확인 뒤 timer) → 6(`tailscale serve`) → 7(정책 확인, 보안 그룹 22 삭제).
 
 ## 확장(vector, pg_trgm)
 

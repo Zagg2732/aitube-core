@@ -62,6 +62,9 @@ const RECENT_UPLOADS_PAGE_SIZE = '10'
 /** 승인 채널 수집: playlistItems.list·videos.list 한 번의 최대 건수 */
 const COLLECTION_PAGE_SIZE = '50'
 const UNTITLED_VIDEO = '(제목 없음)'
+/** videos.list 통계 숫자(10진 문자열)와 PG bigint 상한 */
+const STAT_COUNT_PATTERN = /^[0-9]{1,19}$/
+const MAX_PG_BIGINT = 9_223_372_036_854_775_807n
 
 export class YouTubeDiscoveryClient extends YouTubeListClient {
   /** 1페이지(최대 50건)만 가져온다. nextPageToken은 따라가지 않는다. */
@@ -121,10 +124,10 @@ export class YouTubeDiscoveryClient extends YouTubeListClient {
     })
   }
 
-  /** 승인 채널 수집: 영상 상세(길이·방송 상태) 최대 50편을 1회 호출로. 삭제·비공개 영상은 응답에 없다 */
+  /** 승인 채널 수집: 영상 상세(길이·방송 상태·통계) 최대 50편을 1회 호출로(part를 늘려도 1 unit). 삭제·비공개 영상은 응답에 없다 */
   getVideos(ids: readonly string[]): Promise<FetchedList<YouTubeVideo>> {
     return this.fetchList('videos', {
-      part: 'snippet,contentDetails',
+      part: 'snippet,contentDetails,statistics',
       id: ids.join(','),
       maxResults: COLLECTION_PAGE_SIZE,
     })
@@ -170,16 +173,36 @@ export function toUploadEntry(item: YouTubePlaylistItem): UploadEntry | null {
   }
 }
 
-/** 승인 채널 수집: videos.list 항목 → 영상 ID별 길이(초, 형식이 다르면 null)·방송 상태 */
-export function toVideoFacts(items: readonly YouTubeVideo[]): Map<string, VideoFacts> {
+/**
+ * 승인 채널 수집: videos.list 항목 → 영상 ID별 길이(초, 형식이 다르면 null)·방송 상태·수집 시점 통계.
+ * fetchedAt은 그 응답의 원본 문서 시각(통계의 수집 시각)
+ */
+export function toVideoFacts(
+  items: readonly YouTubeVideo[],
+  fetchedAt: Date,
+): Map<string, VideoFacts> {
   const facts = new Map<string, VideoFacts>()
   for (const item of items) {
     if (!item.id) continue
     const duration = item.contentDetails?.duration
+    const statistics = item.statistics
     facts.set(item.id, {
       durationSeconds: duration === undefined ? null : parseIsoDuration(duration),
       liveBroadcastContent: item.snippet?.liveBroadcastContent ?? null,
+      stats: {
+        viewCount: parseStatCount(statistics?.viewCount),
+        likeCount: parseStatCount(statistics?.likeCount),
+        commentCount: parseStatCount(statistics?.commentCount),
+        fetchedAt,
+      },
     })
   }
   return facts
+}
+
+/** 통계 숫자 문자열 → bigint. 숨긴 값(키 없음), 10진 문자열이 아닌 값, PG bigint 범위 밖은 null */
+function parseStatCount(value: unknown): bigint | null {
+  if (typeof value !== 'string' || !STAT_COUNT_PATTERN.test(value)) return null
+  const count = BigInt(value)
+  return count > MAX_PG_BIGINT ? null : count
 }

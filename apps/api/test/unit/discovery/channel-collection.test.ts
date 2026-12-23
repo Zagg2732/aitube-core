@@ -15,6 +15,7 @@ import {
 } from '../../../src/modules/discovery/domain/channel-collection.js'
 
 const NOW = new Date('2026-12-15T09:00:00.000Z')
+const STATS = { viewCount: 100n, likeCount: null, commentCount: 5n, fetchedAt: NOW }
 
 describe('수집 기간(computeWindowStart·splitByWindow)', () => {
   it('기간 시작은 3달 전 같은 시각이다', () => {
@@ -49,7 +50,9 @@ describe('영상 선별(selectCollectable)', () => {
     const factsByVideo = new Map(videoFacts === undefined ? [] : [['candidate01', videoFacts]])
     const selected = selectCollectable([candidate], factsByVideo)
     expect(selected).toEqual(
-      expected ? [{ ...candidate, durationSeconds: videoFacts?.durationSeconds }] : [],
+      expected
+        ? [{ ...candidate, durationSeconds: videoFacts?.durationSeconds, stats: STATS }]
+        : [],
     )
   })
 })
@@ -107,12 +110,12 @@ function entry(videoId: string, publishedAt: Date): UploadEntry {
 }
 
 function selected(videoId: string, publishedAt: Date): SelectedVideo {
-  return { ...entry(videoId, publishedAt), durationSeconds: 600 }
+  return { ...entry(videoId, publishedAt), durationSeconds: 600, stats: STATS }
 }
 
 function facts(
   durationSeconds: number | null,
   liveBroadcastContent: string | null = 'none',
 ): VideoFacts {
-  return { durationSeconds, liveBroadcastContent }
+  return { durationSeconds, liveBroadcastContent, stats: STATS }
 }

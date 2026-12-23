@@ -1,11 +1,12 @@
 import { Inject, Injectable } from '@nestjs/common'
-import { and, getTableName, inArray, isNotNull, isNull, sql } from 'drizzle-orm'
+import { and, eq, getTableName, inArray, isNull, or, sql } from 'drizzle-orm'
 import {
   type Database,
   type DatabaseTransaction,
   DB,
 } from '../../../common/database/database.module.js'
 import { dbWrite } from '../../../common/database/db-write.js'
+import { PipelineSummaryService } from '../../pipeline/pipeline.service.js'
 import type { VideoStatsSource } from '../domain/public-video.js'
 import {
   getVideoStatsDelayMs,
@@ -16,28 +17,65 @@ import { videoStats, videoStatsHistory, videoStatsSchedule } from '../schema/cat
 
 type RefreshStats = (transaction: DatabaseTransaction) => Promise<boolean>
 
+/** 승인 채널 수집 시점 통계 서브쿼리(discovery가 pipeline을 거쳐 준다) */
+export type CollectedVideoStats = ReturnType<PipelineSummaryService['buildCollectedVideoStats']>
+
 const LOCK_RETRY_MS = 60_000
-const publicStatsFields = {
-  videoId: videoStats.videoId,
-  // fetched_at 필터와 CHECK 제약이 조회수와 수집 시각을 함께 보장한다.
-  viewCount: sql`${videoStats.viewCount}`.mapWith(videoStats.viewCount),
-  likeCount: videoStats.likeCount,
-  fetchedAt: sql`${videoStats.fetchedAt}`.mapWith(videoStats.fetchedAt),
+
+/**
+ * 공개 통계 열(목록·상세·조회수 정렬·커서가 같이 쓴다): 정기 갱신 값(video_stats에 표본이 있음)이 있으면 그것,
+ * 없으면 수집 시점 값. 두 쪽 모두 행이 없으면 조회수·수집 시각이 NULL이다.
+ * video_stats는 CHECK 제약으로 조회수와 수집 시각이 함께 있고, 수집 시점 서브쿼리는 조회수가 있는 행만 담는다
+ */
+export function buildPublicStatsFields(collected: CollectedVideoStats) {
+  const hasPeriodic = sql`${videoStats.fetchedAt} IS NOT NULL`
+  return {
+    viewCount: sql<
+      bigint | null
+    >`COALESCE(${videoStats.viewCount}, ${collected.viewCount})`.mapWith(videoStats.viewCount),
+    likeCount: sql<bigint | null>`CASE WHEN ${hasPeriodic} THEN ${videoStats.likeCount}
+      ELSE ${collected.likeCount} END`.mapWith(videoStats.likeCount),
+    fetchedAt: sql<Date | null>`CASE WHEN ${hasPeriodic} THEN ${videoStats.fetchedAt}
+      ELSE ${collected.fetchedAt} END`.mapWith(videoStats.fetchedAt),
+  }
 }
 
 @Injectable()
 export class VideoStatsRepository {
-  constructor(@Inject(DB) private readonly db: Database) {}
+  constructor(
+    @Inject(DB) private readonly db: Database,
+    private readonly summaries: PipelineSummaryService,
+  ) {}
 
+  /** 영상별 공개 통계(정기 갱신 값 우선, 없으면 수집 시점 값). 둘 다 없는 영상은 빠진다 */
   async findVideoStats(videoIds: readonly string[]): Promise<Map<string, VideoStatsSource>> {
     if (videoIds.length === 0) return new Map()
+    const collected = this.summaries.buildCollectedVideoStats()
+    const { viewCount, likeCount, fetchedAt } = buildPublicStatsFields(collected)
     const rows = await dbWrite(getTableName(videoStats), '공개 영상 통계 조회', () =>
       this.db
-        .select(publicStatsFields)
+        .select({
+          videoId: sql<string>`COALESCE(${videoStats.videoId}, ${collected.videoId})`,
+          viewCount,
+          likeCount,
+          fetchedAt,
+        })
         .from(videoStats)
-        .where(and(inArray(videoStats.videoId, videoIds), isNotNull(videoStats.fetchedAt))),
+        .fullJoin(collected, eq(collected.videoId, videoStats.videoId))
+        .where(
+          and(
+            or(inArray(videoStats.videoId, videoIds), inArray(collected.videoId, videoIds)),
+            sql`${viewCount} IS NOT NULL`,
+          ),
+        ),
     )
-    return new Map(rows.map(({ videoId, ...stats }) => [videoId, stats]))
+    // 조회수가 있으면 수집 시각도 있다(위 열 정의)
+    return new Map(
+      rows.map(({ videoId, viewCount, likeCount, fetchedAt }) => [
+        videoId,
+        { viewCount: viewCount as bigint, likeCount, fetchedAt: fetchedAt as Date },
+      ]),
+    )
   }
 
   async runDueVideoStatsRefresh(refresh: RefreshStats): Promise<number> {

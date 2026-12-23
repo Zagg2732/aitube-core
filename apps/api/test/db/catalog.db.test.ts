@@ -25,6 +25,12 @@ import { PUBLIC_VIDEO_PAGE_SIZE } from '../../src/modules/catalog/domain/public-
 import { DiscoveryService } from '../../src/modules/discovery/discovery.service.js'
 import { PipelineService } from '../../src/modules/pipeline/pipeline.service.js'
 
+interface CollectedVideoInput {
+  videoId: string
+  publishedAt?: Date
+  stats?: { viewCount: number; likeCount: number | null } | null
+}
+
 const testDatabaseUrl = process.env.AITUBE_TEST_DATABASE_URL
 if (!testDatabaseUrl) {
   throw new Error(
@@ -361,6 +367,47 @@ describe('공개 목록(getVideoList)', () => {
     expect(second.nextCursor).toBeNull()
   })
 
+  it('정기 갱신 통계가 없으면 수집 시점 통계를 싣고 있으면 정기 갱신 값이 이기며, 조회수 정렬·커서도 같은 합친 값을 쓴다', async () => {
+    const sameDay = at(-540)
+    for (let index = 0; index <= PUBLIC_VIDEO_PAGE_SIZE; index += 1) {
+      const videoId = feedVideoId(index)
+      await insertSummarizedVideo(videoId, oldModel, [at(index)], undefined, {
+        withTranscribe: false,
+      })
+      await insertClassificationRevision(videoId, 'DEV')
+      if (index < PUBLIC_VIDEO_PAGE_SIZE - 1) await insertFeedStats(videoId, 100 - index)
+    }
+    // 첫 쪽 마지막(경계) 영상은 수집 시점 통계만, 다음 영상은 정기 갱신 40이 수집 시점 90을 이긴다
+    const collectedOnly = feedVideoId(PUBLIC_VIDEO_PAGE_SIZE - 1)
+    const periodicWins = feedVideoId(PUBLIC_VIDEO_PAGE_SIZE)
+    const collectedStats = new Map([
+      [collectedOnly, { viewCount: 50, likeCount: null }],
+      [periodicWins, { viewCount: 90, likeCount: 7 }],
+    ])
+    await insertCollectedVideos(
+      channelId,
+      Array.from({ length: PUBLIC_VIDEO_PAGE_SIZE + 1 }, (_, index) => {
+        const videoId = feedVideoId(index)
+        return { videoId, publishedAt: sameDay, stats: collectedStats.get(videoId) ?? null }
+      }),
+    )
+    await insertFeedStats(periodicWins, 40)
+
+    const first = await service.getVideoList(undefined)
+    expect(first.items.map((item) => item.videoId)).toEqual(
+      Array.from({ length: PUBLIC_VIDEO_PAGE_SIZE }, (_, index) => feedVideoId(index)),
+    )
+    const collectedOnlyStats = { viewCount: 50, likeCount: null, fetchedAt: at(-30).toISOString() }
+    expect(first.items.at(-1)?.stats).toEqual(collectedOnlyStats)
+
+    const second = await service.getVideoList(first.nextCursor ?? undefined)
+    expect(second.items.map((item) => [item.videoId, item.stats])).toEqual([
+      [periodicWins, { viewCount: 40, likeCount: null, fetchedAt: at(10).toISOString() }],
+    ])
+    expect((await service.getVideo(collectedOnly)).stats).toEqual(collectedOnlyStats)
+    expect((await service.getVideo(periodicWins)).stats?.viewCount).toBe(40)
+  })
+
   it('요청 분류를 필터하고 최신 관리자 결정을 우선하며 UNCLASSIFIED와 분류 없음은 제외한다', async () => {
     const dev = feedVideoId(1)
     const news = feedVideoId(2)
@@ -392,7 +439,7 @@ describe('현재 승인 채널', () => {
   it('승인 채널의 심사용 최근 업로드·승인 수집 영상은 보이고, 판정 없는 채널과 채널을 모르는 영상은 목록에서 빠지고 상세가 404다', async () => {
     await insertSummarizedVideo('Scr_vid-001', oldModel, [at(3)])
     await insertSummarizedVideo('Col_vid-001', oldModel, [at(2)], undefined, { channel: null })
-    await insertCollectedVideo('Col_vid-001', channelId)
+    await insertCollectedVideos(channelId, [{ videoId: 'Col_vid-001' }])
     await insertSummarizedVideo('New_chn-001', oldModel, [at(1)], undefined, {
       channel: otherChannelId,
     })
@@ -852,17 +899,31 @@ async function insertScreenedVideo(
   )
 }
 
-/** 채널의 최신 승인 아래 수집 실행 하나와 그 수집 영상을 넣는다 */
-async function insertCollectedVideo(videoId: string, channel: string): Promise<void> {
+/** 채널의 최신 승인 아래 수집 실행 하나와 그 수집 영상들(수집 시점 통계가 있으면 at(-30)에 받은 값)을 넣는다 */
+async function insertCollectedVideos(
+  channel: string,
+  videos: readonly CollectedVideoInput[],
+): Promise<void> {
   const { rows } = await pool.query(
     `INSERT INTO discovery.channel_collections (channel_id, reason, approval_label_id, started_at)
      SELECT $1, 'manual', MAX(id), $2 FROM discovery.human_labels WHERE channel_id = $1
      RETURNING id`,
     [channel, at(-30)],
   )
-  await pool.query(
-    `INSERT INTO discovery.collected_videos (video_id, channel_id, collection_id, title, description, published_at, duration_seconds, collected_at)
-     VALUES ($1, $2, $3, '합성 수집 영상 제목', '', $4, 600, $5)`,
-    [videoId, channel, rows[0].id, at(-50), at(-30)],
-  )
+  for (const { videoId, publishedAt = at(-50), stats = null } of videos) {
+    await pool.query(
+      `INSERT INTO discovery.collected_videos (video_id, channel_id, collection_id, title, description, published_at, duration_seconds, collected_at, view_count, like_count, stats_fetched_at)
+       VALUES ($1, $2, $3, '합성 수집 영상 제목', '', $4, 600, $5, $6, $7, $8)`,
+      [
+        videoId,
+        channel,
+        rows[0].id,
+        publishedAt,
+        at(-30),
+        stats?.viewCount ?? null,
+        stats?.likeCount ?? null,
+        stats === null ? null : at(-30),
+      ],
+    )
+  }
 }

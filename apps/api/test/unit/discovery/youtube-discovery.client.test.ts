@@ -6,8 +6,10 @@ import {
   type RawLogSink,
   YouTubeQuotaExceededError,
 } from '../../../src/common/youtube/youtube-list.client.js'
+import type { YouTubeVideo } from '../../../src/modules/discovery/client/youtube.types.js'
 import {
   toRecentVideo,
+  toVideoFacts,
   YouTubeDiscoveryClient,
 } from '../../../src/modules/discovery/client/youtube-discovery.client.js'
 import { DISCOVERY_SEARCH_DEFAULTS } from '../../../src/modules/discovery/domain/discovery-search.js'
@@ -416,6 +418,28 @@ describe('playlistItems 항목 → 최근 영상(toRecentVideo)', () => {
 
   it('videoId가 없으면 null을 돌려준다', () => {
     expect(toRecentVideo({ snippet: { title: '합성' } })).toBeNull()
+  })
+})
+
+describe('videos.list 항목 → 수집 시점 통계(toVideoFacts)', () => {
+  const fetchedAt = new Date('2026-12-15T09:00:00.000Z')
+
+  it('문자열이 아닌 통계 값은 그 칸만 null로 둔다', () => {
+    const item = {
+      id: 'Stat_vid-01',
+      statistics: { viewCount: 12, likeCount: '3' },
+    } as unknown as YouTubeVideo
+    expect(toVideoFacts([item], fetchedAt).get('Stat_vid-01')?.stats).toEqual({
+      viewCount: null,
+      likeCount: 3n,
+      commentCount: null,
+      fetchedAt,
+    })
+  })
+
+  it('PG bigint 범위를 넘는 통계 값은 그 칸만 null로 둔다', () => {
+    const item = { id: 'Stat_vid-02', statistics: { viewCount: '9223372036854775808' } }
+    expect(toVideoFacts([item], fetchedAt).get('Stat_vid-02')?.stats.viewCount).toBeNull()
   })
 })
 

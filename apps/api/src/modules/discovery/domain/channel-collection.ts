@@ -15,15 +15,25 @@ export interface UploadEntry {
   thumbnailUrl: string | null
 }
 
-/** 선별을 통과한 영상: 재생목록 값과 영상 길이 */
-export interface SelectedVideo extends UploadEntry {
-  durationSeconds: number
+/** 수집 시점 통계(videos.list statistics). 숨긴 값·읽지 못한 값은 null, fetchedAt은 그 videos.list 응답 시각 */
+export interface CollectedStats {
+  viewCount: bigint | null
+  likeCount: bigint | null
+  commentCount: bigint | null
+  fetchedAt: Date
 }
 
-/** 영상 상세(videos.list)에서 선별에 쓰는 값. 길이를 읽지 못하면 null */
+/** 선별을 통과한 영상: 재생목록 값과 영상 길이·수집 시점 통계 */
+export interface SelectedVideo extends UploadEntry {
+  durationSeconds: number
+  stats: CollectedStats
+}
+
+/** 영상 상세(videos.list)에서 선별에 쓰는 값(길이를 읽지 못하면 null)과 수집 시점 통계 */
 export interface VideoFacts {
   durationSeconds: number | null
   liveBroadcastContent: string | null
+  stats: CollectedStats
 }
 
 /** 한 페이지를 수집 기간으로 나눈 결과. 기간 밖 영상이 나오면 그 뒤 페이지는 모두 더 오래된 영상이다 */
@@ -121,7 +131,7 @@ export function selectCollectable(
     if (facts === undefined || facts.durationSeconds === null) return []
     if (facts.durationSeconds <= SHORTS_MAX_SECONDS) return []
     if (EXCLUDED_BROADCASTS.includes(facts.liveBroadcastContent ?? '')) return []
-    return [{ ...entry, durationSeconds: facts.durationSeconds }]
+    return [{ ...entry, durationSeconds: facts.durationSeconds, stats: facts.stats }]
   })
 }
 

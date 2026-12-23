@@ -411,6 +411,20 @@ export class DiscoveryRepository {
     )`.mapWith(collectedVideos.publishedAt)
   }
 
+  /** 승인 채널 수집 때 받은 수집 시점 통계 서브쿼리(조회수를 받은 영상만). fetchedAt은 그 응답 시각 */
+  buildCollectedVideoStats() {
+    return this.#db
+      .select({
+        videoId: collectedVideos.videoId,
+        viewCount: collectedVideos.viewCount,
+        likeCount: collectedVideos.likeCount,
+        fetchedAt: collectedVideos.statsFetchedAt,
+      })
+      .from(collectedVideos)
+      .where(isNotNull(collectedVideos.viewCount))
+      .as('collected_video_stats')
+  }
+
   /** 수집한 영상(승인 채널 수집 또는 심사용 최근 업로드)의 제목. 수집하지 않은 영상이면 null */
   async findVideoTitle(videoId: string): Promise<string | null> {
     const videos = await this.findCollectedVideos([videoId])

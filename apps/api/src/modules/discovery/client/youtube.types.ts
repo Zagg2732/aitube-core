@@ -50,9 +50,11 @@ export interface YouTubeChannel {
   }
 }
 
-/** videos.list 항목(승인 채널 수집의 길이·방송 상태 판정) */
+/** videos.list 항목(승인 채널 수집의 길이·방송 상태 판정과 수집 시점 통계) */
 export interface YouTubeVideo {
   id?: string
   snippet?: { liveBroadcastContent?: string }
   contentDetails?: { duration?: string }
+  /** 숫자는 문자열로 온다. 채널이 숨긴 값(좋아요 등)은 키가 없다 */
+  statistics?: { viewCount?: string; likeCount?: string; commentCount?: string }
 }

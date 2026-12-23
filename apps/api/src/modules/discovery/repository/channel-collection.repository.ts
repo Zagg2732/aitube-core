@@ -108,7 +108,7 @@ export class ChannelCollectionRepository {
     )
   }
 
-  /** 고른 영상을 저장한다(키 video_id). 다시 수집한 영상은 표시 값·길이와 collection_id를 덮는다 */
+  /** 고른 영상을 저장한다(키 video_id). 다시 수집한 영상은 표시 값·길이·수집 시점 통계와 collection_id를 덮는다 */
   saveCollectedVideos(
     collection: StartedCollection,
     videos: readonly SelectedVideo[],
@@ -125,6 +125,10 @@ export class ChannelCollectionRepository {
             thumbnailUrl: video.thumbnailUrl,
             durationSeconds: video.durationSeconds,
             collectedAt,
+            viewCount: video.stats.viewCount,
+            likeCount: video.stats.likeCount,
+            commentCount: video.stats.commentCount,
+            statsFetchedAt: video.stats.fetchedAt,
           }
           await tx
             .insert(collectedVideos)

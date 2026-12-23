@@ -313,6 +313,11 @@ export class PipelineSummaryService {
     return this.videos.findCollectedVideos(videoIds)
   }
 
+  /** 승인 채널 수집 시점 통계 서브쿼리(catalog가 정기 갱신 통계와 합친다) */
+  buildCollectedVideoStats() {
+    return this.videos.buildCollectedVideoStats()
+  }
+
   /** 현재 승인 채널 영상의 대표 요약. 요약 잡·요약 리비전이 없거나 현재 승인 채널의 영상이 아니면 null */
   async findLatestSummary(videoId: string): Promise<LatestVideoSummary | null> {
     const [summary, videos] = await Promise.all([

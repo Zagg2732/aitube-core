@@ -56,7 +56,17 @@ const VIDEOS = ['Coll_vid-01', 'Coll_vid-02', 'Coll_vid-03']
 let nowMs = Date.now()
 const clock = { now: () => new Date(nowMs) }
 const sleep = vi.fn(async (_ms: number) => {})
-/** 가짜 YouTube: 업로드 1페이지(VIDEOS, 최신순)와 10분짜리 상세. failWith가 있으면 그 오류로 실패한다 */
+/** 가짜 videos.list 응답 시각은 수집 시각(clock)보다 이만큼 이르다(통계 시각이 응답 시각인지 가린다) */
+const VIDEOS_LIST_LEAD_MS = 1_000
+/** 영상별 합성 통계: 두 번째 영상은 좋아요를 숨겼고 세 번째 영상은 통계가 없다 */
+const STATISTICS: Record<
+  string,
+  { viewCount: string; likeCount?: string; commentCount?: string } | undefined
+> = {
+  [VIDEOS[0]]: { viewCount: '1200', likeCount: '34', commentCount: '5' },
+  [VIDEOS[1]]: { viewCount: '560' },
+}
+/** 가짜 YouTube: 업로드 1페이지(VIDEOS, 최신순)와 10분짜리 상세(통계 포함). failWith가 있으면 그 오류로 실패한다 */
 const youtube = {
   failWith: null as Error | null,
   delayMs: 0,
@@ -77,8 +87,14 @@ const youtube = {
     }
   }),
   getVideos: vi.fn(async (ids: string[]) => ({
-    data: { items: ids.map((id) => ({ id, contentDetails: { duration: 'PT10M' } })) },
-    fetchedAt: clock.now(),
+    data: {
+      items: ids.map((id) => ({
+        id,
+        contentDetails: { duration: 'PT10M' },
+        statistics: STATISTICS[id],
+      })),
+    },
+    fetchedAt: new Date(clock.now().getTime() - VIDEOS_LIST_LEAD_MS),
   })),
 }
 
@@ -222,6 +238,24 @@ describe('채널 수집 기능(collectChannel, 수동 수집 진입점)', () => 
     expect(await collector.collectChannel(CHANNEL, 'manual')).toMatchObject({
       jobs: { created: 0, requeued: 0, skipped: 3 },
     })
+  })
+
+  it('수집 시점 통계를 videos.list 응답 시각과 함께 저장하고, 숨긴 좋아요·없는 통계는 NULL로 둔다', async () => {
+    await review('approved')
+    await collector.collectChannel(CHANNEL, 'manual')
+
+    const { rows } = await pool.query(
+      `SELECT video_id, view_count, like_count, comment_count, stats_fetched_at, collected_at
+       FROM discovery.collected_videos ORDER BY video_id`,
+    )
+    const responseAt = new Date(nowMs - VIDEOS_LIST_LEAD_MS)
+    const collectedAt = new Date(nowMs)
+    const times = { stats_fetched_at: responseAt, collected_at: collectedAt }
+    expect(rows).toEqual([
+      { video_id: VIDEOS[0], view_count: '1200', like_count: '34', comment_count: '5', ...times },
+      { video_id: VIDEOS[1], view_count: '560', like_count: null, comment_count: null, ...times },
+      { video_id: VIDEOS[2], view_count: null, like_count: null, comment_count: null, ...times },
+    ])
   })
 
   it('같은 채널은 동시에 하나만 수집한다(나중 호출은 busy, YouTube 1번)', async () => {

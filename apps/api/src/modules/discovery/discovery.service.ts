@@ -552,6 +552,11 @@ export class DiscoveryVideoService {
     return this.repository.buildVideoPublishedAtExpression(videoId)
   }
 
+  /** 승인 채널 수집 시점 통계 서브쿼리(조회수를 받은 영상만) */
+  buildCollectedVideoStats() {
+    return this.repository.buildCollectedVideoStats()
+  }
+
   /** 수집한 영상의 제목. 수집하지 않은 영상(수동 제출 등)이면 null */
   findVideoTitle(videoId: string): Promise<string | null> {
     return this.repository.findVideoTitle(videoId)
@@ -731,9 +736,10 @@ async function listCollectableVideos(
     const { inWindow, isBoundaryCrossed } = splitByWindow(entries, windowStart)
     if (inWindow.length > 0) {
       const ids = inWindow.map((entry) => entry.videoId)
-      const details = (await callYouTube(() => client.getVideos(ids))).data
+      const details = await callYouTube(() => client.getVideos(ids))
       quotaUnits += LIST_QUOTA_UNITS
-      selected.push(...selectCollectable(inWindow, toVideoFacts(details.items)))
+      const facts = toVideoFacts(details.data.items, details.fetchedAt)
+      selected.push(...selectCollectable(inWindow, facts))
     }
     pageToken = page.nextPageToken
     isDone =

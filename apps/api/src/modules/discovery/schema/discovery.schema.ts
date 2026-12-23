@@ -351,6 +351,8 @@ export const channelCollections = discoverySchema.table(
 /**
  * 2차 승인 채널에서 수집한 영상(심사용 최근 10편 channel_videos와 따로 둔다: 심사 화면이 바뀌지 않게).
  * 키 video_id. 재승인 수집이 같은 영상을 다시 고르면 표시 값과 collection_id를 마지막 수집으로 덮는다.
+ * 통계(view·like·comment, stats_fetched_at)는 수집 때 videos.list로 받은 수집 시점 값이다(정기 갱신 값은 catalog.video_stats).
+ * 이 칸이 생기기 전에 수집한 행은 NULL이다.
  */
 export const collectedVideos = discoverySchema.table(
   'collected_videos',
@@ -368,6 +370,13 @@ export const collectedVideos = discoverySchema.table(
     thumbnailUrl: text('thumbnail_url'),
     durationSeconds: integer('duration_seconds').notNull(),
     collectedAt: timestamptz('collected_at').notNull(),
+    // 통계 3칸: 영상 수집 시점에 YouTube videos.list statistics로 받은 값(스냅샷). 정기 갱신 최신 값은 catalog.video_stats.
+    // 숨긴 값과 이 칸 도입 전 수집 행은 NULL
+    viewCount: bigint('view_count', { mode: 'bigint' }),
+    likeCount: bigint('like_count', { mode: 'bigint' }),
+    commentCount: bigint('comment_count', { mode: 'bigint' }),
+    /** 위 수집 시점 통계를 받은 시각(videos.list 원본 로그 fetchedAt) */
+    statsFetchedAt: timestamptz('stats_fetched_at'),
   },
   (table) => [
     index('collected_videos_channel_idx').on(table.channelId),

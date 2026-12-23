@@ -55,6 +55,8 @@ const repository = new DiscoveryRepository(db)
 
 const T1 = new Date('2026-12-01T00:00:00.000Z')
 const T2 = new Date('2026-12-02T00:00:00.000Z')
+/** 통계 없이 수집한 영상의 수집 시점 통계 */
+const NO_STATS = { viewCount: null, likeCount: null, commentCount: null, fetchedAt: T2 }
 const T3 = new Date('2026-12-03T00:00:00.000Z')
 
 beforeEach(async () => {
@@ -609,6 +611,7 @@ describe('관리자 판정 이력(discovery.human_labels)', () => {
           publishedAt: T1,
           durationSeconds: 60,
           thumbnailUrl: collectedThumbnail,
+          stats: NO_STATS,
         },
         {
           videoId: 'collected',
@@ -617,6 +620,7 @@ describe('관리자 판정 이력(discovery.human_labels)', () => {
           publishedAt: T1,
           durationSeconds: 60,
           thumbnailUrl: null,
+          stats: NO_STATS,
         },
       ],
       T2,

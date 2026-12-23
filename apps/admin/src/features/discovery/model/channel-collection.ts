@@ -1,6 +1,7 @@
 import type {
   ChannelCollectionFailureCode,
   ChannelCollectionProgress,
+  ChannelCollectionReason,
   ChannelCollectionStatus,
 } from '@aitube/contracts'
 import { formatDateTime } from '@/lib/format-date-time'
@@ -31,7 +32,12 @@ export const PROGRESS_ITEMS: readonly ProgressItem[] = [
 ]
 
 const NO_COLLECTION_LABEL = '수집 기록 없음'
-const MANUAL_REASON_LABEL = '수동 수집'
+/** 상태 줄 끝에 붙이는 수집 사유(승인 예약은 붙이지 않는다) */
+const REASON_LABELS: Record<ChannelCollectionReason, string | null> = {
+  approval_schedule: null,
+  manual: '수동 수집',
+  scheduled: '정기 수집',
+}
 
 /**
  * 수집 상태 한 줄. 예약 대기는 실행 예정 시각, 수집 중은 시작 시각, 그 밖은 끝난 시각을 붙이고,
@@ -42,7 +48,8 @@ export function formatCollectionStatus(collection: ChannelCollectionStatus | nul
   const at = formatDateTime(collection.at)
   const retry = `재시도 ${collection.retryCount}회`
   const parts = formatStateParts(collection, at, retry)
-  if (collection.reason === 'manual') parts.push(MANUAL_REASON_LABEL)
+  const reasonLabel = REASON_LABELS[collection.reason]
+  if (reasonLabel !== null) parts.push(reasonLabel)
   return parts.join(' · ')
 }
 

@@ -18,12 +18,14 @@ import {
 import { DiscoveryRepository } from '../../src/modules/discovery/repository/discovery.repository.js'
 import { channelCandidates } from '../../src/modules/discovery/schema/discovery.schema.js'
 import { LEASE_CLOCK } from '../../src/modules/pipeline/domain/lease.js'
+import { findLatestPeriodicSlot } from '../../src/modules/pipeline/domain/periodic-collection.js'
 import { PipelineCollectionSchedulerModule } from '../../src/modules/pipeline/pipeline.module.js'
 import {
   PipelineChannelCollectionService,
   PipelineCollectionSchedulerService,
   PipelineFailureService,
   PipelineLeaseService,
+  PipelinePeriodicCollectionService,
   PipelineService,
   PipelineWorkerService,
 } from '../../src/modules/pipeline/pipeline.service.js'
@@ -101,6 +103,7 @@ const youtube = {
 let moduleRef: TestingModule
 let scheduler: PipelineCollectionSchedulerService
 let collector: PipelineChannelCollectionService
+let periodic: PipelinePeriodicCollectionService
 
 beforeAll(async () => {
   vi.stubEnv('DATABASE_URL', testDatabaseUrl)
@@ -122,6 +125,7 @@ beforeAll(async () => {
   }
   scheduler = moduleRef.get(PipelineCollectionSchedulerService)
   collector = moduleRef.get(PipelineChannelCollectionService)
+  periodic = moduleRef.get(PipelinePeriodicCollectionService)
 })
 
 beforeEach(async () => {
@@ -323,6 +327,33 @@ describe('채널 수집 기능(collectChannel, 수동 수집 진입점)', () => 
     )
     expect(rows[0].row).not.toContain('합성 원문')
     expect(await jobStates()).toEqual([])
+  })
+})
+
+describe('정기 수집 회차(PipelinePeriodicCollectionService)', () => {
+  it('여러 회차를 놓쳤어도 가장 최근 예정 시각 한 회차만 돌고(동시에 불러도 한 번), 이미 돈 예정 시각은 다시 돌지 않는다', async () => {
+    await review('approved')
+    const { rowCount } = await pool.query(
+      'UPDATE discovery.periodic_collection_schedule SET last_slot_at = $1',
+      [new Date(nowMs - 3 * 24 * 60 * 60_000)],
+    )
+    expect(rowCount).toBe(1)
+
+    const rounds = await Promise.all([
+      periodic.runDuePeriodicRound(),
+      periodic.runDuePeriodicRound(),
+    ])
+    expect(rounds.filter((round) => round !== null)).toEqual([
+      expect.objectContaining({ collected: 1, createdJobs: 3 }),
+    ])
+    expect(await periodic.runDuePeriodicRound()).toBeNull()
+
+    const { rows } = await pool.query(
+      'SELECT last_slot_at FROM discovery.periodic_collection_schedule',
+    )
+    expect(rows).toEqual([{ last_slot_at: findLatestPeriodicSlot(clock.now()) }])
+    expect(await collectionRow()).toMatchObject({ reason: 'scheduled', state: 'collected' })
+    expect(youtube.listUploadsPage).toHaveBeenCalledOnce()
   })
 })
 

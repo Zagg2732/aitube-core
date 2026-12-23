@@ -307,6 +307,7 @@ describe('관리자 수집 버튼 API', () => {
           collectionId: 1,
           videoCount: 2,
           jobs: { created: 2, requeued: 0, skipped: 0 },
+          quotaUnits: 2,
         }
       })
       .mockImplementationOnce(async () => {

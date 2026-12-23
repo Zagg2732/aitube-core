@@ -84,6 +84,7 @@ export const COLLECTION_RUN_STATES = [
 export const CHANNEL_COLLECTION_REASONS = [
   'approval_schedule',
   'manual',
+  'scheduled',
 ] as const satisfies readonly ChannelCollectionReason[]
 
 /** 실패 코드(원본 오류·키는 저장하지 않는다) */

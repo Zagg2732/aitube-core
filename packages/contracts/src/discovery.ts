@@ -198,8 +198,8 @@ export interface ApprovedChannel {
  */
 export type ChannelCollectionState = 'scheduled' | 'running' | 'collected' | 'failed' | 'skipped'
 
-/** 수집을 부른 쪽: 승인 뒤 5분 예약, 관리자 수동 수집 */
-export type ChannelCollectionReason = 'approval_schedule' | 'manual'
+/** 수집을 부른 쪽: 승인 뒤 5분 예약, 관리자 수동 수집, 정해진 시각의 정기 수집(Asia/Seoul 하루 6회) */
+export type ChannelCollectionReason = 'approval_schedule' | 'manual' | 'scheduled'
 
 /** 수집 실패 코드(원본 오류·키는 싣지 않는다). interrupted = 수집 중 프로세스가 끝나 마치지 못함 */
 export type ChannelCollectionFailureCode =

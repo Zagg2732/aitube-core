@@ -14,6 +14,7 @@ import {
   PipelineCompletionService,
   PipelineFailureService,
   PipelineLeaseService,
+  PipelinePeriodicCollectionService,
   PipelineReconcilerService,
   PipelineRelayService,
   PipelineService,
@@ -123,9 +124,12 @@ export class PipelineRelayModule {}
 })
 export class PipelineModule {}
 
-/** jobs 역할: 승인 5분 예약 실행기(시각이 되면 채널 수집 기능을 부른다)와 승인 취소 시 대기 잡 취소 */
+/**
+ * jobs 역할: 승인 5분 예약 실행기(시각이 되면 채널 수집 기능을 부른다)와 승인 취소 시 대기 잡 취소,
+ * 승인 채널 정기 수집 실행기(Asia/Seoul 하루 6회)
+ */
 @Module({
   imports: [PipelineChannelCollectionModule],
-  providers: [PipelineCollectionSchedulerService],
+  providers: [PipelineCollectionSchedulerService, PipelinePeriodicCollectionService],
 })
 export class PipelineCollectionSchedulerModule {}

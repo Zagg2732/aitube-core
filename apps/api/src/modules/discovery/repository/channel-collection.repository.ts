@@ -1,8 +1,22 @@
-// 채널 수집 실행(discovery.channel_collections)·승인 예약(discovery.collection_schedules)·수집 영상(discovery.collected_videos)
+// 채널 수집 실행(discovery.channel_collections)·승인 예약(discovery.collection_schedules)·수집 영상(discovery.collected_videos)·
+// 정기 수집 회차(discovery.periodic_collection_schedule)
 // Postgres 리포지토리. 예약 생성·건너뜀과 승인 취소 표시는 판정 저장 트랜잭션(discovery.repository.ts addHumanLabel)이 쓴다.
 import type { ChannelCollectionFailureCode, ChannelCollectionReason } from '@aitube/contracts'
 import { Inject, Injectable } from '@nestjs/common'
-import { and, asc, desc, eq, getTableName, isNotNull, isNull, lte, ne, sql } from 'drizzle-orm'
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  getTableName,
+  isNotNull,
+  isNull,
+  lt,
+  lte,
+  ne,
+  or,
+  sql,
+} from 'drizzle-orm'
 import { type Database, DB } from '../../../common/database/database.module.js'
 import { dbWrite } from '../../../common/database/db-write.js'
 import type { SelectedVideo } from '../domain/channel-collection.js'
@@ -12,6 +26,7 @@ import {
   collectedVideos,
   collectionSchedules,
   humanLabels,
+  periodicCollectionSchedule,
 } from '../schema/discovery.schema.js'
 
 type Transaction = Parameters<Parameters<Database['transaction']>[0]>[0]
@@ -195,6 +210,26 @@ export class ChannelCollectionRepository {
         return due
       }),
     )
+  }
+
+  /**
+   * 정기 수집 회차를 맡는다: 마지막 회차가 slot보다 이르면(또는 없으면) slot으로 바꾸고 true.
+   * 조건부 UPDATE 한 문장이라 동시에 부른 프로세스 중 하나만 true다(나중 쪽은 커밋된 값을 다시 보고 갱신하지 않는다)
+   */
+  claimPeriodicCollectionSlot(slot: Date): Promise<boolean> {
+    return dbWrite(getTableName(periodicCollectionSchedule), '정기 수집 회차 맡기', async () => {
+      const claimed = await this.#db
+        .update(periodicCollectionSchedule)
+        .set({ lastSlotAt: slot })
+        .where(
+          or(
+            isNull(periodicCollectionSchedule.lastSlotAt),
+            lt(periodicCollectionSchedule.lastSlotAt, slot),
+          ),
+        )
+        .returning({ id: periodicCollectionSchedule.id })
+      return claimed.length > 0
+    })
   }
 
   /** 집은 예약의 결과: 시작한 수집을 잇고, 시작하지 않았으면(null) skipped로 바꾼다 */

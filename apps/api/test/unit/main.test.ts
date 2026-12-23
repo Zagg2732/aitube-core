@@ -8,6 +8,7 @@ import { bootstrap } from '../../src/main.js'
 import { CatalogStatsSchedulerService } from '../../src/modules/catalog/catalog.service.js'
 import {
   PipelineCollectionSchedulerService,
+  PipelinePeriodicCollectionService,
   PipelineReconcilerService,
   PipelineRelayService,
 } from '../../src/modules/pipeline/pipeline.service.js'
@@ -18,6 +19,7 @@ let app: INestApplicationContext | undefined
 /** relay 루프 시작 지점. 어느 경로로 등록·기동되든 부팅 훅이 불리면 잡힌다 */
 const statsBoot = vi.spyOn(CatalogStatsSchedulerService.prototype, 'onApplicationBootstrap')
 const relayBoot = vi.spyOn(PipelineRelayService.prototype, 'onApplicationBootstrap')
+const periodicBoot = vi.spyOn(PipelinePeriodicCollectionService.prototype, 'onApplicationBootstrap')
 
 afterEach(async () => {
   await app?.close()
@@ -25,6 +27,7 @@ afterEach(async () => {
   vi.unstubAllEnvs()
   relayBoot.mockClear()
   statsBoot.mockClear()
+  periodicBoot.mockClear()
 })
 
 describe('ROLE별 기동(main.ts bootstrap)', () => {
@@ -39,6 +42,7 @@ describe('ROLE별 기동(main.ts bootstrap)', () => {
     expect(() => app?.get(PipelineReconcilerService, { strict: false })).toThrow()
     expect(() => app?.get(PipelineCollectionSchedulerService, { strict: false })).toThrow()
     expect(() => app?.get(CatalogStatsSchedulerService, { strict: false })).toThrow()
+    expect(() => app?.get(PipelinePeriodicCollectionService, { strict: false })).toThrow()
     expect(relayBoot).not.toHaveBeenCalled()
   })
 
@@ -52,6 +56,7 @@ describe('ROLE별 기동(main.ts bootstrap)', () => {
     expect(app.get(PipelineCollectionSchedulerService).running).toBe(true)
     expect(relayBoot).toHaveBeenCalledOnce()
     expect(statsBoot).toHaveBeenCalledOnce()
+    expect(periodicBoot).toHaveBeenCalledOnce()
   })
 
   it('ROLE=jobs인데 REDIS_URL이 없으면 기동이 실패한다(fail-closed)', async () => {

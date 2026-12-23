@@ -670,6 +670,11 @@ export class DiscoveryCollectionService {
     return this.collections.fireDueSchedule(now)
   }
 
+  /** 정기 수집 회차 slot을 맡는다(같은 예정 시각은 한 번만 true) */
+  claimPeriodicCollectionSlot(slot: Date): Promise<boolean> {
+    return this.collections.claimPeriodicCollectionSlot(slot)
+  }
+
   /** 집은 예약이 시작한 수집(시작하지 않았으면 null → 건너뜀)을 기록한다 */
   recordScheduleOutcome(scheduleId: number, collectionId: number | null): Promise<void> {
     return this.collections.recordScheduleOutcome(scheduleId, collectionId)

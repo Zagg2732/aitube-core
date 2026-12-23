@@ -23,7 +23,7 @@ afterAll(async () => {
 })
 
 describe('discovery 스키마', () => {
-  it('discovery 스키마에 일곱 테이블(후보·영상·실행 기록·관리자 판정·채널 수집·수집 예약·수집 영상)과 최근 영상 인덱스가 있다', async () => {
+  it('discovery 스키마에 여덟 테이블(후보·영상·실행 기록·관리자 판정·채널 수집·수집 예약·수집 영상·정기 수집 회차)과 최근 영상 인덱스가 있다', async () => {
     const tables = await pool.query(
       "SELECT table_name FROM information_schema.tables WHERE table_schema = 'discovery' ORDER BY table_name",
     )
@@ -34,6 +34,7 @@ describe('discovery 스키마', () => {
       'collected_videos',
       'collection_schedules',
       'human_labels',
+      'periodic_collection_schedule',
       'runs',
     ])
     const indexes = await pool.query(

@@ -281,7 +281,7 @@ export const collectionSchedules = discoverySchema.table(
 )
 
 /**
- * 채널 수집 실행(채널 수집 기능 1번 = 1행). 승인 예약·수동 수집이 같은 기능을 부른다(reason).
+ * 채널 수집 실행(채널 수집 기능 1번 = 1행). 승인 예약·수동 수집·정기 수집이 같은 기능을 부른다(reason).
  * 시작할 때 채널의 최신 판정이 승인인지 확인해 그 승인을 approval_label_id에 남기고 running으로 넣는다.
  * 채널당 running은 하나뿐이다(부분 UNIQUE). 영상 목록 조회·선별·저장·잡 생성 뒤 collected, 실패는 코드만 남기고 failed.
  * revoked_at: 채널의 최신 판정이 승인이 아닌 것으로 바뀐 시각(판정 저장 트랜잭션이 쓴다). 예약 실행기가 수집이 끝난 뒤
@@ -346,6 +346,20 @@ export const channelCollections = discoverySchema.table(
       sql`${table.revocationHandledAt} IS NULL OR ${table.revokedAt} IS NOT NULL`,
     ),
   ],
+)
+
+/**
+ * 승인 채널 정기 수집의 마지막 회차(단일 행 id = 1). ROLE=jobs 정기 수집 실행기가 회차를 시작하기 전에
+ * last_slot_at을 그 예정 시각으로 조건부 갱신해(더 이른 값일 때만) 같은 예정 시각을 프로세스·재시작에 걸쳐 한 번만 돌린다.
+ */
+export const periodicCollectionSchedule = discoverySchema.table(
+  'periodic_collection_schedule',
+  {
+    id: integer('id').primaryKey(),
+    /** 마지막으로 시작한 회차의 예정 시각. 아직 돌린 적 없으면 NULL */
+    lastSlotAt: timestamptz('last_slot_at'),
+  },
+  (table) => [check('periodic_collection_schedule_singleton_check', sql`${table.id} = 1`)],
 )
 
 /**

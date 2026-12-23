@@ -131,6 +131,11 @@ describe('수집 상태 표시(formatCollectionStatus)', () => {
       { state: 'collected', videoCount: 0, reason: 'manual' },
       `완료 · 0편 · ${at} · 재시도 0회 · 수동 수집`,
     ],
+    [
+      '정기 수집',
+      { state: 'collected', videoCount: 3, reason: 'scheduled' },
+      `완료 · 3편 · ${at} · 재시도 0회 · 정기 수집`,
+    ],
   ])('%s', (_label, fields, expected) => {
     expect(formatCollectionStatus(createCollection(fields))).toBe(expected)
   })

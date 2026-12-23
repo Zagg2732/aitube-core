@@ -148,6 +148,13 @@
       "when": 1798015248153,
       "tag": "0020_overjoyed_smiling_tiger",
       "breakpoints": true
+    },
+    {
+      "idx": 21,
+      "version": "7",
+      "when": 1798017726714,
+      "tag": "0021_smart_micromax",
+      "breakpoints": true
     }
   ]
 }

@@ -3,8 +3,8 @@ import Link from 'next/link'
 import { ThemeScript } from '@/features/theme/components/ThemeScript'
 import { ThemeToggle } from '@/features/theme/components/ThemeToggle'
 
-// 도메인 구매 전까지 GitHub 주소로 받는다(D5에서 이메일로 교체)
-const CONTACT = { href: 'https://github.com/zagg2732', label: 'github.com/zagg2732' }
+// 연락처 이메일
+const CONTACT = { href: 'mailto:zagg2732@gmail.com', label: 'zagg2732@gmail.com' }
 
 export const metadata: Metadata = {
   title: 'aitube — AI 개발 영상 요약 전광판',

@@ -58,6 +58,9 @@ for _ in $(seq 1 60); do
 done
 docker exec "$name" pg_isready -q -h 127.0.0.1 -U aitube -d aitube
 
+# 덤프에는 사람용 계정 aitube_admin의 권한(GRANT)이 들어 있지만 역할 자체는 없다(클러스터 객체). 먼저 만들어야 복원된다
+# (infra/README.md 「DB 직접 접속」. 운영에 아직 이 계정이 없어도 만들어 두는 것은 무해하다)
+docker exec "$name" psql -X -q -v ON_ERROR_STOP=1 -U aitube -d aitube -c 'CREATE ROLE aitube_admin NOLOGIN'
 echo "복원: pg_restore"
 docker exec "$name" pg_restore -U aitube -d aitube --exit-on-error --single-transaction /restore/aitube.dump
 

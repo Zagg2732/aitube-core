@@ -82,15 +82,17 @@ docker compose --env-file infra/.env.prod -f infra/compose.prod.yaml down       
 
 ### 포트 정책
 
-| 서비스 | 호스트 게시                                  | 용도                                                    |
-| ------ | -------------------------------------------- | ------------------------------------------------------- |
-| redis  | `${AITUBE_TAILNET_BIND:-127.0.0.1}:6379`     | Mac 워커 BullMQ                                         |
-| api    | `${AITUBE_TAILNET_BIND:-127.0.0.1}:3001`     | Mac 워커 `/internal/*`                                  |
-| admin  | `127.0.0.1:${AITUBE_ADMIN_PORT:-3100}`(고정) | 관리자 화면. 공개 아님, Tailscale Serve가 프록시할 대상 |
-| caddy  | `80`·`443`·`443/udp`(모든 주소, **공개**)    | 공개 HTTPS. web만 프록시(이 파일에서 유일한 공개 게시)  |
-| 그 밖  | 없음                                         | 내부 네트워크(`internal`)에서 서비스 이름으로 접속      |
+| 서비스   | 호스트 게시                                  | 용도                                                                          |
+| -------- | -------------------------------------------- | ----------------------------------------------------------------------------- |
+| redis    | `${AITUBE_TAILNET_BIND:-127.0.0.1}:6379`     | Mac 워커 BullMQ                                                               |
+| api      | `${AITUBE_TAILNET_BIND:-127.0.0.1}:3001`     | Mac 워커 `/internal/*`                                                        |
+| admin    | `127.0.0.1:${AITUBE_ADMIN_PORT:-3100}`(고정) | 관리자 화면. 공개 아님, Tailscale Serve가 프록시할 대상                       |
+| postgres | `127.0.0.1:5432`(고정)                       | 사람의 DB 직접 접속. SSH 터널로만(「[DB 직접 접속](#db-직접-접속-datagrip)」) |
+| caddy    | `80`·`443`·`443/udp`(모든 주소, **공개**)    | 공개 HTTPS. web만 프록시(이 파일에서 유일한 공개 게시)                        |
+| 그 밖    | 없음                                         | 내부 네트워크(`internal`)에서 서비스 이름으로 접속                            |
 
 - Mac 워커용 두 포트는 기본이 호스트 `127.0.0.1`이고, `AITUBE_TAILNET_BIND`에 서버 tailnet IP를 넣으면 그 주소에 게시합니다.
+- postgres 5432는 서버 루프백(`127.0.0.1`)에만 엽니다. 공개 주소·tailnet 주소에는 열지 않고, 사람이 SSH 터널(Tailscale SSH → 서버 `127.0.0.1:5432`)로만 붙습니다. 보안 그룹·tailnet 정책에도 5432를 넣지 않습니다.
 - admin은 주소를 `127.0.0.1`로 고정합니다(`AITUBE_TAILNET_BIND`를 따르지 않음). 관리자 접근은 D5에서 서버의 `tailscale serve`로 이 루프백을 tailnet HTTPS로 엽니다. web은 호스트에 게시하지 않습니다(공개는 Caddy).
 - api 3001을 tailnet에 열면 `/internal/*`뿐 아니라 공개·관리자 경로도 tailnet에서 보입니다. 관리자 경로는 관리자 세션, 워커 경로는 워커 토큰을 api가 직접 검사해서 지킵니다(api는 Caddy를 거치지 않으므로 앞단의 경로 제한이 없음).
 - `AITUBE_TAILNET_BIND`에 `0.0.0.0`을 넣으면 안 됩니다. Docker가 게시한 포트는 호스트 방화벽(ufw)을 거치지 않습니다.
@@ -132,7 +134,7 @@ docker compose --env-file infra/.env.prod -f infra/compose.prod.yaml down       
 ### 1. AWS
 
 - 리전 서울(`ap-northeast-2`), 인스턴스 `t4g.small`(arm64, 2GB, 메모리가 부족하면 `t4g.medium` 4GB로 상향 — 아래 5단계), AMI Ubuntu Server 24.04 LTS arm64, 루트 디스크 gp3 30GiB(이미지 3개 × 보관 태그 몇 개 + DB·Mongo 원본 로그 30일 보관분).
-- 보안 그룹 인바운드: 80/TCP·443/TCP·443/UDP는 `0.0.0.0/0`(IPv6를 쓰면 `::/0`도 추가), 22/TCP는 **내 IP만** 엽니다. 22 규칙은 7단계에서 Tailscale SSH를 확인한 뒤에 지웁니다. 6379·3001·3100·8443은 열지 않습니다(tailnet으로만 접근). 선택: Tailscale 직접 연결용 UDP 41641을 열면 릴레이(DERP)를 덜 거칩니다.
+- 보안 그룹 인바운드: 80/TCP·443/TCP·443/UDP는 `0.0.0.0/0`(IPv6를 쓰면 `::/0`도 추가), 22/TCP는 **내 IP만** 엽니다. 22 규칙은 7단계에서 Tailscale SSH를 확인한 뒤에 지웁니다. 5432·6379·3001·3100·8443은 열지 않습니다(5432는 서버 루프백 전용, 나머지는 tailnet으로만 접근). 선택: Tailscale 직접 연결용 UDP 41641을 열면 릴레이(DERP)를 덜 거칩니다.
 - 탄력적 IP를 할당해 인스턴스에 연결하고, 도메인의 DNS A 레코드를 이 IP로 둡니다.
 
 ### 2. 서버 준비 (`server/bootstrap.sh`)
@@ -156,20 +158,27 @@ tailscale ip -4                                              # .env.prod의 AITU
 
 ### 3. 서버에 둘 파일
 
-`/opt/aitube`에 `compose.prod.yaml`·`Caddyfile`·`.env.prod`(chmod 600)를 두고, Compose가 마운트하는 `postgres/init/001-extensions.sql`(새 볼륨 최초 기동 때 확장 생성)도 함께 둡니다. 서버에는 소스를 두지 않습니다.
+`/opt/aitube`에 `compose.prod.yaml`·`Caddyfile`·`.env.prod`(chmod 600)를 두고, Compose가 마운트하는 `postgres/init/001-extensions.sql`(새 볼륨 최초 기동 때 확장 생성)도 함께 둡니다. 서버에는 소스를 두지 않습니다. `.env.prod`를 뺀 파일들과 서버 안내판(`/opt/aitube/README.md`)은 배포 때마다 `infra/deploy.sh`가 다시 올립니다. 아래 명령은 첫 배포 전(새 서버 복원 8.6에서 postgres만 먼저 띄울 때)과 비상용입니다.
 
 ```sh
-# Mac, 저장소 루트. 파일을 고쳐 다시 보낼 때도 같은 명령
+# Mac, 저장소 루트
 ssh <server> 'sudo tee /opt/aitube/compose.prod.yaml >/dev/null' < infra/compose.prod.yaml
 ssh <server> 'sudo tee /opt/aitube/Caddyfile >/dev/null' < infra/Caddyfile
 ssh <server> 'sudo tee /opt/aitube/postgres/init/001-extensions.sql >/dev/null' < infra/postgres/init/001-extensions.sql
 # .env.prod는 서버에서 직접 만든다(infra/.env.prod.example 참고). 비밀값을 Mac 파일로 두지 않는다
+# 배포 스크립트는 AITUBE_IMAGE_TAG= 줄만 바꾸므로 첫 배포 전에도 이 줄에 값(예: 아직 없는 태그 000000000000)을 넣어 둔다
 ssh -t <server> 'sudo touch /opt/aitube/.env.prod && sudo chmod 600 /opt/aitube/.env.prod && sudo nano /opt/aitube/.env.prod'
 ```
 
-### 4. 이미지 전송
+### 4. 배포 (`infra/deploy.sh`)
 
-서버에서 빌드하지 않습니다. Mac에서 커밋된 상태(`git status`가 깨끗)로 빌드하고 태그는 커밋 해시를 씁니다. 1명령 배포 스크립트는 D7에서 만듭니다.
+이미지는 서버에서 빌드하지 않습니다. Mac 저장소 루트에서 `infra/deploy.sh`가 커밋된 HEAD를 빌드·전송하고 기동·확인까지 합니다(아래 「[배포·되돌리기](#배포되돌리기)」).
+
+```sh
+AITUBE_DEPLOY_HOST=<server> AITUBE_DEPLOY_DOMAIN=<domain> infra/deploy.sh
+```
+
+비상용 수동 전송(스크립트를 쓸 수 없을 때만). 끝나면 서버 `.env.prod`의 `AITUBE_IMAGE_TAG`를 `$TAG`로 바꾸고 5의 수동 기동을 합니다.
 
 ```sh
 TAG=$(git rev-parse --short=12 HEAD)
@@ -177,9 +186,9 @@ for app in api web admin; do docker build --platform linux/arm64 -f apps/$app/Do
 docker save aitube-api:$TAG aitube-web:$TAG aitube-admin:$TAG | gzip | ssh <server> 'gunzip | sudo docker load'
 ```
 
-그다음 서버 `.env.prod`의 `AITUBE_IMAGE_TAG`를 그 `$TAG`로 바꿉니다.
-
 ### 5. 기동·확인
+
+`infra/deploy.sh`가 `up -d --wait`, 상시 서비스 healthy 확인, 공개 사이트 `/` 200·`/admin` 404 확인까지 합니다. 아래 수동 기동은 비상용이고, 그 밖의 확인(인증서·메모리·재부팅)은 사람이 가끔 봅니다. 서버에서 자주 쓰는 명령은 서버의 `/opt/aitube/README.md`(안내판)에도 있습니다.
 
 ```sh
 ssh <server>
@@ -193,7 +202,7 @@ docker compose --env-file .env.prod -f compose.prod.yaml ps -a
 - 메모리(서버): `free -m`, `docker stats --no-stream`. 서버는 2GB(t4g.small)이고 컨테이너 한도 합계는 「[메모리 예산](#메모리-예산-2gb)」의 1920m입니다. 부족은 두 가지로 나눠 봅니다.
   - **컨테이너 한도 부족**: `docker inspect -f '{{.State.OOMKilled}}' <컨테이너>`가 `true`이거나 `docker stats`에서 한 서비스가 늘 한도 가까이면, `free -m`의 available에 여유가 있는 동안만 그 서비스의 `mem_limit`(과 Node 힙)을 조금 올립니다.
   - **호스트 메모리 부족**: `free -m`의 available이 200MiB 아래로 자주 내려가거나 스왑 사용이 계속 늘면 한도를 더 올리지 말고 인스턴스를 `t4g.medium`(4GB)으로 상향합니다.
-- 재부팅 확인: `sudo reboot` 뒤 `ps -a`에서 상시 8개(postgres·redis·mongo·api·jobs·web·admin·caddy)가 `healthy`이고 `migrate`는 `Exited (0)`이면 정상입니다(1회 실행 뒤 끝나는 서비스). 6379·3001이 tailnet IP에 열렸는지 위 `ss` 명령으로 보고, 실제 연결은 승인된 tailnet 기기(Mac 워커)에서 확인합니다(워커 연결은 D7).
+- 재부팅 확인: `sudo reboot` 뒤 `ps -a`에서 상시 8개(postgres·redis·mongo·api·jobs·web·admin·caddy)가 `healthy`이고 `migrate`는 `Exited (0)`이면 정상입니다(1회 실행 뒤 끝나는 서비스). 6379·3001이 tailnet IP에 열렸는지 위 `ss` 명령으로 보고, 실제 연결은 승인된 tailnet 기기(워커)에서 확인합니다(「[운영 워커 연결](#운영-워커-연결)」).
 
 ### 6. 관리자 접속 (Tailscale Serve)
 
@@ -330,36 +339,145 @@ sudo /opt/aitube/backup/aitube-pg-restore-check.sh /path/to/aitube-….dump
 
 #### 8.6 새 서버에 복원
 
-1~4단계(새 서버에는 8.2의 IAM 역할도 붙이고 8.3의 ①·②까지) 뒤, 5단계 전체 기동 **전에** postgres만 띄워 복원합니다. 복원이 실패한 채 전체를 띄우면 migrate가 빈 DB에 스키마를 새로 만들어, 앱은 정상처럼 뜨지만 데이터는 없는 상태가 됩니다. 그래서 아래 명령은 `&&`로 이어 한 단계라도 실패하면 거기서 멈춥니다.
+전제: 1~3단계(새 서버에는 8.2의 IAM 역할도 붙임)와 8.3의 ①·②. **4단계 배포(`infra/deploy.sh`) 전에** postgres만 띄워 복원하고 행 수를 확인합니다. 배포가 먼저 돌면 migrate가 빈 DB에 스키마를 만들어 복원이 충돌하고, 복원이 실패한 채 전체를 띄우면 앱은 정상처럼 뜨지만 데이터는 없는 상태가 됩니다. 그래서 아래 명령은 `&&`로 이어 한 단계라도 실패하면 거기서 멈춥니다.
 
 ```sh
 sudo -i
 cd /opt/aitube
-dc() { docker compose --env-file .env.prod -f compose.prod.yaml "$@"; }
+dc() { docker compose -p aitube-prod --env-file .env.prod -f compose.prod.yaml "$@"; }
 dc up -d --wait postgres &&                                                       # 새 볼륨: init SQL이 확장만 만든다
 docker run --rm --network host -v /opt/aitube/backup:/restore amazon/aws-cli:2.44.6 \
   s3 cp s3://<backup-bucket>/<prefix>/YYYY/MM/aitube-….dump /restore/restore.dump &&   # 최신 키는 8.4의 ls로 찾는다
+dc exec -T postgres psql -X -v ON_ERROR_STOP=1 -U aitube -d aitube \
+  -c 'DO $$ BEGIN CREATE ROLE aitube_admin NOLOGIN; EXCEPTION WHEN duplicate_object THEN NULL; END $$' &&   # 덤프의 GRANT 대상. 이미 있으면 통과
 dc exec -T postgres pg_restore -U aitube -d aitube --exit-on-error --single-transaction < /opt/aitube/backup/restore.dump &&
 dc exec -T postgres psql -X -U aitube -d aitube -c "
   SELECT (SELECT count(*) FROM drizzle.__drizzle_migrations) AS migrations,
          (SELECT count(*) FROM discovery.channel_candidates) AS channels,
          (SELECT count(*) FROM pipeline.jobs) AS jobs,
          (SELECT count(*) FROM catalog.featured_videos) AS featured" &&
-echo '복원 성공: 위 행 수를 확인한 뒤에만 전체 기동'
+echo '복원 성공: 위 행 수를 확인한 뒤에만 4단계 배포'
 ```
 
-위 명령이 끝까지 성공하고 행 수가 백업 시점 운영 값(또는 8.5 복원 점검 출력)과 맞을 때만 전체를 띄웁니다. 실패했으면 전체 `up`을 하지 않습니다. `pg_restore`는 한 트랜잭션이라 실패하면 DB가 복원 전(빈) 상태로 돌아가므로, 원인을 고친 뒤 같은 명령을 다시 실행합니다.
+위 명령이 끝까지 성공하고 행 수가 백업 시점 운영 값(또는 8.5 복원 점검 출력)과 맞을 때만 다음으로 갑니다. 실패했으면 배포하지 않습니다. 역할 준비는 이미 있으면 통과하고 `pg_restore`는 한 트랜잭션이라 실패하면 DB가 복원 전(빈) 상태로 돌아가므로, 원인을 고친 뒤 같은 명령을 다시 실행합니다.
+
+복원에 성공했으면:
+
+1. 「[DB 직접 접속](#db-직접-접속-datagrip)」의 **② 권한 블록**을 같은 psql로 한 번 실행합니다(`dc exec postgres psql -U aitube -d aitube`). 계정을 만들기 전의 덤프에는 `aitube_admin` 권한이 없고, 이미 있으면 그대로입니다(다시 실행해도 안전).
+2. DB 직접 접속이 필요하면 ①의 `ALTER ROLE aitube_admin LOGIN;`과 `\password aitube_admin`을 실행합니다.
+3. `rm /opt/aitube/backup/restore.dump` 뒤 서버 셸을 나와, Mac에서 4단계 `infra/deploy.sh`로 전체를 한 번 띄웁니다(migrate는 복원된 이력을 보고 이미 적용된 마이그레이션을 건너뜀).
+4. 그다음 8.3의 ③(수동 백업 1회)·④(timer 켜기)를 합니다.
+
+### 배포·되돌리기
+
+Mac, 저장소 루트에서 실행합니다. 서버 주소와 도메인은 환경 변수로 넘깁니다(저장소에 쓰지 않음).
 
 ```sh
-dc up -d --wait                 # migrate는 이미 적용된 마이그레이션을 건너뛴다
-rm /opt/aitube/backup/restore.dump
+AITUBE_DEPLOY_HOST=<server> AITUBE_DEPLOY_DOMAIN=<domain> infra/deploy.sh                  # 커밋된 HEAD 배포
+AITUBE_DEPLOY_HOST=<server> AITUBE_DEPLOY_DOMAIN=<domain> infra/deploy.sh rollback <태그>   # 서버에 남은 태그로 되돌리기
 ```
 
-그다음 8.3의 ③(수동 백업 1회)·④(timer 켜기)를 합니다.
+`<server>`는 ssh 대상(예: `ubuntu@<server>`, Tailscale SSH)입니다. 준비: Mac에서 `ssh <server>`가 되고, Docker가 linux/arm64 이미지를 빌드할 수 있고(Apple Silicon은 기본), 서버 `.env.prod`에 `AITUBE_IMAGE_TAG=` 줄이 있어야 합니다.
+
+**배포 순서**(단계마다 `==>` 한 줄을 출력):
+
+1. 작업 트리에 커밋하지 않은 변경(추적·미추적)이 있으면 거부합니다. 태그는 `git rev-parse --short=12 HEAD`입니다.
+2. 서버 `.env.prod`에서 `AITUBE_IMAGE_TAG` 값만 읽어 현재 태그를 확인합니다(되돌리기 안내용). 줄이 없으면 시작하지 않습니다. 파일의 다른 내용은 읽거나 Mac으로 가져오지 않습니다.
+3. api·web·admin을 `--platform linux/arm64`로 빌드하고 `docker save | gzip | ssh … docker load`로 싣습니다.
+4. `compose.prod.yaml`·`Caddyfile`·`postgres/init/001-extensions.sql`·안내판(`infra/server/README.server.md` → `/opt/aitube/README.md`)을 서버 준비 폴더(`/opt/aitube/.deploy`)에 받습니다.
+5. 서버에서 한 번에: 세 이미지가 있는지 확인 → 준비 폴더의 파일 내용을 제자리 파일에 덮어씀(inode 유지) → `.env.prod`의 `AITUBE_IMAGE_TAG=` 한 줄만 새 태그로 바꿈 → `up -d --wait`(migrate가 먼저 돎) → `caddy reload`(매번. Caddyfile은 파일 하나를 바인드 마운트하므로 내용만 덮어쓰면 실행 중인 caddy도 새 내용을 보고, reload는 무중단이며 설정 오류면 실패) → `ps -a` 출력과 상시 서비스(migrate 제외 전부) `running healthy` 확인. 사람이 편집기로 Caddyfile을 새로 써서 caddy가 옛 파일을 보고 있으면 그때만 caddy를 다시 만듭니다.
+6. Mac에서 `https://<domain>/`가 200, `/admin`이 404인지 확인합니다. 둘 중 하나라도 다르면(연결 실패 포함) 실패입니다.
+7. 확인이 성공한 뒤에만 이미지를 정리합니다. 저장소별로 현재 태그와 직전 태그(되돌리기 대상)를 항상 남기고, 나머지는 최근 것으로 채워 3개만 둡니다.
+
+**실패하면** 0이 아닌 코드로 끝나고 이미지는 정리하지 않습니다. 태그를 바꾼 뒤의 실패에는 원인 확인 명령과 `rollback <이전 태그>` 명령을 출력합니다. 같은 배포를 다시 실행해도 됩니다(파일을 다시 올리고 reload까지 다시 함). **자동 롤백은 하지 않습니다.** migrate가 이미 DB를 바꿨을 수 있어, 이전 이미지가 새 스키마에서 도는지 사람이 판단해야 합니다(새 스키마와 옛 코드가 함께 도는 규칙은 D7-3). 맞지 않으면 되돌리기 대신 고친 커밋을 다시 배포하거나, 마지막 수단으로 백업에서 복원합니다(8.6과 같은 순서).
+
+**되돌리기**(`rollback <태그>`)는 빌드·전송·파일 갱신 없이 5~7만 합니다. **이미지 태그만 되돌리고 서버 파일(compose·Caddyfile·init SQL)은 되돌리지 않습니다.** 파일 변경이 원인이면 고친 커밋을 다시 배포합니다. 서버에 그 태그 이미지 3개가 모두 있어야 하고(`sudo docker image ls 'aitube-*'`), 없으면 아무것도 바꾸지 않고 실패합니다. 저장소별로 3개(현재·직전·그 밖의 최근 것)만 남으므로 그 밖의 태그로는 되돌릴 수 없습니다(그때는 그 커밋을 체크아웃해 배포).
+
+- `.env.prod`의 다른 값(비밀번호·도메인 등)은 배포가 바꾸지 않습니다. 서버에서 직접 고친 뒤 `docker compose … up -d --wait`를 합니다(5의 수동 기동).
+- 백업 스크립트·systemd 유닛(8절)은 배포에 넣지 않았습니다. 설치 순서(수동 백업 성공 뒤 timer, 새 서버는 복원 뒤)가 배포와 다르고 거의 바뀌지 않으므로, 고쳤을 때만 8.3의 ①을 다시 실행합니다.
+
+### 운영 워커 연결
+
+워커(Mac launchd 상시, Windows PC는 원할 때 수동)는 운영 서버의 tailnet 주소 3001(api)·6379(Redis)로 붙습니다. tailnet 정책(7절)에서 그 기기가 `tag:aitube-server:6379,3001`에 닿아야 합니다.
+
+1. **등록(서버)**: 기기마다 다른 워커 ID로 등록합니다. 토큰은 한 번만 출력되고 DB에는 SHA-256 해시만 남습니다. 토큰은 바로 그 기기의 env 파일에만 옮기고 채팅·문서·셸 기록에 남기지 않습니다.
+
+   ```sh
+   ssh -t <server> 'sudo docker compose -p aitube-prod -f /opt/aitube/compose.prod.yaml --env-file /opt/aitube/.env.prod exec api node dist/cli.js worker:register <워커ID>'   # 예: mac-prod, pc-win
+   ```
+
+2. **Mac env 분리**: 기본 env 파일 `~/.config/aitube-worker/env`는 **운영**, 로컬 개발 스택용은 `~/.config/aitube-worker/env.dev`로 둡니다(둘 다 `chmod 600`). launchd는 기본 파일(운영)을 읽습니다. 운영 env 예:
+
+   ```text
+   AITUBE_API_URL=http://<server-tailnet-ip>:3001/
+   REDIS_URL=redis://:<redis-password>@<server-tailnet-ip>:6379
+   WORKER_TOKEN=<1에서 받은 토큰>
+   WORKER_SCRATCH_ROOT=<절대 경로>
+   WORKER_WHISPER_MODELS_DIR=<ggml-large-v3.bin이 있는 절대 경로>
+   WORKER_SUMMARY_CONTEXT_LENGTH=98304
+   ```
+
+   `<server-tailnet-ip>`는 서버의 `tailscale ip -4`(또는 MagicDNS 이름), `<redis-password>`는 서버 `.env.prod`의 `AITUBE_REDIS_PASSWORD`입니다. 개발 env는 같은 키에 로컬 값(`http://127.0.0.1:3001/`, `redis://127.0.0.1:6379`, 로컬 DB에서 등록한 토큰)을 둡니다.
+3. **Mac 상시 실행(운영)**: launchd 설치·재시작·로그는 [`apps/worker/AGENTS.md`](../apps/worker/AGENTS.md) 「launchd 상시 실행」. env를 바꾸면 launchd 재시작을 합니다.
+4. **Mac 개발 실행**: 로컬 스택을 띄운 뒤 `WORKER_ENV_FILE="$HOME/.config/aitube-worker/env.dev" node apps/worker/dist/main.js`(저장소 루트, 수동). 운영 워커(launchd)와 동시에 돌면 같은 Mac의 CPU·GPU를 나눠 씁니다.
+5. **Windows PC(수동)**: [`apps/worker/AGENTS.md`](../apps/worker/AGENTS.md) 「Windows PC 수동 실행」의 1·2·5·6·7단계를 따르되, 등록은 위 1(서버)에서 PC용 ID로 하고 env의 주소는 Mac과 같은 **서버** tailnet 주소를 씁니다(그 문서 4단계의 Mac `tailscale serve --tcp` 전달은 로컬 개발 스택용).
+6. **Redis 비밀번호의 특수문자**: `REDIS_URL`의 비밀번호에 URL 예약 문자(`@ : / ? # %` 등)가 있으면 퍼센트 인코딩해야 합니다. 권장값(`openssl rand -hex 32`)은 인코딩이 필요 없습니다. 필요하면 셸 기록에 남지 않게 `read -rs p; node -e 'console.log(encodeURIComponent(process.argv[1]))' "$p"; unset p`로 바꿉니다.
+7. **확인**: 워커 기기에서 `curl -s -o /dev/null -w '%{http_code}\n' http://<server-tailnet-ip>:3001/health`가 200, 워커 로그에 기동·큐 연결 오류가 없는지 봅니다.
+8. **폐기**: 서버에서 `… exec api node dist/cli.js worker:revoke <워커ID>`(이후 그 토큰의 내부 API 요청은 401). launchd 워커는 `KeepAlive`라 401로 끝나도 다시 뜨므로 그 기기에서 launchd 제거(`apps/worker/AGENTS.md` 6단계)도 합니다. 토큰을 바꿀 때는 폐기 뒤 새 ID로 등록합니다.
+
+### DB 직접 접속 (DataGrip)
+
+운영 Postgres는 서버 루프백 `127.0.0.1:5432`에만 열려 있습니다(공개·tailnet 주소에 없음). 사람은 SSH 터널로만 붙고, 사람용 계정은 `aitube_admin` 하나입니다. 이 계정은 앱 스키마의 데이터 읽기·쓰기(DML)만 하고, 앱 스키마의 영구 객체 DDL(테이블·스키마 생성·변경·삭제)과 소유권은 없습니다. 구조는 마이그레이션으로만 바꿉니다. 읽기 전용 계정은 두지 않습니다.
+
+**계정 만들기(서버)**: 아래 ①·②는 모두 다시 실행해도 안전합니다. 비밀번호는 psql의 `\password`로 입력해 셸 기록·문서·psql 기록에 평문이 남지 않게 하고, 비밀번호 관리자에 저장합니다.
+
+```sh
+ssh -t <server> 'sudo docker compose -p aitube-prod -f /opt/aitube/compose.prod.yaml --env-file /opt/aitube/.env.prod exec postgres psql -U aitube -d aitube'
+```
+
+① 역할(이미 있으면 통과)과 로그인:
+
+```sql
+DO $$ BEGIN CREATE ROLE aitube_admin NOLOGIN; EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+ALTER ROLE aitube_admin LOGIN;
+\password aitube_admin
+```
+
+② 권한 블록(새 서버에서 이전 덤프를 복원한 뒤에도 이 블록을 다시 실행해 권한을 맞춥니다, 8.6):
+
+```sql
+GRANT CONNECT ON DATABASE aitube TO aitube_admin;
+-- 앱 스키마(마이그레이션이 만드는 catalog·discovery·pipeline. public에는 확장만 있고, drizzle 이력은 주지 않는다)
+GRANT USAGE ON SCHEMA catalog, discovery, pipeline TO aitube_admin;
+GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA catalog, discovery, pipeline TO aitube_admin;
+GRANT USAGE, SELECT, UPDATE ON ALL SEQUENCES IN SCHEMA catalog, discovery, pipeline TO aitube_admin;
+-- 이후 마이그레이션(aitube가 만드는 스키마·테이블·시퀀스)에도 자동으로 같은 권한
+ALTER DEFAULT PRIVILEGES FOR ROLE aitube GRANT USAGE ON SCHEMAS TO aitube_admin;
+ALTER DEFAULT PRIVILEGES FOR ROLE aitube GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO aitube_admin;
+ALTER DEFAULT PRIVILEGES FOR ROLE aitube GRANT USAGE, SELECT, UPDATE ON SEQUENCES TO aitube_admin;
+```
+
+앱 스키마의 테이블·스키마 생성, `ALTER`·`DROP`·`TRUNCATE`, `drizzle` 이력 접근은 거부됩니다. `CREATE TEMP TABLE`(세션이 끝나면 사라지는 임시 테이블)은 PostgreSQL 기본 권한(PUBLIC의 TEMP)으로 허용되며 앱 스키마에는 영향이 없습니다.
+
+이 계정의 권한은 백업 덤프에 들어가지만 역할 자체는 들어가지 않습니다. 그래서 복원 점검 스크립트(8.5)와 새 서버 복원(8.6)은 `pg_restore` 전에 `aitube_admin`을 `NOLOGIN`으로 먼저 만들고, 8.6은 복원 뒤 ②를 다시 실행합니다(계정 도입 전 덤프에는 권한이 없음).
+
+**DataGrip 연결**: Data Source → PostgreSQL.
+
+- General: Host `127.0.0.1`, Port `5432`, Database `aitube`, User `aitube_admin`, 비밀번호는 위에서 정한 값.
+- SSH/SSL → Use SSH tunnel: Host `<server>`(tailnet 이름), Port 22, User `ubuntu`. Tailscale SSH는 tailnet 정책(7절)으로 인증하므로 서버에 등록할 키가 없습니다. Auth type은 `OpenSSH config and authentication agent`를 고르고, 먼저 터미널에서 `ssh ubuntu@<server>`가 되는지 확인합니다(정책이 재확인 `check`면 브라우저 인증 뒤 다시 연결).
+- 운영 연결 권장: 이름·색을 `PROD`·빨강으로, 트랜잭션 모드 **Manual**(직접 commit). 관리자 화면이나 CLI에 있는 기능(분류 이력 수정, `jobs:retry` 등)은 그쪽을 먼저 씁니다. 큰 수정 전에는 서버에서 `sudo systemctl start aitube-pg-backup.service`로 백업을 한 번 돌립니다.
+
+**폐기**: 로그인만 막으려면 `ALTER ROLE aitube_admin NOLOGIN;`. 계정을 지우려면 권한부터 회수합니다.
+
+```sql
+REASSIGN OWNED BY aitube_admin TO aitube;
+DROP OWNED BY aitube_admin;   -- 이 DB의 권한·기본 권한 회수
+DROP ROLE aitube_admin;
+```
 
 ### 복구 순서
 
-새 서버: 1(AWS, 탄력적 IP를 옮겨 붙임) → 2(bootstrap·`tailscale up`) → 3(파일 3개와 init SQL) → 4(이미지) → 8(IAM 역할, 8.3 ①·②, 8.6 Postgres 복원) → 5(기동) → 8.3 ③·④(수동 백업 확인 뒤 timer) → 6(`tailscale serve`) → 7(정책 확인, 보안 그룹 22 삭제).
+새 서버: 1(AWS, 탄력적 IP를 옮겨 붙임) → 2(bootstrap·`tailscale up`) → 3(파일 3개와 init SQL) → 8(IAM 역할, 8.3 ①·②, 8.6: postgres만 기동·복원·행 수 확인·② 권한 블록) → 4(`infra/deploy.sh`: 이미지·파일·전체 기동 1회·확인) → 8.3 ③·④(수동 백업 확인 뒤 timer) → 6(`tailscale serve`) → 7(정책 확인, 보안 그룹 22 삭제) → 「운영 워커 연결」·「DB 직접 접속」(복원했으면 `aitube_admin` 역할·권한은 8.6에서 준비됐으니 `LOGIN`·비밀번호만 정함).
 
 ## 확장(vector, pg_trgm)
 

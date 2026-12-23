@@ -68,8 +68,8 @@ npm run -w @aitube/worker test:engine -- test/engine/yt2script-summary.engine.te
 
 1. 도구 확인(PATH): `node --version`(루트 `package.json` `engines.node` 범위), `yt-dlp --version`, `ffmpeg -version`, `whisper-cli --help`, `ollama list`(요약 모델이 있어야 함). `where.exe yt-dlp`처럼 각 도구가 PATH의 `.exe`로 잡혀야 한다(자식은 `.cmd`·`.bat` 래퍼를 찾지 못한다).
 2. 빌드(저장소 루트): `npm ci`(yt2script가 GitHub 의존성이라 `git`이 PATH에 있어야 한다) 후 `npm run -w @aitube/worker build`
-3. 워커 등록(Mac, api DB가 있는 곳): `npm run -w @aitube/api build` 후 `node --env-file-if-exists=.env.local apps/api/dist/cli.js worker:register <워커ID>`(예: `pc-win`). 출력된 토큰은 한 번만 보이므로 PC env 파일의 `WORKER_TOKEN`에 옮긴다. 기기마다 다른 워커 ID를 쓴다.
-4. Tailscale 연결(Mac에서): Redis·api는 `127.0.0.1` 바인딩을 그대로 두고 tailnet에만 전달한다.
+3. 워커 등록: **운영**은 서버 api 컨테이너에서 등록한다([`infra/README.md`](../../infra/README.md) 「운영 워커 연결」 1단계). **로컬 개발 스택**은 Mac에서 `npm run -w @aitube/api build` 후 `node --env-file-if-exists=.env.local apps/api/dist/cli.js worker:register <워커ID>`(예: `pc-win`). 출력된 토큰은 한 번만 보이므로 PC env 파일의 `WORKER_TOKEN`에 옮긴다. 기기마다 다른 워커 ID를 쓴다.
+4. Tailscale 연결 — **로컬 개발 스택용**(Mac에서 띄운 로컬 Redis·api에 PC를 붙일 때만). 운영은 이 단계를 하지 않고 서버 tailnet 주소로 붙는다([`infra/README.md`](../../infra/README.md) 「운영 워커 연결」). Redis·api는 `127.0.0.1` 바인딩을 그대로 두고 tailnet에만 전달한다.
 
    ```sh
    tailscale serve --bg --tcp 6379 tcp://127.0.0.1:6379
@@ -78,7 +78,7 @@ npm run -w @aitube/worker test:engine -- test/engine/yt2script-summary.engine.te
    tailscale ip -4               # Mac의 tailnet 주소(또는 MagicDNS 이름)
    ```
 
-   `--tcp`·`--bg`·`status`·`reset`은 Tailscale CLI 도움말(`tailscale serve --help`)로 확인했다. 대상 형식 `tcp://127.0.0.1:<포트>`는 Tailscale 문서 예시(`tcp://localhost:22`) 형식이다. 끌 때는 `tailscale serve reset`(이 기기의 serve 설정 전부 삭제)을 쓴다. 포트 하나만 끄는 `tailscale serve --tcp 6379 off`는 확인 필요. Redis 비밀번호는 배포 단계에서 더한다(그때까지 tailnet 기기 누구나 Redis에 닿는다).
+   `--tcp`·`--bg`·`status`·`reset`은 Tailscale CLI 도움말(`tailscale serve --help`)로 확인했다. 대상 형식 `tcp://127.0.0.1:<포트>`는 Tailscale 문서 예시(`tcp://localhost:22`) 형식이다. 끌 때는 `tailscale serve reset`(이 기기의 serve 설정 전부 삭제)을 쓴다. 포트 하나만 끄는 `tailscale serve --tcp 6379 off`는 확인 필요. 로컬 개발 Redis에는 비밀번호가 없어 이 전달을 켜 둔 동안 tailnet 기기 누구나 닿는다(쓰지 않을 때는 끈다). 운영 Redis는 비밀번호가 있다.
 5. env 파일: `%USERPROFILE%\.config\aitube-worker\env`(기본 위치)에 다음을 둔다. 경로는 모두 절대 경로다. 워커는 Windows에서 권한을 자동 검사하지 않으므로(권한 비트 없음) 실제 ACL을 직접 확인해 워커 실행 계정·SYSTEM·Administrators만 남긴다. 실제 권한은 상속과 파일의 명시 권한에 따르므로, 기존 파일을 다시 쓰거나 `WORKER_ENV_FILE`로 프로필 밖(공유 폴더 등)에 두면 다른 계정이 토큰을 읽을 수 있다. 가장 단순한 순서는 **토큰을 넣기 전 빈 파일에 ACL부터 적용**하고, 세 주체만 남은 것을 확인한 뒤 내용을 쓰는 것이다. 파일이 이미 있으면 새로 만들지 않고 내용을 그대로 둔 채 아래의 ACL 적용·조회·제거부터 한다. `WORKER_ENV_FILE`을 쓰면 `$envFile`을 그 실제 경로로 바꿔 같은 절차를 한다.
 
    ```powershell
@@ -93,14 +93,18 @@ npm run -w @aitube/worker test:engine -- test/engine/yt2script-summary.engine.te
    icacls $envFile                       # 세 주체만 남은 것을 확인한 뒤에 아래 내용(토큰)을 기록한다
    ```
 
+   운영(서버에 붙을 때):
+
    ```text
-   AITUBE_API_URL=http://<Mac의 tailnet 주소>:3001/
-   REDIS_URL=redis://<Mac의 tailnet 주소>:6379
-   WORKER_TOKEN=<3에서 받은 토큰>
+   AITUBE_API_URL=http://<server-tailnet-ip>:3001/
+   REDIS_URL=redis://:<redis-password>@<server-tailnet-ip>:6379
+   WORKER_TOKEN=<3에서 서버에 등록해 받은 토큰>
    WORKER_SCRATCH_ROOT=C:\aitube-worker\scratch
    WORKER_WHISPER_MODELS_DIR=C:\<ggml-large-v3.bin이 있는 폴더>
    WORKER_SUMMARY_CONTEXT_LENGTH=98304
    ```
+
+   로컬 개발(4의 Mac 전달에 붙을 때)은 주소만 `http://<Mac의 tailnet 주소>:3001/`·`redis://<Mac의 tailnet 주소>:6379`(비밀번호 없음)로, 토큰은 로컬 DB에서 등록한 것으로 바꾼다. 두 용도를 한 PC에서 오가면 파일을 따로 두고 `WORKER_ENV_FILE`로 고른다(위 ACL 절차는 파일마다). Redis 비밀번호의 URL 예약 문자 인코딩은 [`infra/README.md`](../../infra/README.md) 「운영 워커 연결」 6단계.
 
    선택: `WORKER_AUDIO_CACHE_DIR`(기본 `%LOCALAPPDATA%\aitube-worker\audio`).
 6. 실행(저장소 루트): `node apps\worker\dist\main.js`. `npm start`는 빌드를 다시 하고 Ctrl+C 때 npm이 "일괄 작업을 끝내시겠습니까" 확인을 끼워 넣으므로 쓰지 않는다. 로그는 이 콘솔에 나온다(파일로 남기려면 `node apps\worker\dist\main.js *> worker.log`).

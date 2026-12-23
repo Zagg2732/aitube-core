@@ -1,6 +1,6 @@
 # aitube 운영 서버 안내판
 
-> **이 파일은 배포 때 덮어씁니다. 서버에서 고치지 마세요.** 원본은 저장소 `infra/server/README.server.md`이고, Mac의 `infra/deploy.sh`가 `/opt/aitube/README.md`로 올립니다.
+> **이 파일은 배포 때 덮어씁니다. 서버에서 고치지 마세요.** 원본은 저장소 `infra/server/README.server.md`이고, 자동 배포(GitHub Actions) 또는 Mac의 비상용 `infra/deploy.sh`가 `/opt/aitube/README.md`로 올립니다.
 > 자세한 절차는 저장소 `infra/README.md`(「운영 서버 구성」·「배포·되돌리기」·「운영 워커 연결」·「DB 직접 접속」)에 있습니다. 여기에는 실제 값을 적지 않습니다. 현재 값은 아래 확인 명령으로 봅니다.
 
 ## 무엇이 어디에
@@ -13,6 +13,8 @@
 | `/opt/aitube/postgres/init/001-extensions.sql`                | 새 Postgres 볼륨 최초 기동 때 확장(vector·pg_trgm) 생성. 배포 때 덮어씀                     |
 | `/opt/aitube/.env.prod` (600)                                 | **비밀과 설정.** 배포는 `AITUBE_IMAGE_TAG=` 한 줄만 바꿉니다. 내용을 출력·복사하지 않습니다 |
 | `/opt/aitube/backup/`                                         | Postgres 백업·복원 점검 스크립트                                                            |
+| `/usr/local/sbin/aitube-deploy`·`aitube-deploy-shell`         | 서버 배포 스크립트·`deploy` 사용자 제한 셸(root 소유). 배포가 바꾸지 않음                   |
+| `/etc/sudoers.d/aitube-deploy`, 사용자 `deploy`               | 자동 배포 전용. `deploy`는 서버 배포 스크립트 하나만 root로 실행                            |
 | `/etc/systemd/system/aitube-pg-backup.{service,timer}`        | 매일 서울 03:30 기준 Postgres → S3 백업                                                     |
 | Docker 볼륨 `aitube-prod_pg-data`·`_redis-data`·`_mongo-data` | DB 데이터. **`down -v` 금지**                                                               |
 | Docker 볼륨 `aitube-prod_caddy-data`·`_caddy-config`          | 인증서·ACME 계정. 지우면 재발급(발급 한도 위험)                                             |
@@ -57,7 +59,7 @@ sudo /opt/aitube/backup/aitube-pg-restore-check.sh      # S3 최신 백업을 �
 
 ## 배포·되돌리기
 
-서버에서 빌드하거나 태그를 손으로 바꾸지 않습니다. Mac 저장소 루트에서 합니다.
+서버에서 빌드하거나 태그를 손으로 바꾸지 않습니다. 평소에는 `master` push가 GitHub Actions 「Deploy」로 자동 배포하고, 되돌리기는 Actions 「Rollback」(입력: 태그)입니다. 실행 기록과 실패 원인은 Actions 화면에 있습니다. 아래 Mac 명령은 비상용입니다(저장소 루트).
 
 ```sh
 AITUBE_DEPLOY_HOST=<server> AITUBE_DEPLOY_DOMAIN=<domain> infra/deploy.sh                    # 커밋된 HEAD 배포

@@ -1,0 +1,69 @@
+# 서버 단계(자동 배포·롤백 공용, workflow_call 전용). Tailscale(OAuth 클라이언트, 태그 tag:ci, 임시 노드)로 tailnet에 들어가
+# deploy 사용자로 Tailscale SSH 한 번 → 서버 제한 셸이 sudo로 서버 배포 스크립트(aitube-deploy <모드> <태그>)만 실행한다.
+# 끝나면 러너에서 공개 사이트 / 200, /admin 404를 확인한다. 자동 롤백은 하지 않는다(실패는 잡 실패와 GitHub 알림).
+# 서버 주소는 비밀(로그에 가려짐), 공개 도메인은 변수다. 실제 값은 저장소에 쓰지 않는다(infra/README.md 「자동 배포」).
+name: Server deploy
+
+on:
+  workflow_call:
+    inputs:
+      mode:
+        description: deploy 또는 rollback
+        required: true
+        type: string
+      tag:
+        description: 커밋 해시 12자
+        required: true
+        type: string
+    secrets:
+      TS_OAUTH_CLIENT_ID:
+        required: true
+      TS_OAUTH_SECRET:
+        required: true
+      AITUBE_DEPLOY_HOST:
+        required: true
+
+permissions: {}
+
+jobs:
+  server:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: 입력 확인
+        env:
+          MODE: ${{ inputs.mode }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          [[ "$MODE" =~ ^(deploy|rollback)$ ]] || { echo "모드는 deploy|rollback: $MODE" >&2; exit 1; }
+          [[ "$TAG" =~ ^[0-9a-f]{12}$ ]] || { echo "태그는 커밋 해시 12자(소문자 16진수): $TAG" >&2; exit 1; }
+
+      - name: Tailscale 접속(tag:ci, 임시 노드)
+        uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4.4.0
+        with:
+          version: 1.106.8
+          oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+          oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
+          tags: tag:ci
+
+      - name: 서버 배포 스크립트 실행
+        env:
+          HOST: ${{ secrets.AITUBE_DEPLOY_HOST }}
+          MODE: ${{ inputs.mode }}
+          TAG: ${{ inputs.tag }}
+        # 러너는 매번 새로 만들어져 known_hosts가 없다. 연결은 tailnet(WireGuard, 노드 신원)으로만 가므로 처음 본 호스트 키를 받는다
+        run: ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new "deploy@$HOST" "$MODE $TAG"
+
+      - name: 공개 사이트 확인
+        env:
+          DOMAIN: ${{ vars.AITUBE_PUBLIC_DOMAIN }}
+        # 연결 실패는 curl이 000을 출력하므로 종료 코드 대신 상태 코드로만 판정한다(infra/deploy.sh와 같은 기준)
+        run: |
+          [ -n "$DOMAIN" ] || { echo "저장소 변수 AITUBE_PUBLIC_DOMAIN이 없습니다." >&2; exit 1; }
+          root=$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 "https://$DOMAIN/" || true)
+          admin=$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 "https://$DOMAIN/admin" || true)
+          echo "/ → $root, /admin → $admin"
+          if [ "$root" != 200 ] || [ "$admin" != 404 ]; then
+            echo "공개 확인 실패: / 는 200, /admin 은 404여야 합니다. 되돌리기는 「Rollback」 워크플로(서버 단계 출력의 이전 태그)." >&2
+            exit 1
+          fi

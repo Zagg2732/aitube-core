@@ -370,7 +370,7 @@ echo '복원 성공: 위 행 수를 확인한 뒤에만 4단계 배포'
 
 ### 배포·되돌리기
 
-Mac, 저장소 루트에서 실행합니다. 서버 주소와 도메인은 환경 변수로 넘깁니다(저장소에 쓰지 않음).
+평소 배포는 아래 「[자동 배포 (GitHub Actions)](#자동-배포-github-actions)」입니다. 이 스크립트는 비상용(자동 배포를 쓸 수 없을 때)이고 서버 단계는 같습니다(차이는 그 절). Mac, 저장소 루트에서 실행합니다. 서버 주소와 도메인은 환경 변수로 넘깁니다(저장소에 쓰지 않음).
 
 ```sh
 AITUBE_DEPLOY_HOST=<server> AITUBE_DEPLOY_DOMAIN=<domain> infra/deploy.sh                  # 커밋된 HEAD 배포
@@ -395,6 +395,95 @@ AITUBE_DEPLOY_HOST=<server> AITUBE_DEPLOY_DOMAIN=<domain> infra/deploy.sh rollba
 
 - `.env.prod`의 다른 값(비밀번호·도메인 등)은 배포가 바꾸지 않습니다. 서버에서 직접 고친 뒤 `docker compose … up -d --wait`를 합니다(5의 수동 기동).
 - 백업 스크립트·systemd 유닛(8절)은 배포에 넣지 않았습니다. 설치 순서(수동 백업 성공 뒤 timer, 새 서버는 복원 뒤)가 배포와 다르고 거의 바뀌지 않으므로, 고쳤을 때만 8.3의 ①을 다시 실행합니다.
+
+### 자동 배포 (GitHub Actions)
+
+평소 배포는 이 경로입니다. `master`에 push하면 CI를 통과한 커밋만 서버에 배포합니다. 위 `infra/deploy.sh`는 비상용(자동 배포를 쓸 수 없을 때)으로 남겨 두고 동작은 바꾸지 않았습니다. 저장소에는 실제 서버 주소·도메인·tailnet 이름을 쓰지 않고, GitHub 저장소 Secrets/Variables에 둡니다.
+
+**워크플로** (`.github/workflows/`)
+
+| 파일                | 트리거                                 | 하는 일                                                                                                                                                                               |
+| ------------------- | -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `deploy.yml`        | `push` `master`                        | ① `ci.yml`(verify·verify:db)을 게이트로 부름 → ② arm64 러너에서 api·web·admin 이미지와 서버 파일 묶음을 빌드해 GHCR에 push(태그 = 커밋 해시 12자) → ③ `server-deploy.yml`로 서버 배포 |
+| `rollback.yml`      | 수동(`workflow_dispatch`, 입력 태그)   | 빌드 없이 `server-deploy.yml`로 `rollback <태그>`                                                                                                                                     |
+| `server-deploy.yml` | `workflow_call`(위 둘만 부름)          | Tailscale(OAuth, `tag:ci`, 임시 노드) → `ssh deploy@<서버>`로 `<모드> <태그>` 한 줄 → 러너에서 `https://<domain>/` 200·`/admin` 404 확인                                              |
+| `ci.yml`            | `push`(master 제외)·PR·`workflow_call` | 기존 CI. master push에서는 `deploy.yml`이 불러 한 번만 돈다                                                                                                                           |
+
+- 배포·롤백은 같은 동시성 그룹(`production-deploy`)이라 한 번에 하나만 돌고, 진행 중인 것은 취소하지 않습니다(다음 실행이 기다림, 기다리는 실행이 여럿이면 마지막 것만 남음).
+- 권한: 워크플로 기본 `permissions: {}`. `packages: write`는 이미지를 올리는 `build` 잡에만, `contents: read`는 CI와 checkout에만 줍니다. 포크 PR에서는 배포가 돌지 않습니다(`push`·`workflow_dispatch`만).
+- 자동 롤백은 없습니다. 실패하면 잡이 실패하고 GitHub가 알립니다.
+- 자동 배포(Deploy·Rollback)가 진행 중일 때 Mac 비상 배포(`infra/deploy.sh`)를 함께 돌리지 않습니다. GitHub 동시성 그룹은 Mac 실행을 막지 못합니다. 준비 폴더는 서로 다르지만(자동은 실행마다 새 폴더) 둘 다 같은 서버 파일·태그 줄을 바꿉니다.
+
+**서버 쪽 권한 경계**
+
+- `deploy` 사용자의 로그인 셸은 제한 셸 `/usr/local/sbin/aitube-deploy-shell`입니다. 원격 명령이 정확히 `deploy <태그>`·`rollback <태그>`일 때만 `sudo -n /usr/local/sbin/aitube-deploy <모드> <태그>`를 실행하고, 대화형 로그인과 그 밖의 명령은 거절합니다.
+- sudoers(`/etc/sudoers.d/aitube-deploy`)는 `deploy ALL=(root) NOPASSWD: /usr/local/sbin/aitube-deploy` 한 줄입니다. 스크립트 둘 다 root 소유 0755이고, 서버 배포 스크립트가 모드와 태그(`^[0-9a-f]{12}$`)를 다시 검증합니다.
+- **서버 파일은 호출자가 보내지 않습니다.** CI가 같은 커밋으로 만든 파일 묶음 이미지(`aitube-deploy-files:<태그>`, `server/deploy-files.Dockerfile`: compose·Caddyfile·init SQL·안내판만)를 서버 스크립트가 GHCR에서 받아 꺼냅니다. 그래서 `deploy`로 들어온 쪽은 GHCR에 이미 올라간 커밋 중 하나를 고를 수만 있고, `/opt/aitube`에 임의 내용을 쓸 수 없습니다.
+- 서버 배포 스크립트(`server/aitube-deploy.sh`)의 서버 단계는 `infra/deploy.sh`와 같습니다: 이미지 확인(없으면 GHCR 공개 이미지를 받아 `aitube-<app>:<태그>` 이름만 남김) → (deploy만) 파일 묶음을 root 전용 준비 폴더에 꺼내 내용 덮어쓰기 → `AITUBE_IMAGE_TAG=` 한 줄 교체 → `up -d --wait` → `caddy reload` → 상시 서비스 healthy 확인 → 저장소별 3태그 정리(현재·직전 보존). 차이는 정리 시점 하나입니다. 공개 확인은 러너가 하므로, 정리가 공개 확인 전에 일어납니다(직전 태그는 항상 남아 되돌리기에는 지장이 없음).
+- 서버 배포 스크립트와 제한 셸은 배포가 바꾸지 않습니다. 고쳤으면 아래 ③을 다시 실행해 설치합니다.
+
+**사용자 1회 설정**
+
+① **tailnet 정책**(먼저 저장): 7절 정책에 `tag:ci`를 더합니다. 아래는 바뀌는 키만 보인 예시이고, 기존 `groups`를 비롯한 나머지 키와 관리자·워커 규칙은 그대로 둡니다. `ssh` 규칙의 action은 `accept`여야 합니다(`check`는 사람 재인증이 필요해 러너가 멈춤).
+
+```json
+{
+  "tagOwners": {
+    "tag:aitube-server": ["group:aitube-admins"],
+    "tag:aitube-worker": ["group:aitube-admins"],
+    "tag:ci": ["group:aitube-admins"]
+  },
+  "acls": [
+    { "action": "accept", "src": ["group:aitube-admins"], "dst": ["tag:aitube-server:22,8443"] },
+    { "action": "accept", "src": ["tag:aitube-worker"], "dst": ["tag:aitube-server:6379,3001"] },
+    { "action": "accept", "src": ["tag:ci"], "dst": ["tag:aitube-server:22"] }
+  ],
+  "ssh": [
+    {
+      "action": "accept",
+      "src": ["group:aitube-admins"],
+      "dst": ["tag:aitube-server"],
+      "users": ["ubuntu", "root"]
+    },
+    { "action": "accept", "src": ["tag:ci"], "dst": ["tag:aitube-server"], "users": ["deploy"] }
+  ]
+}
+```
+
+② **Tailscale OAuth 클라이언트**(①을 저장한 뒤: `tag:ci`가 `tagOwners`에 있어야 클라이언트에 그 태그를 고를 수 있음): tailnet 관리 콘솔 → Settings → OAuth clients에서 `auth_keys`(쓰기) scope와 태그 `tag:ci`로 만듭니다(워크플로의 `tailscale/github-action` v4.4.0 기준). 값은 ④의 Secrets에만 넣습니다.
+
+③ **서버 준비**(멱등, 스크립트를 고쳤을 때도 같은 명령): Mac 저장소 루트에서 세 파일을 서버 운영자 홈의 새 0700 폴더로 보내 root로 실행합니다(공유 `/tmp`의 고정 경로는 다른 사용자가 미리 만들어 둘 수 있어 쓰지 않음). 그다음 서버 `.env.prod`에 `AITUBE_IMAGE_REGISTRY=ghcr.io/<owner 소문자>` 줄을 넣습니다(`infra/.env.prod.example`).
+
+```sh
+ssh <server> 'rm -rf ~/aitube-deploy-setup && install -d -m 700 ~/aitube-deploy-setup'
+for f in aitube-deploy.sh aitube-deploy-shell.sh setup-deploy-user.sh; do
+  ssh <server> "cat > ~/aitube-deploy-setup/$f" < infra/server/$f
+done
+ssh <server> 'sudo bash ~/aitube-deploy-setup/setup-deploy-user.sh && rm -rf ~/aitube-deploy-setup'
+```
+
+④ **GitHub 저장소 설정**(Settings → Secrets and variables → Actions):
+
+| 종류     | 이름                   | 값의 출처                                                                    |
+| -------- | ---------------------- | ---------------------------------------------------------------------------- |
+| Secret   | `TS_OAUTH_CLIENT_ID`   | ②의 OAuth 클라이언트 ID                                                      |
+| Secret   | `TS_OAUTH_SECRET`      | ②의 OAuth 클라이언트 비밀                                                    |
+| Secret   | `AITUBE_DEPLOY_HOST`   | 서버의 tailnet 이름(MagicDNS). Secret이라 공개 저장소의 실행 로그에서 가려짐 |
+| Variable | `AITUBE_PUBLIC_DOMAIN` | 공개 도메인(caddy `AITUBE_DOMAIN`과 같은 값)                                 |
+
+⑤ **GHCR 패키지 공개**: 첫 push로 생기는 패키지 4개(`aitube-api`·`aitube-web`·`aitube-admin`·`aitube-deploy-files`)는 기본이 비공개라, 첫 배포는 서버가 이미지를 받지 못해 서버 단계에서 실패합니다. 이때 서버는 아무것도 바꾸지 않습니다(이미지를 확인한 뒤에 태그를 바꿈). GitHub → 프로필(또는 조직) → Packages → 각 패키지 → Package settings → Change visibility → Public으로 바꾼 뒤 실패한 실행에서 「Re-run failed jobs」를 누릅니다. 한 번 공개하면 이후 태그도 공개입니다.
+
+⑥ **롤백**: Actions → 「Rollback」 → Run workflow → 태그(커밋 해시 12자) 입력. 되돌릴 태그는 **첫 실패** 로그의 서버 단계 출력에 나온 이전 태그를 씁니다(같은 태그로 다시 실행한 로그에는 이전 태그가 이미 실패한 태그로 찍힘). 서버에 그 태그가 없으면 GHCR에서 받고, 거기에도 없으면 아무것도 바꾸지 않고 실패합니다. 이미지 태그만 되돌리고 서버 파일은 되돌리지 않습니다. migrate가 DB를 바꿨으면 이전 이미지가 새 스키마와 맞는지 먼저 판단합니다(위 「배포·되돌리기」와 같은 주의).
+
+⑦ **실패 때 볼 곳**: Actions 실행 화면에서 실패한 단계를 봅니다.
+
+- `ci` 실패: 코드 문제이고 배포하지 않습니다.
+- `build` 실패: 이미지 빌드·push 문제이고 서버는 그대로입니다.
+- 「서버 배포 스크립트 실행」 실패: 출력의 `==>` 단계, `비정상: <서비스>`, 실패 안내(서버 파일·태그가 바뀌었는지와 되돌릴 태그)를 봅니다. 서버에서 확인합니다: `sudo docker compose -p aitube-prod -f /opt/aitube/compose.prod.yaml --env-file /opt/aitube/.env.prod ps -a`, `logs <서비스>`.
+- 「공개 사이트 확인」 실패: caddy·DNS·인증서를 봅니다(5절).
+- Tailscale 단계 실패: OAuth 클라이언트·태그·정책(①②)을 봅니다.
+
+⑧ **액션 버전 올리기**: 워크플로의 `uses:`는 커밋 SHA와 버전 주석(`# vX.Y.Z`)으로 고정돼 있습니다. 올릴 때는 `git ls-remote https://github.com/<액션> refs/tags/<버전>`의 SHA로 바꾸고 주석도 고칩니다(Tailscale 액션의 `version` 입력은 설치할 Tailscale 버전).
 
 ### 운영 워커 연결
 
@@ -477,7 +566,7 @@ DROP ROLE aitube_admin;
 
 ### 복구 순서
 
-새 서버: 1(AWS, 탄력적 IP를 옮겨 붙임) → 2(bootstrap·`tailscale up`) → 3(파일 3개와 init SQL) → 8(IAM 역할, 8.3 ①·②, 8.6: postgres만 기동·복원·행 수 확인·② 권한 블록) → 4(`infra/deploy.sh`: 이미지·파일·전체 기동 1회·확인) → 8.3 ③·④(수동 백업 확인 뒤 timer) → 6(`tailscale serve`) → 7(정책 확인, 보안 그룹 22 삭제) → 「운영 워커 연결」·「DB 직접 접속」(복원했으면 `aitube_admin` 역할·권한은 8.6에서 준비됐으니 `LOGIN`·비밀번호만 정함).
+새 서버: 1(AWS, 탄력적 IP를 옮겨 붙임) → 2(bootstrap·`tailscale up`) → 3(파일 3개와 init SQL) → 8(IAM 역할, 8.3 ①·②, 8.6: postgres만 기동·복원·행 수 확인·② 권한 블록) → 4(`infra/deploy.sh`: 이미지·파일·전체 기동 1회·확인. 자동 배포를 쓰면 대신 「자동 배포」 ③(서버 준비) 뒤 Actions에서 마지막 Deploy 실행을 다시 돌림) → 8.3 ③·④(수동 백업 확인 뒤 timer) → 6(`tailscale serve`) → 7(정책 확인, 보안 그룹 22 삭제) → 「운영 워커 연결」·「DB 직접 접속」(복원했으면 `aitube_admin` 역할·권한은 8.6에서 준비됐으니 `LOGIN`·비밀번호만 정함).
 
 ## 확장(vector, pg_trgm)
 

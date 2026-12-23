@@ -1,0 +1,78 @@
+# master push 자동 배포. CI(ci.yml의 verify·verify:db)를 통과한 커밋만 arm64 러너에서 이미지 3개(api·web·admin)와
+# 서버 파일 묶음을 빌드해 GHCR(공개 패키지)에 올리고, 서버 단계(server-deploy.yml)로 배포한다. 태그 = 커밋 해시 12자.
+# 배포는 한 번에 하나(롤백 워크플로와 같은 그룹). 진행 중인 배포는 취소하지 않고 다음 실행이 기다린다.
+# 포크 PR에서는 돌지 않는다(push·master만). 설정은 infra/README.md 「자동 배포 (GitHub Actions)」.
+name: Deploy
+
+on:
+  push:
+    branches: [ master ]
+
+permissions: {}
+
+concurrency:
+  group: production-deploy
+  cancel-in-progress: false
+
+jobs:
+  ci:
+    uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: read
+
+  build:
+    needs: ci
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: 태그·레지스트리
+        id: tag
+        run: |
+          echo "tag=${GITHUB_SHA::12}" >>"$GITHUB_OUTPUT"
+          echo "registry=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}" >>"$GITHUB_OUTPUT"
+
+      - name: GHCR 로그인
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: echo "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+
+      - name: 이미지 빌드·push(api·web·admin·서버 파일 묶음)
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+          REGISTRY: ${{ steps.tag.outputs.registry }}
+        # source 라벨로 패키지를 이 저장소에 연결한다(저장소 권한을 따르고 GITHUB_TOKEN으로 다음 push가 된다)
+        run: |
+          source_label="org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          for app in api web admin; do
+            docker build --label "$source_label" -f "apps/$app/Dockerfile" -t "$REGISTRY/aitube-$app:$TAG" .
+          done
+          docker build --label "$source_label" -f infra/server/deploy-files.Dockerfile \
+            -t "$REGISTRY/aitube-deploy-files:$TAG" infra
+          for image in aitube-api aitube-web aitube-admin aitube-deploy-files; do
+            docker push "$REGISTRY/$image:$TAG"
+          done
+
+      - name: GHCR 로그아웃
+        if: always()
+        run: docker logout ghcr.io
+
+  deploy:
+    needs: build
+    permissions: {}
+    uses: ./.github/workflows/server-deploy.yml
+    with:
+      mode: deploy
+      tag: ${{ needs.build.outputs.tag }}
+    secrets:
+      TS_OAUTH_CLIENT_ID: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+      TS_OAUTH_SECRET: ${{ secrets.TS_OAUTH_SECRET }}
+      AITUBE_DEPLOY_HOST: ${{ secrets.AITUBE_DEPLOY_HOST }}

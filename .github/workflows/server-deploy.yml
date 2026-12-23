@@ -41,7 +41,7 @@ jobs:
       - name: Tailscale 접속(tag:ci, 임시 노드)
         uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4.4.0
         with:
-          version: 1.106.8
+          version: 1.106.6
           oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
           oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
           tags: tag:ci

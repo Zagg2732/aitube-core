@@ -36,8 +36,8 @@
 ```sh
 dc() { sudo docker compose -p aitube-prod -f /opt/aitube/compose.prod.yaml --env-file /opt/aitube/.env.prod "$@"; }
 
-dc ps -a                                   # 상태(상시 8개 healthy, migrate는 Exited (0))
-dc logs --tail 100 -f api                  # 로그(api·jobs·web·admin·caddy·postgres·redis·mongo·migrate)
+dc ps -a                                   # 상태(상시 9개 healthy, migrate는 Exited (0). embedder 도입 전 릴리스로 되돌린 동안은 embedder 없이 8개)
+dc logs --tail 100 -f api                  # 로그(api·jobs·web·admin·embedder·caddy·postgres·redis·mongo·migrate)
 dc restart api                             # 한 서비스 재시작(설정 변경 반영은 restart가 아니라 dc up -d --wait)
 dc up -d --wait                            # 전체 기동(healthy까지 대기)
 sudo sed -n 's/^AITUBE_IMAGE_TAG=//p' /opt/aitube/.env.prod   # 현재 이미지 태그(이 줄만 본다)

@@ -10,3 +10,5 @@ next-env.d.ts
 # 로컬 에이전트 스킬
 .claude/skills/
 .agents/skills/
+# embedder 모델 파일(scripts/fetch-model.mjs가 고정 revision으로 받는다)
+apps/embedder/models/

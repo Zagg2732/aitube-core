@@ -1,4 +1,4 @@
-# 운영 Compose(EC2 t4g 1대, 메모리 한도는 2GB 예산): postgres·redis·mongo → migrate(1회) → api·jobs → web·admin → caddy.
+# 운영 Compose(EC2 t4g 1대, 메모리 한도는 2GB 예산): postgres·redis·mongo → migrate(1회) → api·jobs → web·admin → caddy. embedder는 의존 없이 따로 뜬다.
 # 실행: docker compose --env-file infra/.env.prod -f infra/compose.prod.yaml up -d --wait (저장소 루트)
 # - 비밀은 이 파일에 쓰지 않는다. infra/.env.prod(저장소에 없음)를 --env-file로 넘겨 치환하고,
 #   서비스마다 실제로 읽는 변수만 environment로 넘긴다(env_file은 파일 전체를 모든 컨테이너에 넣어 web에도 DB 비밀번호가 들어간다).
@@ -184,6 +184,31 @@ services:
       timeout: 3s
       retries: 3
       start_period: 10s
+
+  embedder:
+    image: aitube-embedder:${AITUBE_IMAGE_TAG:?AITUBE_IMAGE_TAG가 필요합니다}
+    restart: unless-stopped
+    logging: *logging
+    networks: [ internal ]
+    # 호스트 포트 없음: 내부 네트워크의 api만 embedder:3300으로 부른다(S-2·S-3에서 연결)
+    # 실측(apps/embedder/AGENTS.md 「측정」): 기동·32×480토큰 요청 최고 약 420MB(토크나이저 약 195MB + ONNX 세션 약 145MB).
+    # 힙 상한을 낮춰 기동 때 토크나이저 JSON 잔여물을 빨리 거둔다
+    mem_limit: 512m
+    environment:
+      NODE_OPTIONS: --max-old-space-size=192
+    healthcheck:
+      # 모델 로드가 끝나야 200
+      test:
+        [
+          CMD,
+          node,
+          -e,
+          "fetch('http://127.0.0.1:3300/health').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))",
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
 
   web:
     image: aitube-web:${AITUBE_IMAGE_TAG:?AITUBE_IMAGE_TAG가 필요합니다}

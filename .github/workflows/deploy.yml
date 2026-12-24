@@ -1,4 +1,4 @@
-# master push 자동 배포. CI(ci.yml의 verify·verify:db)를 통과한 커밋만 arm64 러너에서 이미지 3개(api·web·admin)와
+# master push 자동 배포. CI(ci.yml의 verify·verify:db)를 통과한 커밋만 arm64 러너에서 이미지 4개(api·web·admin·embedder)와
 # 서버 파일 묶음을 빌드해 GHCR(공개 패키지)에 올리고, 서버 단계(server-deploy.yml)로 배포한다. 태그 = 커밋 해시 12자.
 # 배포는 한 번에 하나(롤백 워크플로와 같은 그룹). 진행 중인 배포는 취소하지 않고 다음 실행이 기다린다.
 # 포크 PR에서는 돌지 않는다(push·master만). 설정은 infra/README.md 「자동 배포 (GitHub Actions)」.
@@ -45,19 +45,19 @@ jobs:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: echo "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
 
-      - name: 이미지 빌드·push(api·web·admin·서버 파일 묶음)
+      - name: 이미지 빌드·push(api·web·admin·embedder·서버 파일 묶음)
         env:
           TAG: ${{ steps.tag.outputs.tag }}
           REGISTRY: ${{ steps.tag.outputs.registry }}
         # source 라벨로 패키지를 이 저장소에 연결한다(저장소 권한을 따르고 GITHUB_TOKEN으로 다음 push가 된다)
         run: |
           source_label="org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
-          for app in api web admin; do
+          for app in api web admin embedder; do
             docker build --label "$source_label" -f "apps/$app/Dockerfile" -t "$REGISTRY/aitube-$app:$TAG" .
           done
           docker build --label "$source_label" -f infra/server/deploy-files.Dockerfile \
             -t "$REGISTRY/aitube-deploy-files:$TAG" infra
-          for image in aitube-api aitube-web aitube-admin aitube-deploy-files; do
+          for image in aitube-api aitube-web aitube-admin aitube-embedder aitube-deploy-files; do
             docker push "$REGISTRY/$image:$TAG"
           done
 

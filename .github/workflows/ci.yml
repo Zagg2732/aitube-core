@@ -25,6 +25,9 @@ jobs:
           node-version-file: .nvmrc
           cache: npm
       - run: npm ci
+        # onnxruntime-node(embedder)의 postinstall은 linux/x64에서 쓰지 않는 CUDA 라이브러리를 NuGet에서 받는다. CPU 바인딩은 패키지에 들어 있다
+        env:
+          ONNXRUNTIME_NODE_INSTALL: skip
       - run: npm run verify
 
   verify-db:
@@ -36,4 +39,7 @@ jobs:
           node-version-file: .nvmrc
           cache: npm
       - run: npm ci
+        # onnxruntime-node(embedder)의 postinstall은 linux/x64에서 쓰지 않는 CUDA 라이브러리를 NuGet에서 받는다. CPU 바인딩은 패키지에 들어 있다
+        env:
+          ONNXRUNTIME_NODE_INSTALL: skip
       - run: npm run verify:db

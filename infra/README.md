@@ -35,14 +35,15 @@ docker compose -f infra/compose.yaml down -v
 
 > ⚠️ `down -v`는 Postgres·Redis·MongoDB(YouTube 원본 응답 로그 포함) 데이터 볼륨을 **영구 삭제**합니다.
 
-## 배포 이미지 (api·web·admin)
+## 배포 이미지 (api·web·admin·embedder)
 
-빌드 컨텍스트는 저장소 루트이고, 베이스는 `.nvmrc`와 같은 `node:26.14.0-slim`입니다. 세 이미지 모두 `node` 사용자로 돌고, 설정은 컨테이너 환경변수로만 받습니다(`.env*`는 `.dockerignore`로 빌드 컨텍스트에서 뺍니다). 운영 서버(EC2 t4g)는 linux/arm64라 다른 아키텍처에서 빌드할 때는 `--platform linux/arm64`를 붙입니다.
+빌드 컨텍스트는 저장소 루트이고, 베이스는 `.nvmrc`와 같은 `node:26.14.0-slim`입니다. 네 이미지 모두 `node` 사용자로 돌고, 설정은 컨테이너 환경변수로만 받습니다(`.env*`는 `.dockerignore`로 빌드 컨텍스트에서 뺍니다). 운영 서버(EC2 t4g)는 linux/arm64라 다른 아키텍처에서 빌드할 때는 `--platform linux/arm64`를 붙입니다.
 
 ```sh
 docker build -f apps/api/Dockerfile -t aitube-api:local .
 docker build -f apps/web/Dockerfile -t aitube-web:local .
 docker build -f apps/admin/Dockerfile -t aitube-admin:local .
+docker build -f apps/embedder/Dockerfile -t aitube-embedder:local .   # 빌드 때 고정 revision 모델(약 135MB)을 Hugging Face에서 받는다
 
 docker run --rm -e ROLE=api  -e DATABASE_URL=… aitube-api:local                       # HTTP 서버(HOST=0.0.0.0, PORT 기본 3001)
 docker run --rm -e ROLE=jobs -e DATABASE_URL=… -e REDIS_URL=redis://… aitube-api:local # relay·예약 실행기(REDIS_URL 필수)
@@ -50,13 +51,14 @@ docker run --rm -e DATABASE_URL=… aitube-api:local node dist/cli.js db:migrate
 # 아래 `api`는 운영 Compose 네트워크의 api 서비스 이름을 전제로 한 값이다(단독 docker run에서는 닿지 않음)
 docker run --rm -e API_BASE_URL=http://api:3001 aitube-web:local                       # Next standalone(HOSTNAME=0.0.0.0, PORT=3000)
 docker run --rm -e API_BASE_URL=http://api:3001 aitube-admin:local                     # 관리자 Next standalone(HOSTNAME=0.0.0.0, PORT=3000)
+docker run --rm aitube-embedder:local                                                  # 임베딩 서버(HOST=0.0.0.0, PORT=3300, 모델 /models)
 ```
 
-api 이미지는 `apps/api/dist`와 `apps/api/drizzle`을 형제로 두고 작업 폴더가 `apps/api`입니다. web·admin 이미지는 요청 때 렌더하므로 빌드할 때 API가 없어도 됩니다. 포트 공개·healthcheck·네트워크는 운영 Compose에서 정합니다.
+api 이미지는 `apps/api/dist`와 `apps/api/drizzle`을 형제로 두고 작업 폴더가 `apps/api`입니다. web·admin 이미지는 요청 때 렌더하므로 빌드할 때 API가 없어도 됩니다. embedder 이미지는 모델을 이미지 안에 담고 실행 중에는 받지 않습니다(`apps/embedder/AGENTS.md`). 포트 공개·healthcheck·네트워크는 운영 Compose에서 정합니다.
 
 ## 운영 Compose (`compose.prod.yaml`)
 
-EC2 한 대(현재 t4g.small 2GB, 필요하면 t4g.medium 4GB로 상향. 서비스 메모리 한도는 아래 2GB 예산)에서 Compose 프로젝트 `aitube-prod`로 postgres·redis·mongo·migrate·api·jobs·web·admin·caddy를 띄웁니다. 로컬 개발용 `compose.yaml`과는 따로 씁니다. 이미지는 빌드하지 않고 `aitube-api:${AITUBE_IMAGE_TAG}`·`aitube-web:${AITUBE_IMAGE_TAG}`·`aitube-admin:${AITUBE_IMAGE_TAG}`를 씁니다(서버로 옮기는 방식은 아래 「운영 서버 구성」).
+EC2 한 대(현재 t4g.small 2GB, 필요하면 t4g.medium 4GB로 상향. 서비스 메모리 한도는 아래 2GB 예산)에서 Compose 프로젝트 `aitube-prod`로 postgres·redis·mongo·migrate·api·jobs·web·admin·embedder·caddy를 띄웁니다. 로컬 개발용 `compose.yaml`과는 따로 씁니다. 이미지는 빌드하지 않고 `aitube-api:${AITUBE_IMAGE_TAG}`·`aitube-web:${AITUBE_IMAGE_TAG}`·`aitube-admin:${AITUBE_IMAGE_TAG}`·`aitube-embedder:${AITUBE_IMAGE_TAG}`를 씁니다(서버로 옮기는 방식은 아래 「운영 서버 구성」).
 
 ### 준비
 
@@ -110,9 +112,10 @@ docker compose --env-file infra/.env.prod -f infra/compose.prod.yaml down       
 | web      | 256m              | `--max-old-space-size=160`                                         |
 | admin    | 256m              | `--max-old-space-size=160`(web과 같은 Next standalone, 사용자 1명) |
 | caddy    | 96m               | Go 런타임 기본값(유휴 실측 약 24MiB의 4배)                         |
-| 합계     | 1920m             | 2048MiB 중 약 128MiB만 OS·Docker·tailscaled 몫으로 남음            |
+| embedder | 512m              | `--max-old-space-size=192`, 추론은 한 텍스트씩 한 번에 하나        |
+| 합계     | 2432m             | **물리 2048MiB를 넘는다**(아래 설명)                               |
 
-`migrate`(256m, 힙 160)는 api·jobs가 뜨기 전에 끝나므로 합계에 넣지 않습니다. 한도 합계는 최악값이고 유휴 실측(빈 DB, Docker Desktop arm64)은 8개 합 약 410MiB(admin 약 41MiB, caddy 약 24MiB)로 훨씬 작습니다. 그러나 한도를 모두 채우면 OS 몫이 128MiB뿐이라, 동시에 최악값에 가까워지면 메모리가 부족합니다. **인스턴스 상향 기준**: 운영에서 `free -m`의 available이 200MiB 아래로 자주 내려가거나 스왑 사용·OOM kill(`docker inspect`의 `OOMKilled`)이 보이면 한도를 줄이지 말고 t4g.medium(4GB)으로 올립니다. 순간 사용량에 대비해 서버에 스왑(예: 1~2GB 스왑 파일)을 두는 것을 권합니다(D5).
+`migrate`(256m, 힙 160)는 api·jobs가 뜨기 전에 끝나므로 합계에 넣지 않습니다. **embedder(S-1)를 넣으면서 한도 합계가 물리 메모리를 넘습니다.** embedder는 다른 서비스와 달리 사용량이 한도에 가깝게 고정돼 있습니다. 기동하자마자 토크나이저 약 195MiB와 ONNX 세션 약 145MiB를 잡고, 480토큰 문서를 처리할 때 최고 약 420MiB입니다(실측, `apps/embedder/AGENTS.md`). 그래서 실제 여유는 "기존 8개 실사용 + 약 420MiB"로 봅니다. 운영 실측(available 약 970MiB)에서 이 값을 빼면 약 550MiB가 남습니다. 배포 뒤 `free -m`·`docker stats`로 다시 재고 아래 상향 기준을 그대로 적용합니다. 한도 합계는 최악값이고 유휴 실측(빈 DB, Docker Desktop arm64)은 8개 합 약 410MiB(admin 약 41MiB, caddy 약 24MiB)로 훨씬 작습니다. 그러나 한도를 모두 채우면 OS 몫이 128MiB뿐이라, 동시에 최악값에 가까워지면 메모리가 부족합니다. **인스턴스 상향 기준**: 운영에서 `free -m`의 available이 200MiB 아래로 자주 내려가거나 스왑 사용·OOM kill(`docker inspect`의 `OOMKilled`)이 보이면 한도를 줄이지 말고 t4g.medium(4GB)으로 올립니다. 순간 사용량에 대비해 서버에 스왑(예: 1~2GB 스왑 파일)을 두는 것을 권합니다(D5).
 
 ### 공개 HTTPS (Caddy)
 
@@ -133,7 +136,7 @@ docker compose --env-file infra/.env.prod -f infra/compose.prod.yaml down       
 
 ### 1. AWS
 
-- 리전 서울(`ap-northeast-2`), 인스턴스 `t4g.small`(arm64, 2GB, 메모리가 부족하면 `t4g.medium` 4GB로 상향 — 아래 5단계), AMI Ubuntu Server 24.04 LTS arm64, 루트 디스크 gp3 30GiB(이미지 3개 × 보관 태그 몇 개 + DB·Mongo 원본 로그 30일 보관분).
+- 리전 서울(`ap-northeast-2`), 인스턴스 `t4g.small`(arm64, 2GB, 메모리가 부족하면 `t4g.medium` 4GB로 상향 — 아래 5단계), AMI Ubuntu Server 24.04 LTS arm64, 루트 디스크 gp3 30GiB(이미지 4개 × 보관 태그 3개, embedder는 태그당 약 0.7GB + DB·Mongo 원본 로그 30일 보관분).
 - 보안 그룹 인바운드: 80/TCP·443/TCP·443/UDP는 `0.0.0.0/0`(IPv6를 쓰면 `::/0`도 추가), 22/TCP는 **내 IP만** 엽니다. 22 규칙은 7단계에서 Tailscale SSH를 확인한 뒤에 지웁니다. 5432·6379·3001·3100·8443은 열지 않습니다(5432는 서버 루프백 전용, 나머지는 tailnet으로만 접근). 선택: Tailscale 직접 연결용 UDP 41641을 열면 릴레이(DERP)를 덜 거칩니다.
 - 탄력적 IP를 할당해 인스턴스에 연결하고, 도메인의 DNS A 레코드를 이 IP로 둡니다.
 
@@ -182,8 +185,8 @@ AITUBE_DEPLOY_HOST=<server> AITUBE_DEPLOY_DOMAIN=<domain> infra/deploy.sh
 
 ```sh
 TAG=$(git rev-parse --short=12 HEAD)
-for app in api web admin; do docker build --platform linux/arm64 -f apps/$app/Dockerfile -t aitube-$app:$TAG .; done
-docker save aitube-api:$TAG aitube-web:$TAG aitube-admin:$TAG | gzip | ssh <server> 'gunzip | sudo docker load'
+for app in api web admin embedder; do docker build --platform linux/arm64 -f apps/$app/Dockerfile -t aitube-$app:$TAG .; done
+docker save aitube-api:$TAG aitube-web:$TAG aitube-admin:$TAG aitube-embedder:$TAG | gzip | ssh <server> 'gunzip | sudo docker load'
 ```
 
 ### 5. 기동·확인
@@ -199,10 +202,10 @@ docker compose --env-file .env.prod -f compose.prod.yaml ps -a
 ```
 
 - 공개 사이트(Mac): `curl -sI https://<domain>/`가 200, `curl -s -o /dev/null -w '%{http_code}\n' https://<domain>/admin`이 404, `curl -vsI https://<domain>/ 2>&1 | grep -iE 'issuer|expire'`로 Let's Encrypt(또는 ZeroSSL) 인증서 확인.
-- 메모리(서버): `free -m`, `docker stats --no-stream`. 서버는 2GB(t4g.small)이고 컨테이너 한도 합계는 「[메모리 예산](#메모리-예산-2gb)」의 1920m입니다. 부족은 두 가지로 나눠 봅니다.
+- 메모리(서버): `free -m`, `docker stats --no-stream`. 서버는 2GB(t4g.small)이고 컨테이너 한도 합계는 「[메모리 예산](#메모리-예산-2gb)」의 2432m입니다(물리 메모리보다 큼, 그 절 설명). 부족은 두 가지로 나눠 봅니다.
   - **컨테이너 한도 부족**: `docker inspect -f '{{.State.OOMKilled}}' <컨테이너>`가 `true`이거나 `docker stats`에서 한 서비스가 늘 한도 가까이면, `free -m`의 available에 여유가 있는 동안만 그 서비스의 `mem_limit`(과 Node 힙)을 조금 올립니다.
   - **호스트 메모리 부족**: `free -m`의 available이 200MiB 아래로 자주 내려가거나 스왑 사용이 계속 늘면 한도를 더 올리지 말고 인스턴스를 `t4g.medium`(4GB)으로 상향합니다.
-- 재부팅 확인: `sudo reboot` 뒤 `ps -a`에서 상시 8개(postgres·redis·mongo·api·jobs·web·admin·caddy)가 `healthy`이고 `migrate`는 `Exited (0)`이면 정상입니다(1회 실행 뒤 끝나는 서비스). 6379·3001이 tailnet IP에 열렸는지 위 `ss` 명령으로 보고, 실제 연결은 승인된 tailnet 기기(워커)에서 확인합니다(「[운영 워커 연결](#운영-워커-연결)」).
+- 재부팅 확인: `sudo reboot` 뒤 `ps -a`에서 상시 9개(postgres·redis·mongo·api·jobs·web·admin·embedder·caddy)가 `healthy`이고 `migrate`는 `Exited (0)`이면 정상입니다(1회 실행 뒤 끝나는 서비스). 6379·3001이 tailnet IP에 열렸는지 위 `ss` 명령으로 보고, 실제 연결은 승인된 tailnet 기기(워커)에서 확인합니다(「[운영 워커 연결](#운영-워커-연결)」).
 
 ### 6. 관리자 접속 (Tailscale Serve)
 
@@ -383,15 +386,15 @@ AITUBE_DEPLOY_HOST=<server> AITUBE_DEPLOY_DOMAIN=<domain> infra/deploy.sh rollba
 
 1. 작업 트리에 커밋하지 않은 변경(추적·미추적)이 있으면 거부합니다. 태그는 `git rev-parse --short=12 HEAD`입니다.
 2. 서버 `.env.prod`에서 `AITUBE_IMAGE_TAG` 값만 읽어 현재 태그를 확인합니다(되돌리기 안내용). 줄이 없으면 시작하지 않습니다. 파일의 다른 내용은 읽거나 Mac으로 가져오지 않습니다.
-3. api·web·admin을 `--platform linux/arm64`로 빌드하고 `docker save | gzip | ssh … docker load`로 싣습니다.
+3. api·web·admin·embedder를 `--platform linux/arm64`로 빌드하고 `docker save | gzip | ssh … docker load`로 싣습니다.
 4. `compose.prod.yaml`·`Caddyfile`·`postgres/init/001-extensions.sql`·안내판(`infra/server/README.server.md` → `/opt/aitube/README.md`)을 서버 준비 폴더(`/opt/aitube/.deploy`)에 받습니다.
-5. 서버에서 한 번에: 세 이미지가 있는지 확인 → 준비 폴더의 파일 내용을 제자리 파일에 덮어씀(inode 유지) → `.env.prod`의 `AITUBE_IMAGE_TAG=` 한 줄만 새 태그로 바꿈 → `up -d --wait`(migrate가 먼저 돎) → `caddy reload`(매번. Caddyfile은 파일 하나를 바인드 마운트하므로 내용만 덮어쓰면 실행 중인 caddy도 새 내용을 보고, reload는 무중단이며 설정 오류면 실패) → `ps -a` 출력과 상시 서비스(migrate 제외 전부) `running healthy` 확인. 사람이 편집기로 Caddyfile을 새로 써서 caddy가 옛 파일을 보고 있으면 그때만 caddy를 다시 만듭니다.
+5. 서버에서 한 번에: 네 이미지가 있는지 확인 → 준비 폴더의 파일 내용을 제자리 파일에 덮어씀(inode 유지) → `.env.prod`의 `AITUBE_IMAGE_TAG=` 한 줄만 새 태그로 바꿈 → `up -d --wait`(migrate가 먼저 돎) → `caddy reload`(매번. Caddyfile은 파일 하나를 바인드 마운트하므로 내용만 덮어쓰면 실행 중인 caddy도 새 내용을 보고, reload는 무중단이며 설정 오류면 실패) → `ps -a` 출력과 상시 서비스(migrate 제외 전부) `running healthy` 확인. 사람이 편집기로 Caddyfile을 새로 써서 caddy가 옛 파일을 보고 있으면 그때만 caddy를 다시 만듭니다.
 6. Mac에서 `https://<domain>/`가 200, `/admin`이 404인지 확인합니다. 둘 중 하나라도 다르면(연결 실패 포함) 실패입니다.
 7. 확인이 성공한 뒤에만 이미지를 정리합니다. 저장소별로 현재 태그와 직전 태그(되돌리기 대상)를 항상 남기고, 나머지는 최근 것으로 채워 3개만 둡니다.
 
 **실패하면** 0이 아닌 코드로 끝나고 이미지는 정리하지 않습니다. 태그를 바꾼 뒤의 실패에는 원인 확인 명령과 `rollback <이전 태그>` 명령을 출력합니다. 같은 배포를 다시 실행해도 됩니다(파일을 다시 올리고 reload까지 다시 함). **자동 롤백은 하지 않습니다.** migrate가 이미 DB를 바꿨을 수 있어, 이전 이미지가 새 스키마에서 도는지 사람이 판단해야 합니다(새 스키마와 옛 코드가 함께 도는 규칙은 D7-3). 맞지 않으면 되돌리기 대신 고친 커밋을 다시 배포하거나, 마지막 수단으로 백업에서 복원합니다(8.6과 같은 순서).
 
-**되돌리기**(`rollback <태그>`)는 빌드·전송·파일 갱신 없이 5~7만 합니다. **이미지 태그만 되돌리고 서버 파일(compose·Caddyfile·init SQL)은 되돌리지 않습니다.** 파일 변경이 원인이면 고친 커밋을 다시 배포합니다. 서버에 그 태그 이미지 3개가 모두 있어야 하고(`sudo docker image ls 'aitube-*'`), 없으면 아무것도 바꾸지 않고 실패합니다. 저장소별로 3개(현재·직전·그 밖의 최근 것)만 남으므로 그 밖의 태그로는 되돌릴 수 없습니다(그때는 그 커밋을 체크아웃해 배포).
+**되돌리기**(`rollback <태그>`)는 빌드·전송·파일 갱신 없이 5~7만 합니다. **이미지 태그만 되돌리고 서버 파일(compose·Caddyfile·init SQL)은 되돌리지 않습니다.** 파일 변경이 원인이면 고친 커밋을 다시 배포합니다. 서버에 그 태그 이미지 4개가 모두 있어야 하고(`sudo docker image ls 'aitube-*'`), 없으면 아무것도 바꾸지 않고 실패합니다. 저장소별로 3개(현재·직전·그 밖의 최근 것)만 남으므로 그 밖의 태그로는 되돌릴 수 없습니다(그때는 그 커밋을 체크아웃해 배포). **embedder를 넣기 전 커밋의 태그로 되돌릴 때**: 그 태그에는 `aitube-embedder` 이미지가 없습니다. 그래서 되돌리기(이 스크립트와 자동 배포 Rollback 모두)는 현재 태그의 embedder 이미지를 대상 태그 이름으로도 붙여(서버 compose에는 embedder가 남아 있어 이미지 이름이 필요) **embedder를 끄고**(`up -d --wait --scale embedder=0`) 상태 확인에서도 뺀 뒤 진행하고, 경고 한 줄을 냅니다. 옛 코드는 embedder를 부르지 않으므로, 첫 배포 실패 원인이 embedder 자체여도 되돌리기는 나머지 서비스(상시 8개)의 healthy만 보고 끝납니다. 다음 배포(새 커밋)는 평소대로 embedder를 띄웁니다. 현재 태그에도 embedder 이미지가 없으면 그대로 실패합니다. api·web·admin이 없으면 지금처럼 실패합니다.
 
 - `.env.prod`의 다른 값(비밀번호·도메인 등)은 배포가 바꾸지 않습니다. 서버에서 직접 고친 뒤 `docker compose … up -d --wait`를 합니다(5의 수동 기동).
 - 백업 스크립트·systemd 유닛(8절)은 배포에 넣지 않았습니다. 설치 순서(수동 백업 성공 뒤 timer, 새 서버는 복원 뒤)가 배포와 다르고 거의 바뀌지 않으므로, 고쳤을 때만 8.3의 ①을 다시 실행합니다.
@@ -402,12 +405,12 @@ AITUBE_DEPLOY_HOST=<server> AITUBE_DEPLOY_DOMAIN=<domain> infra/deploy.sh rollba
 
 **워크플로** (`.github/workflows/`)
 
-| 파일                | 트리거                                 | 하는 일                                                                                                                                                                               |
-| ------------------- | -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `deploy.yml`        | `push` `master`                        | ① `ci.yml`(verify·verify:db)을 게이트로 부름 → ② arm64 러너에서 api·web·admin 이미지와 서버 파일 묶음을 빌드해 GHCR에 push(태그 = 커밋 해시 12자) → ③ `server-deploy.yml`로 서버 배포 |
-| `rollback.yml`      | 수동(`workflow_dispatch`, 입력 태그)   | 빌드 없이 `server-deploy.yml`로 `rollback <태그>`                                                                                                                                     |
-| `server-deploy.yml` | `workflow_call`(위 둘만 부름)          | Tailscale(OAuth, `tag:ci`, 임시 노드) → `ssh deploy@<서버>`로 `<모드> <태그>` 한 줄 → 러너에서 `https://<domain>/` 200·`/admin` 404 확인                                              |
-| `ci.yml`            | `push`(master 제외)·PR·`workflow_call` | 기존 CI. master push에서는 `deploy.yml`이 불러 한 번만 돈다                                                                                                                           |
+| 파일                | 트리거                                 | 하는 일                                                                                                                                                                                        |
+| ------------------- | -------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `deploy.yml`        | `push` `master`                        | ① `ci.yml`(verify·verify:db)을 게이트로 부름 → ② arm64 러너에서 api·web·admin·embedder 이미지와 서버 파일 묶음을 빌드해 GHCR에 push(태그 = 커밋 해시 12자) → ③ `server-deploy.yml`로 서버 배포 |
+| `rollback.yml`      | 수동(`workflow_dispatch`, 입력 태그)   | 빌드 없이 `server-deploy.yml`로 `rollback <태그>`                                                                                                                                              |
+| `server-deploy.yml` | `workflow_call`(위 둘만 부름)          | Tailscale(OAuth, `tag:ci`, 임시 노드) → `ssh deploy@<서버>`로 `<모드> <태그>` 한 줄 → 러너에서 `https://<domain>/` 200·`/admin` 404 확인                                                       |
+| `ci.yml`            | `push`(master 제외)·PR·`workflow_call` | 기존 CI. master push에서는 `deploy.yml`이 불러 한 번만 돈다                                                                                                                                    |
 
 - 배포·롤백은 같은 동시성 그룹(`production-deploy`)이라 한 번에 하나만 돌고, 진행 중인 것은 취소하지 않습니다(다음 실행이 기다림, 기다리는 실행이 여럿이면 마지막 것만 남음).
 - 권한: 워크플로 기본 `permissions: {}`. `packages: write`는 이미지를 올리는 `build` 잡에만, `contents: read`는 CI와 checkout에만 줍니다. 포크 PR에서는 배포가 돌지 않습니다(`push`·`workflow_dispatch`만).
@@ -421,6 +424,7 @@ AITUBE_DEPLOY_HOST=<server> AITUBE_DEPLOY_DOMAIN=<domain> infra/deploy.sh rollba
 - **서버 파일은 호출자가 보내지 않습니다.** CI가 같은 커밋으로 만든 파일 묶음 이미지(`aitube-deploy-files:<태그>`, `server/deploy-files.Dockerfile`: compose·Caddyfile·init SQL·안내판만)를 서버 스크립트가 GHCR에서 받아 꺼냅니다. 그래서 `deploy`로 들어온 쪽은 GHCR에 이미 올라간 커밋 중 하나를 고를 수만 있고, `/opt/aitube`에 임의 내용을 쓸 수 없습니다.
 - 서버 배포 스크립트(`server/aitube-deploy.sh`)의 서버 단계는 `infra/deploy.sh`와 같습니다: 이미지 확인(없으면 GHCR 공개 이미지를 받아 `aitube-<app>:<태그>` 이름만 남김) → (deploy만) 파일 묶음을 root 전용 준비 폴더에 꺼내 내용 덮어쓰기 → `AITUBE_IMAGE_TAG=` 한 줄 교체 → `up -d --wait` → `caddy reload` → 상시 서비스 healthy 확인 → 저장소별 3태그 정리(현재·직전 보존). 차이는 정리 시점 하나입니다. 공개 확인은 러너가 하므로, 정리가 공개 확인 전에 일어납니다(직전 태그는 항상 남아 되돌리기에는 지장이 없음).
 - 서버 배포 스크립트와 제한 셸은 배포가 바꾸지 않습니다. 고쳤으면 아래 ③을 다시 실행해 설치합니다.
+- **embedder 추가(S-1)로 서버 배포 스크립트의 이미지 목록이 바뀌었습니다.** 이 커밋을 처음 자동 배포하기 전에 ③(서버 준비)을 한 번 다시 실행하고, ⑤처럼 새 패키지 `aitube-embedder`를 공개로 바꿉니다. ③을 다시 하지 않으면 서버의 옛 스크립트가 embedder 이미지를 받지 않아, compose가 `aitube-embedder:<태그>`를 찾지 못하고 기동 단계에서 실패합니다.
 
 **사용자 1회 설정**
 
@@ -471,7 +475,7 @@ ssh <server> 'sudo bash ~/aitube-deploy-setup/setup-deploy-user.sh && rm -rf ~/a
 | Secret   | `AITUBE_DEPLOY_HOST`   | 서버의 tailnet 이름(MagicDNS). Secret이라 공개 저장소의 실행 로그에서 가려짐 |
 | Variable | `AITUBE_PUBLIC_DOMAIN` | 공개 도메인(caddy `AITUBE_DOMAIN`과 같은 값)                                 |
 
-⑤ **GHCR 패키지 공개**: 첫 push로 생기는 패키지 4개(`aitube-api`·`aitube-web`·`aitube-admin`·`aitube-deploy-files`)는 기본이 비공개라, 첫 배포는 서버가 이미지를 받지 못해 서버 단계에서 실패합니다. 이때 서버는 아무것도 바꾸지 않습니다(이미지를 확인한 뒤에 태그를 바꿈). GitHub → 프로필(또는 조직) → Packages → 각 패키지 → Package settings → Change visibility → Public으로 바꾼 뒤 실패한 실행에서 「Re-run failed jobs」를 누릅니다. 한 번 공개하면 이후 태그도 공개입니다.
+⑤ **GHCR 패키지 공개**: 첫 push로 생기는 패키지 5개(`aitube-api`·`aitube-web`·`aitube-admin`·`aitube-embedder`·`aitube-deploy-files`)는 기본이 비공개라, 첫 배포는 서버가 이미지를 받지 못해 서버 단계에서 실패합니다. 이때 서버는 아무것도 바꾸지 않습니다(이미지를 확인한 뒤에 태그를 바꿈). GitHub → 프로필(또는 조직) → Packages → 각 패키지 → Package settings → Change visibility → Public으로 바꾼 뒤 실패한 실행에서 「Re-run failed jobs」를 누릅니다. 한 번 공개하면 이후 태그도 공개입니다.
 
 ⑥ **롤백**: Actions → 「Rollback」 → Run workflow → 태그(커밋 해시 12자) 입력. 되돌릴 태그는 **첫 실패** 로그의 서버 단계 출력에 나온 이전 태그를 씁니다(같은 태그로 다시 실행한 로그에는 이전 태그가 이미 실패한 태그로 찍힘). 서버에 그 태그가 없으면 GHCR에서 받고, 거기에도 없으면 아무것도 바꾸지 않고 실패합니다. 이미지 태그만 되돌리고 서버 파일은 되돌리지 않습니다. migrate가 DB를 바꿨으면 이전 이미지가 새 스키마와 맞는지 먼저 판단합니다(위 「배포·되돌리기」와 같은 주의).
 

@@ -1,0 +1,20 @@
+{
+  "name": "@aitube/embedder",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit",
+    "model:fetch": "node scripts/fetch-model.mjs models",
+    "pretest": "npm run model:fetch",
+    "test": "vitest run",
+    "start": "node dist/main.js",
+    "start:local": "EMBEDDER_MODEL_DIR=\"$PWD/models\" node dist/main.js",
+    "prestart:local": "npm run model:fetch && npm run build"
+  },
+  "dependencies": {
+    "@huggingface/transformers": "4.3.2",
+    "pino": "10.4.0"
+  }
+}

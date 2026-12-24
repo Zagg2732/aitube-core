@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # 서버 배포 스크립트(자동 배포·롤백 워크플로가 부른다). 서버 /usr/local/sbin/aitube-deploy(root 소유 0755)에 설치하고,
 # deploy 사용자는 sudoers로 이 스크립트 하나만 root로 실행할 수 있다(infra/server/setup-deploy-user.sh).
-#   aitube-deploy deploy <태그>     GHCR에서 이미지 3개와 서버 파일 묶음을 받아 파일 갱신 → 태그 교체 → 기동·확인 → 정리
+#   aitube-deploy deploy <태그>     GHCR에서 이미지 4개(api·web·admin·embedder)와 서버 파일 묶음을 받아 파일 갱신 → 태그 교체 → 기동·확인 → 정리
 #   aitube-deploy rollback <태그>   서버에 남은 이미지(없으면 GHCR)로 태그만 되돌린다. 서버 파일은 되돌리지 않는다
 # 서버 단계(태그 교체·up -d --wait·caddy reload·healthy 확인·3태그 정리)는 Mac 비상용 infra/deploy.sh와 같다.
 # 서버 파일은 호출자가 보내지 않고 같은 커밋으로 CI가 만든 GHCR 묶음 이미지(aitube-deploy-files:<태그>)에서 꺼낸다.
@@ -9,7 +9,7 @@
 set -Eeuo pipefail
 
 readonly AITUBE_DIR=/opt/aitube
-readonly APPS=(api web admin)
+readonly APPS=(api web admin embedder)
 
 usage() {
   echo "사용법: aitube-deploy deploy|rollback <태그(커밋 해시 12자)>" >&2
@@ -42,16 +42,31 @@ registry=$(sed -n 's/^AITUBE_IMAGE_REGISTRY=//p' .env.prod)
   fail "$AITUBE_DIR/.env.prod의 AITUBE_IMAGE_REGISTRY가 ghcr.io/<소문자 owner> 형식이 아닙니다."
 echo "현재 $prev → $mode $tag"
 
+# embedder 도입 전 릴리스로 되돌리면 1: 그 릴리스는 embedder를 쓰지 않으므로 띄우지도, 상태 확인에 넣지도 않는다
+# (첫 배포 실패 원인이 embedder 자체여도 되돌리기가 같은 곳에서 멈추지 않게)
+embedder_off=0
+
 # 서버 로컬 이름(aitube-<app>:<태그>, compose가 쓰는 이름)이 없으면 GHCR 공개 이미지를 받아 그 이름을 붙인다.
 # GHCR 이름은 바로 떼어 로컬 이름 하나만 남긴다(정리 단계가 로컬 이름만 보고 지워도 이미지가 남지 않게)
 ensure_image() {
   local app=$1
   docker image inspect "aitube-$app:$tag" >/dev/null 2>&1 && return 0
   local remote="$registry/aitube-$app:$tag"
-  docker pull -q "$remote" >/dev/null ||
-    fail "aitube-$app:$tag 이미지가 서버에도 GHCR($remote)에도 없습니다(GHCR 패키지가 공개인지 확인)."
-  docker tag "$remote" "aitube-$app:$tag"
-  docker image rm "$remote" >/dev/null
+  if docker pull -q "$remote" >/dev/null; then
+    docker tag "$remote" "aitube-$app:$tag"
+    docker image rm "$remote" >/dev/null
+    return 0
+  fi
+  # embedder 도입 전 커밋으로 되돌릴 때: 그 태그에는 embedder 이미지가 없다. 서버 compose는 되돌리지 않아 embedder가
+  # 남아 있으므로, 현재 embedder 이미지를 대상 태그 이름으로도 붙여 compose가 이미지를 찾게 하고 embedder는 끈다
+  if [ "$app" = embedder ] && [ "$mode" = rollback ] &&
+    docker image inspect "aitube-embedder:$prev" >/dev/null 2>&1; then
+    echo "경고: aitube-embedder:$tag 이 없어(embedder 도입 전 릴리스) 현재 aitube-embedder:$prev 를 그 태그로도 붙이고, 도입 전 릴리스라 embedder를 끕니다." >&2
+    docker tag "aitube-embedder:$prev" "aitube-embedder:$tag"
+    embedder_off=1
+    return 0
+  fi
+  fail "aitube-$app:$tag 이미지가 서버에도 GHCR($remote)에도 없습니다(GHCR 패키지가 공개인지 확인)."
 }
 
 # 실패 안내는 실제로 바뀐 것만 알린다. 임시 컨테이너·준비 폴더는 성공·실패 모두 지운다
@@ -84,7 +99,8 @@ on_exit() {
   elif [ "$switched" -eq 1 ]; then
     tag_state="$tag 로 바뀜(이전 $prev)"
     revert="- 되돌리기(migrate가 DB를 바꿨으면 이전 이미지가 새 스키마와 맞는지 먼저 확인): GitHub Actions 「Rollback」 워크플로에 태그 $prev
-  rollback은 이미지 태그만 되돌린다. 서버 파일은 되돌리지 않으니, 파일 변경이 원인이면 고친 커밋을 다시 배포한다."
+  rollback은 이미지 태그만 되돌린다. 서버 파일은 되돌리지 않으니, 파일 변경이 원인이면 고친 커밋을 다시 배포한다.
+  $prev 가 embedder 도입 전 릴리스면 rollback은 embedder를 끄고(띄우지 않고) 나머지 서비스만 확인한다."
   fi
   cat >&2 <<EOF
 
@@ -141,7 +157,9 @@ sed -i "s/^AITUBE_IMAGE_TAG=.*/AITUBE_IMAGE_TAG=$tag/" .env.prod
 switched=1
 echo "AITUBE_IMAGE_TAG=$tag"
 
-dc up -d --wait
+up_flags=(-d --wait)
+[ "$embedder_off" -eq 0 ] || up_flags+=(--scale embedder=0)
+dc up "${up_flags[@]}"
 # Caddyfile 적용은 비교로 건너뛰지 않고 매번 reload한다(무중단, 실패 뒤 재실행에도 같은 결과, 설정 오류면 비0).
 # 사람이 편집기로 파일을 새로 써 inode가 바뀌었으면 컨테이너가 옛 파일을 보므로 그때만 다시 만든다
 if ! dc exec -T caddy cat /etc/caddy/Caddyfile | cmp -s - Caddyfile; then
@@ -157,6 +175,7 @@ services=$(dc config --services)
 unhealthy=0
 for svc in $services; do
   [ "$svc" = migrate ] && continue
+  [ "$svc" = embedder ] && [ "$embedder_off" -eq 1 ] && continue
   id=$(dc ps -q "$svc")
   state=$(docker inspect -f '{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{end}}' "$id")
   if [ "$state" != "running healthy" ]; then

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 운영 배포(Mac, 저장소 루트). 커밋된 HEAD를 arm64 이미지 3개(api·web·admin)로 빌드해 서버에 싣고, 서버 파일을 갱신한 뒤
+# 운영 배포(Mac, 저장소 루트). 커밋된 HEAD를 arm64 이미지 4개(api·web·admin·embedder)로 빌드해 서버에 싣고, 서버 파일을 갱신한 뒤
 # .env.prod의 AITUBE_IMAGE_TAG 한 줄만 바꿔 up -d --wait 하고 공개 사이트를 확인한다(infra/README.md 「배포·되돌리기」).
 #   AITUBE_DEPLOY_HOST=<server> AITUBE_DEPLOY_DOMAIN=<domain> infra/deploy.sh
 #   AITUBE_DEPLOY_HOST=<server> AITUBE_DEPLOY_DOMAIN=<domain> infra/deploy.sh rollback <태그>   # 빌드·전송 없이 서버에 남은 태그로
@@ -67,6 +67,7 @@ on_exit() {
 - 되돌리기(migrate가 DB를 바꿨으면 이전 이미지가 새 스키마와 맞는지 먼저 확인):
   AITUBE_DEPLOY_HOST=$host AITUBE_DEPLOY_DOMAIN=$domain infra/deploy.sh rollback $prev
   rollback은 이미지 태그만 되돌린다. 서버 파일(compose·Caddyfile·init SQL)은 되돌리지 않으니, 파일 변경이 원인이면 고친 커밋을 다시 배포한다.
+  $prev 가 embedder 도입 전 릴리스면 rollback은 embedder를 끄고(띄우지 않고) 나머지 서비스만 확인한다.
 - 같은 배포를 다시 실행해도 된다(파일을 다시 올리고 caddy reload까지 다시 한다).
 EOF
   fi
@@ -74,14 +75,14 @@ EOF
 trap on_exit EXIT
 
 if [ "$mode" = deploy ]; then
-  for app in api web admin; do
+  for app in api web admin embedder; do
     step "빌드 aitube-$app:$tag (linux/arm64)"
     docker build --platform linux/arm64 -f "apps/$app/Dockerfile" -t "aitube-$app:$tag" .
   done
 
   step "이미지 전송(docker save | gzip | ssh docker load)"
   # 원격 쪽 파이프에도 pipefail을 걸어 압축 해제 실패가 ssh 종료 코드로 돌아오게 한다
-  docker save "aitube-api:$tag" "aitube-web:$tag" "aitube-admin:$tag" | gzip |
+  docker save "aitube-api:$tag" "aitube-web:$tag" "aitube-admin:$tag" "aitube-embedder:$tag" | gzip |
     ssh "$host" "bash -o pipefail -c 'gunzip | sudo docker load'"
 
   step "서버 파일 전송(compose·Caddyfile·init SQL·안내판)"
@@ -103,11 +104,21 @@ tag=$2
 cd /opt/aitube
 dc() { docker compose -p aitube-prod -f compose.prod.yaml --env-file .env.prod "$@"; }
 
-for app in api web admin; do
-  if ! docker image inspect "aitube-$app:$tag" >/dev/null 2>&1; then
-    echo "서버에 aitube-$app:$tag 이미지가 없습니다(남은 태그: docker image ls aitube-$app)." >&2
-    exit 1
+current=$(sed -n 's/^AITUBE_IMAGE_TAG=//p' .env.prod)
+embedder_off=0 # embedder 도입 전 릴리스로 되돌리면 1: 띄우지도, 상태 확인에 넣지도 않는다
+for app in api web admin embedder; do
+  docker image inspect "aitube-$app:$tag" >/dev/null 2>&1 && continue
+  # embedder 도입 전 커밋으로 되돌릴 때: 그 태그에는 embedder 이미지가 없다. 서버 compose는 되돌리지 않아 embedder가
+  # 남아 있으므로, 현재 embedder 이미지를 대상 태그 이름으로도 붙이고 embedder는 끈다(서버 배포 스크립트와 같은 규칙)
+  if [ "$app" = embedder ] && [ "$mode" = rollback ] &&
+    docker image inspect "aitube-embedder:$current" >/dev/null 2>&1; then
+    echo "경고: aitube-embedder:$tag 이 없어(embedder 도입 전 릴리스) 현재 aitube-embedder:$current 를 그 태그로도 붙이고, 도입 전 릴리스라 embedder를 끕니다." >&2
+    docker tag "aitube-embedder:$current" "aitube-embedder:$tag"
+    embedder_off=1
+    continue
   fi
+  echo "서버에 aitube-$app:$tag 이미지가 없습니다(남은 태그: docker image ls aitube-$app)." >&2
+  exit 1
 done
 
 if [ "$mode" = deploy ]; then
@@ -121,7 +132,9 @@ fi
 sed -i "s/^AITUBE_IMAGE_TAG=.*/AITUBE_IMAGE_TAG=$tag/" .env.prod
 echo "AITUBE_IMAGE_TAG=$tag"
 
-dc up -d --wait
+up_flags=(-d --wait)
+[ "$embedder_off" -eq 0 ] || up_flags+=(--scale embedder=0)
+dc up "${up_flags[@]}"
 # Caddyfile 적용은 비교로 건너뛰지 않고 매번 reload한다(무중단, 실패 뒤 재실행에도 같은 결과, 설정 오류면 비0).
 # 사람이 편집기로 파일을 새로 써 inode가 바뀌었으면 컨테이너가 옛 파일을 보므로 그때만 다시 만든다
 if ! dc exec -T caddy cat /etc/caddy/Caddyfile | cmp -s - Caddyfile; then
@@ -134,6 +147,7 @@ dc ps -a --format 'table {{.Service}}\t{{.Image}}\t{{.Status}}'
 unhealthy=0
 for svc in $(dc config --services); do
   [ "$svc" = migrate ] && continue
+  [ "$svc" = embedder ] && [ "$embedder_off" -eq 1 ] && continue
   id=$(dc ps -q "$svc")
   state=$(docker inspect -f '{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{end}}' "$id")
   if [ "$state" != "running healthy" ]; then
@@ -159,7 +173,7 @@ ssh "$host" "sudo bash -c \"\$(cat)\" deploy-prune $tag $prev" <<'REMOTE'
 set -Eeuo pipefail
 tag=$1
 prev=$2
-for app in api web admin; do
+for app in api web admin embedder; do
   keep=" $tag "
   [ "$prev" = "$tag" ] || keep="$keep$prev "
   # 나머지는 최근 생성 순(docker image ls 기본 순서)으로 채운다

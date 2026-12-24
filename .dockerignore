@@ -24,3 +24,5 @@
 infra
 docs
 **/test
+# embedder 로컬 모델(이미지는 빌드 단계에서 고정 revision으로 따로 받는다)
+apps/embedder/models

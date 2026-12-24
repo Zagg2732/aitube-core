@@ -3,12 +3,14 @@ import type { ApiResult } from '@aitube/web-shared/api-client'
 import { FailureAlert } from '@aitube/web-shared/components/FailureAlert'
 import Link from 'next/link'
 import { toVideoHref } from '@/lib/video-href'
+import { toHighlightTerms } from '../model/highlight'
 import {
   formatSegmentTime,
   isRateLimited,
   toSegmentHref,
   toThumbnailSrc,
 } from '../model/search-page'
+import { HighlightedText } from './HighlightedText'
 
 interface SearchResultsProps {
   /** 다듬은 검색어(api에 보낸 값) */
@@ -18,10 +20,13 @@ interface SearchResultsProps {
 
 interface SearchResultBodyProps {
   result: ApiResult<SearchResponse>
+  /** 제목·발췌에서 강조할 검색어 낱말 */
+  terms: string[]
 }
 
 interface SearchResultRowProps {
   item: SearchResultItem
+  terms: string[]
 }
 
 interface SearchThumbnailProps {
@@ -30,7 +35,7 @@ interface SearchThumbnailProps {
 
 const NO_TITLE = '제목 없음'
 
-/** 검색 결과 화면: 검색어 머리와 결과(구간 링크·제목·요약 일치)·0건·요청 제한·실패 안내. 검색 방식(hybrid·keyword)은 보이지 않는다 */
+/** 검색 결과 화면: 검색어 머리와 결과(구간 링크·제목·요약 일치)·0건·요청 제한·실패 안내. 제목·발췌의 검색어 낱말은 강조하고, 검색 방식(hybrid·keyword)은 보이지 않는다 */
 export function SearchResults({ query, result }: SearchResultsProps) {
   return (
     <section
@@ -46,12 +51,12 @@ export function SearchResults({ query, result }: SearchResultsProps) {
           {query}
         </h1>
       </div>
-      <SearchResultBody result={result} />
+      <SearchResultBody result={result} terms={toHighlightTerms(query)} />
     </section>
   )
 }
 
-function SearchResultBody({ result }: SearchResultBodyProps) {
+function SearchResultBody({ result, terms }: SearchResultBodyProps) {
   if (!result.ok) {
     if (isRateLimited(result)) {
       return (
@@ -85,20 +90,20 @@ function SearchResultBody({ result }: SearchResultBodyProps) {
   return (
     <ol className="m-0 mt-2 list-none p-0">
       {result.body.results.map((item) => (
-        <SearchResultRow key={item.videoId} item={item} />
+        <SearchResultRow key={item.videoId} item={item} terms={terms} />
       ))}
     </ol>
   )
 }
 
-function SearchResultRow({ item }: SearchResultRowProps) {
+function SearchResultRow({ item, terms }: SearchResultRowProps) {
   return (
     <li className="grid grid-cols-[184px_minmax(0,1fr)] gap-6 border-rule border-b py-5 max-sm:grid-cols-[112px_minmax(0,1fr)] max-sm:gap-4">
       <SearchThumbnail thumbnailUrl={item.thumbnailUrl} />
       <div className="min-w-0">
         <h2 className="mt-0 mb-1 font-black text-[clamp(18px,1.6vw,22px)] leading-[1.28] tracking-[-0.03em]">
           <Link href={toVideoHref(item.videoId)} className="hover:text-accent-ink">
-            {item.title ?? NO_TITLE}
+            {item.title === null ? NO_TITLE : <HighlightedText text={item.title} terms={terms} />}
           </Link>
         </h2>
         {item.channelTitle !== null && (
@@ -116,7 +121,7 @@ function SearchResultRow({ item }: SearchResultRowProps) {
                     {formatSegmentTime(segment.startMs)}
                   </span>
                   {' · '}
-                  {segment.excerpt}
+                  <HighlightedText text={segment.excerpt} terms={terms} />
                 </Link>
               </li>
             ))}

@@ -61,7 +61,7 @@ apps/api/
   - `discovery`: 채널·영상 수집과 1차 판정, 관리자 검토, 승인 채널 수집의 YouTube 단계·수집 기록(승인 예약·수집 실행·수집 영상).
   - `pipeline`: 데이터 수집·정제·관리자 제어(전사·요약 잡, 워커 내부 API, outbox relay·reconciler, 채널 수집 기능·승인 예약 실행기, 관리자 잡·결과 화면·승인 채널 목록 API). 진입점은 관리자·워커용뿐이다. `GET /admin/discovery/channels/approved`는 잡 집계를 붙이므로 URL은 discovery 아래지만 pipeline(`PipelineApprovedChannelController`)이 제공한다(discovery → pipeline 의존을 만들지 않는다).
   - `catalog`: 일반 사용자에게 보이는 공개 카탈로그(무인증 공개 진입점, [§7.1](#71-공개-카탈로그-api-modulescatalog)). 추천 영상 지정과 공개 영상 통계를 소유하고, 통계로 정렬하는 관리자 잡 목록(`GET /admin/pipeline/jobs`)도 조립한다(아래 「관리자 잡 목록」).
-  - `search`: 공개 검색 색인(`search` 스키마: 영상별 색인 기록·청크·임베딩)과 색인 흐름([§7.2](#72-검색-색인-modulessearch)). 원천(전사·요약 리비전, 제목)은 pipeline의 `PipelineSearchSourceService`로 읽는다.
+  - `search`: 공개 검색 색인(`search` 스키마: 영상별 색인 기록·청크·임베딩)과 색인 흐름([§7.2](#72-검색-색인-modulessearch)), 공개 하이브리드 검색 `GET /search`([§7.3](#73-공개-검색-get-search)). 원천(전사·요약 리비전, 제목)은 pipeline의 `PipelineSearchSourceService`로 읽고, 공개 노출 조건은 catalog의 `CatalogPublicVideoService`로 받는다.
 - 전역 기술 계층 폴더(`controllers/`, `services/`, `repositories/`, `entities/`, `utils/`, `helpers/`, `shared/` 등)는 만들지 않는다.
 - 기능 폴더 하위에는 `dto/`·`domain/`·`repository/`·`schema/`·`client/`·`guard/`·`pipe/`만 쓴다(모두 단수형). 필요할 때만 만들고 한 단계까지만 둔다(`modules/<기능>/<역할>/x.ts`). 빈 폴더는 두지 않는다.
 - 기능 루트에는 `<기능>.{module,controller,service}.ts`만 둔다. 모듈 파일은 필수이고 Controller·Service는 필요할 때만 둔다. 수집처럼 큰 흐름도 별도 루트 서비스 파일이 아니라 `<기능>.service.ts` 안에 둔다.
@@ -126,30 +126,30 @@ apps/api/
 
 - `api-config.ts`: 환경 읽기 함수와 설정 타입을 둔다. 함수는 `env` 인자(기본 `process.env`)로 순수 테스트가 가능하다.
 - `api-config.module.ts`: `ApiConfigModule.forFeature('http' | 'database' | 'mongo' | 'youtube' | 'adminAuth' | 'redis' | 'relay' | 'reconcile' | 'lease' | 'embedder')`로 **필요한 설정 provider만** 등록한다. 토큰은 `HTTP_CONFIG`·`DATABASE_CONFIG`·`MONGO_CONFIG`·`YOUTUBE_CONFIG`·`ADMIN_AUTH_CONFIG`·`REDIS_CONFIG`·`RELAY_CONFIG`·`RECONCILE_CONFIG`·`LEASE_CONFIG`·`EMBEDDER_CONFIG`이다.
-- 소비 위치: `DatabaseModule`(database), `MongoModule`(mongo), `AdminAuthModule`(adminAuth), `PipelineModule`(lease, ROLE=api의 워커 claim·heartbeat), `PipelineRelayModule`(redis·relay·reconcile, ROLE=jobs만), `AppModule`(http, `main.ts`가 `app.get(HTTP_CONFIG)`로 읽음). `YouTubeModule`(`common/youtube/`)은 `YOUTUBE_CONFIG`와 원본 로그 저장소를 제공한다. `DiscoveryModule`·`DiscoveryCollectionModule`의 수집 서비스와 `CatalogStatsSchedulerModule`(ROLE=jobs)의 통계 수집 서비스가 이 토큰을 주입받는다. `main.ts`는 `readRole()`로 ROLE을 읽는다. `SearchIndexModule`(embedder, ROLE=jobs의 검색 색인 실행기와 `search:*` CLI)이 `EMBEDDER_CONFIG`를 쓴다.
+- 소비 위치: `DatabaseModule`(database), `MongoModule`(mongo), `AdminAuthModule`(adminAuth), `PipelineModule`(lease, ROLE=api의 워커 claim·heartbeat), `PipelineRelayModule`(redis·relay·reconcile, ROLE=jobs만), `AppModule`(http, `main.ts`가 `app.get(HTTP_CONFIG)`로 읽음). `YouTubeModule`(`common/youtube/`)은 `YOUTUBE_CONFIG`와 원본 로그 저장소를 제공한다. `DiscoveryModule`·`DiscoveryCollectionModule`의 수집 서비스와 `CatalogStatsSchedulerModule`(ROLE=jobs)의 통계 수집 서비스가 이 토큰을 주입받는다. `main.ts`는 `readRole()`로 ROLE을 읽는다. `SearchModule`(embedder, ROLE=api의 공개 검색)과 `SearchIndexModule`(embedder, ROLE=jobs의 검색 색인 실행기와 `search:*` CLI)이 `EMBEDDER_CONFIG`를 쓴다.
 - 환경 전체를 한 번에 검증하지 않는다. 각 설정은 그 설정을 쓰는 컨텍스트에서만 읽는다. `db:migrate` 컨텍스트는 HTTP·Mongo·YouTube·Redis 설정을 만들지 않고, HTTP 서버(ROLE=api)·재평가는 YouTube 키·Redis 설정을 요구하지 않고, `worker:*`·`settings:*`·`jobs:*` CLI는 DB 설정만 쓴다(lease 설정 불필요).
 - 값 규칙:
 
-| 설정                         | 기본값·규칙                                                                                                        |
-| ---------------------------- | ------------------------------------------------------------------------------------------------------------------ |
-| `HOST`                       | 비면 `127.0.0.1`                                                                                                   |
-| `PORT`                       | 비면 `3001`. 0~65535 정수만(0은 임의 포트), 그 밖은 부팅 실패                                                      |
-| `DATABASE_URL`               | 비면 로컬 Compose 값. 드라이버가 받는 형식을 그대로 넘긴다(새 파서로 제한하지 않음)                                |
-| `MONGODB_URI`                | 비면 로컬 Compose 값. 드라이버에 그대로 넘긴다                                                                     |
-| `YOUTUBE_API_KEY`            | 앞뒤 공백 제거, 비면 `null`. 수집 실행 시점에만 필요하며, 없으면 수집하지 않음                                     |
-| `ROLE`                       | 비면 `api`. `api`·`jobs` 외의 값은 기동 실패                                                                       |
-| `DATABASE_POOL_MAX_API`      | ROLE=api(와 ROLE 없는 CLI)의 pg 풀 최대 연결 수. 비면 10, 1~100 정수                                               |
-| `DATABASE_POOL_MAX_JOBS`     | ROLE=jobs의 pg 풀 최대 연결 수. 비면 2, 1~100 정수                                                                 |
-| `REDIS_URL`                  | ROLE=jobs 필수(기본값 없음, 없으면 기동 실패: fail-closed). `redis://`·`rediss://`만                               |
-| `REDIS_COMMAND_TIMEOUT_MS`   | Redis 명령·큐 발행 대기 상한. 비면 5000, 100~60000 정수                                                            |
-| `RELAY_INTERVAL_MS`          | outbox relay 폴링 주기. 비면 1000, 100~60000 정수                                                                  |
-| `RELAY_BATCH_SIZE`           | relay 한 트랜잭션의 최대 행 수. 비면 50, 1~1000 정수                                                               |
-| `RECONCILE_INTERVAL_MS`      | 고아 잡 reconciler 주기(ROLE=jobs). 비면 300000(5분), 1000~3600000 정수                                            |
-| `RECONCILE_STALE_AFTER_MS`   | 마지막 변경(`updated_at`) 뒤 이만큼 지난 잡만 고아 후보로 본다. 비면 1800000(30분), 60000~86400000 정수            |
-| `LEASE_TTL_MS`               | 워커 lease 수명(claim·heartbeat 연장 단위). 비면 60000, 10000~600000 정수                                          |
-| `JOB_DEADLINE_TRANSCRIBE_MS` | 전사 잡 절대 기한(claim 때 정함, 연장 불가). 비면 1800000(30분), 60000~86400000 정수, `LEASE_TTL_MS`보다 커야 함   |
-| `JOB_DEADLINE_SUMMARIZE_MS`  | 요약 잡 절대 기한. 비면 1800000(30분), 범위·조건은 전사와 같음                                                     |
-| `EMBEDDER_URL`               | ROLE=jobs·`search:*` CLI 필수(기본값 없음, 없으면 기동 실패). 사용자 정보 없는 `http://`·`https://`, origin만 쓴다 |
+| 설정                         | 기본값·규칙                                                                                                                 |
+| ---------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| `HOST`                       | 비면 `127.0.0.1`                                                                                                            |
+| `PORT`                       | 비면 `3001`. 0~65535 정수만(0은 임의 포트), 그 밖은 부팅 실패                                                               |
+| `DATABASE_URL`               | 비면 로컬 Compose 값. 드라이버가 받는 형식을 그대로 넘긴다(새 파서로 제한하지 않음)                                         |
+| `MONGODB_URI`                | 비면 로컬 Compose 값. 드라이버에 그대로 넘긴다                                                                              |
+| `YOUTUBE_API_KEY`            | 앞뒤 공백 제거, 비면 `null`. 수집 실행 시점에만 필요하며, 없으면 수집하지 않음                                              |
+| `ROLE`                       | 비면 `api`. `api`·`jobs` 외의 값은 기동 실패                                                                                |
+| `DATABASE_POOL_MAX_API`      | ROLE=api(와 ROLE 없는 CLI)의 pg 풀 최대 연결 수. 비면 10, 1~100 정수                                                        |
+| `DATABASE_POOL_MAX_JOBS`     | ROLE=jobs의 pg 풀 최대 연결 수. 비면 2, 1~100 정수                                                                          |
+| `REDIS_URL`                  | ROLE=jobs 필수(기본값 없음, 없으면 기동 실패: fail-closed). `redis://`·`rediss://`만                                        |
+| `REDIS_COMMAND_TIMEOUT_MS`   | Redis 명령·큐 발행 대기 상한. 비면 5000, 100~60000 정수                                                                     |
+| `RELAY_INTERVAL_MS`          | outbox relay 폴링 주기. 비면 1000, 100~60000 정수                                                                           |
+| `RELAY_BATCH_SIZE`           | relay 한 트랜잭션의 최대 행 수. 비면 50, 1~1000 정수                                                                        |
+| `RECONCILE_INTERVAL_MS`      | 고아 잡 reconciler 주기(ROLE=jobs). 비면 300000(5분), 1000~3600000 정수                                                     |
+| `RECONCILE_STALE_AFTER_MS`   | 마지막 변경(`updated_at`) 뒤 이만큼 지난 잡만 고아 후보로 본다. 비면 1800000(30분), 60000~86400000 정수                     |
+| `LEASE_TTL_MS`               | 워커 lease 수명(claim·heartbeat 연장 단위). 비면 60000, 10000~600000 정수                                                   |
+| `JOB_DEADLINE_TRANSCRIBE_MS` | 전사 잡 절대 기한(claim 때 정함, 연장 불가). 비면 1800000(30분), 60000~86400000 정수, `LEASE_TTL_MS`보다 커야 함            |
+| `JOB_DEADLINE_SUMMARIZE_MS`  | 요약 잡 절대 기한. 비면 1800000(30분), 범위·조건은 전사와 같음                                                              |
+| `EMBEDDER_URL`               | ROLE=api·ROLE=jobs·`search:*` CLI 필수(기본값 없음, 없으면 기동 실패). 사용자 정보 없는 `http://`·`https://`, origin만 쓴다 |
 
 - 설정 오류 메시지에 비밀 원문(URI·비밀번호·키)을 싣지 않는다.
 
@@ -222,7 +222,7 @@ apps/api/
   - 접근 로그(메서드·경로·상태·소요 시간과 request.id만, §6.1)와 기본 JSON 본문 파서(GET이라 본문 없음)는 다른 경로와 같이 적용된다.
   - CORS는 켜지 않는다(공개 웹이 서버에서 호출한다).
   - 관리자 가드가 붙이는 `Cache-Control: no-store`는 공개 경로에 없다.
-  - 요청 속도 제한은 이 경로에 없다(배포 단계 과제).
+  - 요청 속도 제한은 이 경로에 없다(배포 단계 과제). 공개 검색은 따로 제한한다([§7.3](#73-공개-검색-get-search)).
 
 ## 7.2 검색 색인 (`modules/search`)
 
@@ -234,6 +234,22 @@ apps/api/
 - **교체**: 임베딩을 전부 받은 뒤(`/embed` 8개씩, 질의 대기를 줄이려고 S-1 상한 32보다 작게) 한 트랜잭션에서 그 영상 청크 삭제 → 색인 기록 upsert → 청크 삽입을 한다. embedder 장애·응답 계약 위반·도중 모델 변경이면 쓰지 않는다. 불변식(`kind`별 시각 유무, `(video_id, kind, chunk_index)` 유일, 청크 → 색인 기록 FK)은 DB 제약이다.
 - **CLI**: `search:reindex`(원천이 있는 모든 영상)와 `search:reindex-video <videoId>`(원천이 없으면 exit 1)는 바뀐 것과 관계없이 같은 경로로 다시 색인한다.
 - **embedder 클라이언트**(`client/embedder.client.ts`): Node 내장 `fetch`, 요청당 30초 상한, 재시도 없음. 응답(항목 수·토큰 수·`dimensions` = 384·벡터 길이·유한수)은 여기서 한 번 검사하고, 실패는 `EmbedderRequestError`(경로·상태·사유만)다.
+
+## 7.3 공개 검색 (`GET /search`)
+
+`GET /search?q=`(ROLE=api, 무인증)는 공개 웹(S-4)이 서버에서 부르는 검색이다. 계약은 `@aitube/contracts`의 `SearchResponse`다. 진입점 `SearchController`(`SearchModule`, ROLE=api만), 흐름 `SearchService`, 후보 조회 `repository/search.repository.ts`, 순위·발췌 규칙 `domain/search-result.ts`.
+
+- **입력**: `q`는 앞뒤 공백을 지운 뒤 1~100자, 아니면 400(전역 `ValidationPipe`). 응답 `query`는 지운 값이다.
+- **후보**: 벡터와 글자 두 방식으로 각각 최대 30개 청크를 고른다. 둘 다 같은 SQL 안에서 공개 영상 ID 서브쿼리(`CatalogPublicVideoService.buildPublicVideoIds`: 공개 피드와 같은 조각 = pipeline 공개 피드 후보 + 최신 관리자 분류 결정, 최종 분류가 공개 분류)로 Top-N 전에 거른다. 보류·거절 채널, 미분류·분류 없음, 요약 없는 영상은 나오지 않는다.
+  - 벡터: embedder `/embed`(`kind: query`, embedder가 `query: ` 접두사를 붙인다. 색인은 `passage: `)로 받은 질의 벡터와 정확 cosine(HNSW 없음). 질의와 같은 `model_id`의 청크만 비교하고, 유사도 0.85 미만은 버린다.
+  - 글자: pg_trgm `word_similarity(q, text)` 0.25 이상(`<%`, 하한은 그 트랜잭션에만 `set_config(…, TRUE)`). 기본값 0.6은 문장형 질문에서 후보가 거의 없다.
+  - 하한 근거(S-3 실측, 실제 embedder 이미지·pgvector 이미지, M-BENCH 영상 30편 392청크): 정답 질문 30개와 무관 질문 10개를 같은 순위 규칙으로 돌렸다. 벡터 0.85에서 무관 질문의 벡터 후보가 모두 0개(무관 최고 유사도 0.847)이고, 글자 0.25와 함께 하이브리드 Recall@10 19/30, 무관 질문 9/10이 결과 없음이다(하한 없음 22/30·0/10, 글자 기본 0.6이면 15/30·10/10).
+- **순위**(RRF k=60): 청크 점수 = 두 방식 순위 r의 1/(60 + r) 합, 영상 점수 = 그 영상 최고 청크 점수(합산 아님), 영상 점수순(같으면 videoId순) 최대 20편, 다음 쪽 없음.
+- **구간**: 전사 청크만 구간이 된다. 첫 구간은 최고 점수, 두 번째는 첫 구간과 청크 순번 차가 2 이상인 다음 점수 청크(없으면 1개). 제목·요약(meta) 청크가 일치하면 `matchedMeta: true`이고, 같은 영상에 전사 구간이 있으면 그 구간을 보인다(meta만이면 구간 없음).
+- **발췌**: 약 150자. 글자 후보면 질의 단어(긴 것부터, 못 찾으면 끝 글자를 뗀 형태)가 처음 나오는 곳 앞 40자부터, 벡터로만 찾았으면 청크 앞부분. 잘린 쪽에 `…`. 청크 전체 글·전사 전문은 응답에 넣지 않는다.
+- **embedder 장애**: 질의 임베딩은 1.5초 상한, 재시도 없음. `EmbedderRequestError`(연결 실패·시간 초과·HTTP 오류·응답 계약 위반)면 경고 로그를 남기고 글자 후보만으로 답한다(`mode: "keyword"`, 200). 글자 후보 조회는 임베딩을 기다리지 않고 함께 시작한다. DB 오류는 다른 경로처럼 500이다.
+- **요청 속도 제한**(`guard/search-rate-limit.guard.ts`, 질의 검증보다 먼저): 클라이언트 키당 고정 창 60초에 30회, 넘으면 429 + `Retry-After`(창이 끝날 때까지 초). 키는 `x-aitube-client-ip` 헤더(web이 넣는다: api는 외부에 노출되지 않고 Caddy는 web만 프록시하므로 내부 헤더를 믿는다), 없으면 소켓 IP. 상태는 프로세스 메모리(api 인스턴스 하나)이고 끝난 창은 창 길이마다 한 번 지운다. 재시작하면 비워진다.
+- 결과 캐시·질의 로그는 없다(접근 로그는 경로만 싣고 쿼리 문자열을 싣지 않는다).
 
 ## 8. 명명
 

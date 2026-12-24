@@ -15,10 +15,10 @@ import {
   PipelineModule,
   PipelineRelayModule,
 } from './modules/pipeline/pipeline.module.js'
-import { SearchIndexSchedulerModule } from './modules/search/search.module.js'
+import { SearchIndexSchedulerModule, SearchModule } from './modules/search/search.module.js'
 import { StatusModule } from './modules/status/status.module.js'
 
-/** ROLE=api(기본) HTTP 앱 조립: 인프라·기능 모듈과 전역 provider만 등록한다(라우트·업무 로직 없음). */
+/** ROLE=api(기본) HTTP 앱 조립: 인프라·기능 모듈과 전역 provider만 등록한다(라우트·업무 로직 없음). 공개 검색이 EMBEDDER_URL을 읽는다 */
 @Module({
   imports: [
     // HTTP 설정(HOST·PORT)은 main.ts가 app.get(HTTP_CONFIG)로 읽는다
@@ -32,6 +32,7 @@ import { StatusModule } from './modules/status/status.module.js'
     DiscoveryModule,
     PipelineModule,
     CatalogModule,
+    SearchModule,
   ],
   providers: [
     {

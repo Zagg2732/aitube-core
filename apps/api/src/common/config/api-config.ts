@@ -219,13 +219,13 @@ export function readLeaseConfig(env: Env = process.env): LeaseConfig {
 }
 
 /**
- * EMBEDDER_URL(필수, 기본값 없음: 검색 색인(ROLE=jobs·search CLI)만 읽는다). 내부 서비스라 http:// 도 받는다.
+ * EMBEDDER_URL(필수, 기본값 없음: 공개 검색(ROLE=api)·검색 색인(ROLE=jobs·search CLI)이 읽는다). 내부 서비스라 http:// 도 받는다.
  * 경로·쿼리는 쓰지 않고 origin만 남긴다(호출 경로는 클라이언트가 붙인다). 오류 메시지에 값을 싣지 않는다
  */
 export function readEmbedderConfig(env: Env = process.env): EmbedderConfig {
   const raw = env.EMBEDDER_URL?.trim()
   if (!raw)
-    throw new ApiConfigError('EMBEDDER_URL이 없습니다(검색 색인은 임베딩 서비스 주소가 필수).')
+    throw new ApiConfigError('EMBEDDER_URL이 없습니다(검색·검색 색인은 임베딩 서비스 주소가 필수).')
   const url = URL.parse(raw)
   const hasScheme = url?.protocol === 'http:' || url?.protocol === 'https:'
   if (url === null || !hasScheme || url.username !== '' || url.password !== '') {

@@ -10,6 +10,7 @@ import {
 import {
   AdminJobListService,
   CatalogCategoryService,
+  CatalogPublicVideoService,
   CatalogService,
   CatalogStatsSchedulerService,
 } from './catalog.service.js'
@@ -21,6 +22,7 @@ import { AdminJobListRepository } from './repository/admin-job-list.repository.j
 import { CategoryDecisionRepository } from './repository/category-decision.repository.js'
 import { FeaturedVideoRepository } from './repository/featured-video.repository.js'
 import { PublicFeedRepository } from './repository/public-feed.repository.js'
+import { PublicVideoIdsRepository } from './repository/public-video-ids.repository.js'
 import { VideoStatsRepository } from './repository/video-stats.repository.js'
 
 @Module({
@@ -53,3 +55,11 @@ export class CatalogModule {}
   ],
 })
 export class CatalogStatsSchedulerModule {}
+
+/** 공개 노출 조건(공개 영상 ID 서브쿼리). 검색(search)이 import한다 */
+@Module({
+  imports: [PipelineSummaryModule],
+  providers: [CatalogPublicVideoService, PublicVideoIdsRepository],
+  exports: [CatalogPublicVideoService],
+})
+export class CatalogPublicVideoModule {}

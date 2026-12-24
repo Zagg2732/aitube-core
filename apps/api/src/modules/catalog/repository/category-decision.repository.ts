@@ -1,5 +1,5 @@
 import { Inject, Injectable } from '@nestjs/common'
-import { desc, getTableName, inArray } from 'drizzle-orm'
+import { type AnyColumn, desc, eq, getTableName, inArray } from 'drizzle-orm'
 import { type Database, DB } from '../../../common/database/database.module.js'
 import { dbWrite } from '../../../common/database/db-write.js'
 import { categoryDecisions } from '../schema/catalog.schema.js'
@@ -14,6 +14,17 @@ export const latestCategoryDecisionOrder = [
   desc(categoryDecisions.createdAt),
   desc(categoryDecisions.id),
 ]
+
+/** 영상 하나의 최신 관리자 분류 결정(LATERAL로 붙인다. 없으면 모델 분류를 쓴다: resolveVideoCategory와 같은 우선순위) */
+export function selectLatestCategoryDecision(db: Database, videoId: AnyColumn) {
+  return db
+    .select({ category: categoryDecisions.category })
+    .from(categoryDecisions)
+    .where(eq(categoryDecisions.videoId, videoId))
+    .orderBy(...latestCategoryDecisionOrder)
+    .limit(1)
+    .as('latest_category_decision')
+}
 
 @Injectable()
 export class CategoryDecisionRepository {

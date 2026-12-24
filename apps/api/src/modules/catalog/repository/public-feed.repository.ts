@@ -6,8 +6,8 @@ import { dbWrite } from '../../../common/database/db-write.js'
 import { PipelineSummaryService } from '../../pipeline/pipeline.service.js'
 import { PUBLIC_VIDEO_PAGE_SIZE, type PublicFeedRow } from '../domain/public-video.js'
 import type { PublicFeedCursor } from '../domain/video-cursor.js'
-import { categoryDecisions, videoStats } from '../schema/catalog.schema.js'
-import { latestCategoryDecisionOrder } from './category-decision.repository.js'
+import { videoStats } from '../schema/catalog.schema.js'
+import { selectLatestCategoryDecision } from './category-decision.repository.js'
 import { buildPublicStatsFields } from './video-stats.repository.js'
 
 type PublicFeedRecord = Omit<PublicFeedRow, 'video'> & { publishedAt: Date | null }
@@ -26,13 +26,7 @@ export class PublicFeedRepository {
     after: PublicFeedCursor | null,
   ): Promise<PublicFeedRecord[]> {
     const candidates = this.summaries.buildPublicFeedCandidates()
-    const decision = this.db
-      .select({ category: categoryDecisions.category })
-      .from(categoryDecisions)
-      .where(eq(categoryDecisions.videoId, candidates.videoId))
-      .orderBy(...latestCategoryDecisionOrder)
-      .limit(1)
-      .as('latest_category_decision')
+    const decision = selectLatestCategoryDecision(this.db, candidates.videoId)
 
     const collected = this.summaries.buildCollectedVideoStats()
     const stats = buildPublicStatsFields(collected)

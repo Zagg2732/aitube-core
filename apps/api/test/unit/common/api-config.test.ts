@@ -39,7 +39,7 @@ describe('임베딩 서비스 설정(EMBEDDER_URL)', () => {
   })
 
   it.each([
-    [{}, 'EMBEDDER_URL이 없습니다(검색 색인은 임베딩 서비스 주소가 필수).'],
+    [{}, 'EMBEDDER_URL이 없습니다(검색·검색 색인은 임베딩 서비스 주소가 필수).'],
     ...['embedder:3300', 'ftp://e.invalid', 'http://user:synthetic-secret@e.invalid'].map((url) => [
       { EMBEDDER_URL: url },
       'EMBEDDER_URL은 사용자 정보 없는 http:// 또는 https:// URL이어야 합니다.',

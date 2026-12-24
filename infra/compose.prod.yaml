@@ -136,6 +136,8 @@ services:
       LEASE_TTL_MS: ${LEASE_TTL_MS:-}
       JOB_DEADLINE_TRANSCRIBE_MS: ${JOB_DEADLINE_TRANSCRIBE_MS:-}
       JOB_DEADLINE_SUMMARIZE_MS: ${JOB_DEADLINE_SUMMARIZE_MS:-}
+      # 공개 검색 질의 임베딩. embedder가 내려가 있으면 글자 검색만으로 답하므로 depends_on에 넣지 않는다
+      EMBEDDER_URL: http://embedder:3300
     # Mac 워커의 /internal/*용. web·admin은 내부 네트워크로 api:3001에 붙는다
     ports:
       - ${AITUBE_TAILNET_BIND:-127.0.0.1}:3001:3001

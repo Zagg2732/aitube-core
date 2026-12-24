@@ -19,6 +19,7 @@ import {
 import {
   AdminJobListService,
   CatalogCategoryService,
+  CatalogPublicVideoService,
   CatalogService,
   CatalogStatsSchedulerService,
 } from '../../src/modules/catalog/catalog.service.js'
@@ -26,6 +27,7 @@ import { AdminJobListRepository } from '../../src/modules/catalog/repository/adm
 import { CategoryDecisionRepository } from '../../src/modules/catalog/repository/category-decision.repository.js'
 import { FeaturedVideoRepository } from '../../src/modules/catalog/repository/featured-video.repository.js'
 import { PublicFeedRepository } from '../../src/modules/catalog/repository/public-feed.repository.js'
+import { PublicVideoIdsRepository } from '../../src/modules/catalog/repository/public-video-ids.repository.js'
 import { VideoStatsRepository } from '../../src/modules/catalog/repository/video-stats.repository.js'
 import { DiscoveryController } from '../../src/modules/discovery/discovery.controller.js'
 import {
@@ -69,10 +71,13 @@ import { PipelineSettingsRepository } from '../../src/modules/pipeline/repositor
 import { SearchSourceRepository } from '../../src/modules/pipeline/repository/search-source.repository.js'
 import { SummarizedVideoClassificationRepository } from '../../src/modules/pipeline/repository/summarized-video-classification.repository.js'
 import { EmbedderClient } from '../../src/modules/search/client/embedder.client.js'
+import { SearchRepository } from '../../src/modules/search/repository/search.repository.js'
 import { SearchIndexRepository } from '../../src/modules/search/repository/search-index.repository.js'
+import { SearchController } from '../../src/modules/search/search.controller.js'
 import {
   SearchIndexSchedulerService,
   SearchIndexService,
+  SearchService,
 } from '../../src/modules/search/search.service.js'
 import { StatusController } from '../../src/modules/status/status.controller.js'
 import { StatusService } from '../../src/modules/status/status.service.js'
@@ -122,6 +127,13 @@ const CLASS_INJECTIONS: readonly ClassInjection[] = [
   [DiscoveryService, 0, DiscoveryRepository],
   [DiscoveryService, 1, YouTubeRawLogRepository],
   [DiscoveryVideoService, 0, DiscoveryRepository],
+  [SearchController, 0, SearchService],
+  [SearchService, 0, SearchRepository],
+  [SearchService, 1, EmbedderClient],
+  [SearchService, 2, PipelineSummaryService],
+  [SearchRepository, 1, CatalogPublicVideoService],
+  [CatalogPublicVideoService, 0, PublicVideoIdsRepository],
+  [PublicVideoIdsRepository, 1, PipelineSummaryService],
 ]
 
 /** ROLE=jobs(JobsAppModule)에서만 등록되는 클래스 주입 */

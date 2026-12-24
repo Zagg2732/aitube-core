@@ -1,3 +1,4 @@
+import type { SearchResponse } from '@aitube/contracts'
 import {
   type BeforeApplicationShutdown,
   Injectable,
@@ -5,14 +6,23 @@ import {
   type OnApplicationBootstrap,
 } from '@nestjs/common'
 import { DbWriteError } from '../../common/database/db-write.js'
-import { PipelineSearchSourceService } from '../pipeline/pipeline.service.js'
-import { EmbedderClient, EmbedderRequestError } from './client/embedder.client.js'
+import {
+  PipelineSearchSourceService,
+  PipelineSummaryService,
+} from '../pipeline/pipeline.service.js'
+import {
+  EmbedderClient,
+  EmbedderRequestError,
+  type QueryEmbedding,
+} from './client/embedder.client.js'
 import {
   buildMetaChunks,
   buildTranscriptChunks,
   type CountPassageTokens,
   type SearchChunkDraft,
 } from './domain/search-chunk.js'
+import { rankSearchResults, toSearchResultItems } from './domain/search-result.js'
+import { SearchRepository } from './repository/search.repository.js'
 import { type IndexedChunk, SearchIndexRepository } from './repository/search-index.repository.js'
 
 /** 강제 재색인 결과 수 */
@@ -165,6 +175,50 @@ export class SearchIndexService {
       }
     }
     return { modelId, indexed }
+  }
+}
+
+/**
+ * 공개 하이브리드 검색(ROLE=api): 질의 벡터 정확 cosine Top-N과 pg_trgm Top-N을 RRF로 합쳐 영상 단위로 답한다.
+ * 공개 피드에 보이는 영상만 후보가 된다. embedder가 실패하거나 시간 안에 답하지 않으면 글자 검색만으로 답한다(mode keyword)
+ */
+@Injectable()
+export class SearchService {
+  readonly #logger = new Logger(SearchService.name)
+
+  constructor(
+    private readonly repository: SearchRepository,
+    private readonly embedder: EmbedderClient,
+    private readonly summaries: PipelineSummaryService,
+  ) {}
+
+  async getSearchResultList(query: string): Promise<SearchResponse> {
+    // 글자 후보 조회는 질의 임베딩을 기다리지 않는다(둘을 함께 시작해 한쪽 실패가 처리되지 않은 채 남지 않게 Promise.all)
+    const [keywordCandidates, queryEmbedding] = await Promise.all([
+      this.repository.findKeywordCandidates(query),
+      this.#embedQuery(query),
+    ])
+    const vectorCandidates =
+      queryEmbedding === null
+        ? []
+        : await this.repository.findVectorCandidates(queryEmbedding.embedding, queryEmbedding.model)
+    const ranked = rankSearchResults(query, vectorCandidates, keywordCandidates)
+    const videos = await this.summaries.findCollectedVideos(ranked.map(({ videoId }) => videoId))
+    return {
+      query,
+      mode: queryEmbedding === null ? 'keyword' : 'hybrid',
+      results: toSearchResultItems(ranked, videos),
+    }
+  }
+
+  async #embedQuery(query: string): Promise<QueryEmbedding | null> {
+    try {
+      return await this.embedder.fetchQueryEmbedding(query)
+    } catch (error) {
+      if (!(error instanceof EmbedderRequestError)) throw error
+      this.#logger.warn(`검색 질의 임베딩 실패, 글자 검색만 사용: ${error.message}`)
+      return null
+    }
   }
 }
 

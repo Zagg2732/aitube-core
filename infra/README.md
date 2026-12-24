@@ -45,7 +45,7 @@ docker build -f apps/web/Dockerfile -t aitube-web:local .
 docker build -f apps/admin/Dockerfile -t aitube-admin:local .
 docker build -f apps/embedder/Dockerfile -t aitube-embedder:local .   # 빌드 때 고정 revision 모델(약 135MB)을 Hugging Face에서 받는다
 
-docker run --rm -e ROLE=api  -e DATABASE_URL=… aitube-api:local                       # HTTP 서버(HOST=0.0.0.0, PORT 기본 3001)
+docker run --rm -e ROLE=api  -e DATABASE_URL=… -e EMBEDDER_URL=http://… aitube-api:local # HTTP 서버(HOST=0.0.0.0, PORT 기본 3001, 공개 검색 때문에 EMBEDDER_URL 필수)
 docker run --rm -e ROLE=jobs -e DATABASE_URL=… -e REDIS_URL=redis://… -e EMBEDDER_URL=http://… aitube-api:local # relay·예약 실행기·검색 색인(REDIS_URL·EMBEDDER_URL 필수)
 docker run --rm -e DATABASE_URL=… aitube-api:local node dist/cli.js db:migrate         # 마이그레이션(같은 이미지)
 # 아래 `api`는 운영 Compose 네트워크의 api 서비스 이름을 전제로 한 값이다(단독 docker run에서는 닿지 않음)
@@ -584,9 +584,10 @@ DROP ROLE aitube_admin;
 
 - 청크: 전사 세그먼트를 passage 토큰 320 안에서 최대로 묶고 인접 청크와 1세그먼트 겹칩니다(상한 480, 넘는 세그먼트는 문자 기준으로 나눔, 원본 시각 보존). 영상 제목·요약은 `meta` 청크(시각 없음)입니다. 규칙은 `apps/api/src/modules/search/domain/search-chunk.ts`.
 - 교체: 영상의 임베딩을 전부 받은 뒤 한 트랜잭션에서 그 영상 청크를 지우고 다시 넣습니다. embedder 장애·응답 오류면 아무것도 쓰지 않고 다음 주기에 다시 고릅니다(jobs 로그 `검색 색인 주기 실패: …`).
-- 설정: jobs와 검색 CLI는 `EMBEDDER_URL`이 필수입니다(운영 compose는 `http://embedder:3300` 고정, 비밀 아님).
+- 설정: api(공개 검색)·jobs·검색 CLI는 `EMBEDDER_URL`이 필수입니다(없으면 기동 실패. 운영 compose는 `http://embedder:3300` 고정, 비밀 아님). 실행 중 embedder 장애는 api가 글자 검색만으로 답하고(응답 `mode: "keyword"`, api 로그 `검색 질의 임베딩 실패, 글자 검색만 사용: …`) jobs는 그 주기를 건너뜁니다.
 - 강제 재색인(모델 교체 확인·문제 영상 재처리): 서버에서 `sudo docker compose -p aitube-prod -f /opt/aitube/compose.prod.yaml --env-file /opt/aitube/.env.prod exec jobs node dist/cli.js search:reindex`(전체) 또는 `… search:reindex-video <videoId>`. 모델을 바꾸면 응답 `model`이 달라져 대조 주기가 자동으로 모두 다시 색인하므로 보통은 필요 없습니다.
 - 확인 SQL: `SELECT count(*), max(indexed_at) FROM search.video_index;`, `SELECT kind, count(*), avg(token_count) FROM search.chunks GROUP BY kind;`
+- 조회(`GET /search?q=`, api 내부 전용, web 연결은 S-4): 공개 피드에 보이는 영상만, 결과 최대 20편·영상당 구간 2개. 요청 속도 제한은 클라이언트 IP(web이 넣는 `x-aitube-client-ip`, 없으면 소켓 IP)당 분당 30회(넘으면 429 + `Retry-After`)이고 api 프로세스 메모리에만 있어 재시작하면 비워집니다. 규칙은 `docs/standards/backend-structure.md` §7.3.
 
 ## DB 스키마·마이그레이션 (Drizzle)
 

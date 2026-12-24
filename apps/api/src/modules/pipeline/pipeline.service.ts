@@ -122,6 +122,10 @@ import {
 } from './repository/pipeline.repository.js'
 import { PipelineSettingsRepository } from './repository/pipeline-settings.repository.js'
 import {
+  SearchSourceRepository,
+  type SearchSourceRow,
+} from './repository/search-source.repository.js'
+import {
   SummarizedVideoClassificationRepository,
   type SummarizedVideoClassificationRow,
   type SummarizedVideoPosition,
@@ -145,6 +149,12 @@ export type SummarizedVideoClassification = SummarizedVideoClassificationRow & {
   video: CollectedVideo | null
 }
 export type { SummarizedVideoPosition } from './repository/summarized-video-classification.repository.js'
+
+/** 검색 색인 원천: 원천 리비전 본문과 수집 영상 제목(수집하지 않은 영상이면 빈 문자열) */
+export type SearchSource = SearchSourceRow & { title: string }
+
+/** 영상별 원천 리비전 ID 서브쿼리(search가 색인 기록과 대조한다) */
+export type SearchSourceRevisions = ReturnType<SearchSourceRepository['buildSearchSources']>
 
 /** 결과 계약 파싱 오류(zod는 api의 직접 의존성이 아니라 계약 스키마에서 타입을 얻는다) */
 type ResultParseError =
@@ -372,6 +382,31 @@ export class PipelineSummaryService {
 
   #buildApprovedChannelCondition(): VideoCondition {
     return (videoId) => this.videos.buildApprovedChannelVideoCondition(videoId)
+  }
+}
+
+/**
+ * 검색 색인(search 기능이 PipelineSearchSourceModule로 받는다)의 원천 읽기. 공개 범위 필터는 검색 조회 시점에 하므로
+ * 승인 채널 조건을 걸지 않는다(재승인하면 색인을 다시 만들지 않고 바로 보인다). 제목은 discovery 수집 정보에서 붙인다
+ */
+@Injectable()
+export class PipelineSearchSourceService {
+  constructor(
+    private readonly repository: SearchSourceRepository,
+    private readonly videos: DiscoveryVideoService,
+  ) {}
+
+  buildSearchSources(): SearchSourceRevisions {
+    return this.repository.buildSearchSources()
+  }
+
+  /** 영상의 현재 원천. 요약 리비전이 없으면 null */
+  async findSearchSource(videoId: string): Promise<SearchSource | null> {
+    const [source, videos] = await Promise.all([
+      this.repository.findSearchSource(videoId),
+      this.videos.findCollectedVideos([videoId]),
+    ])
+    return source === null ? null : { ...source, title: videos.get(videoId)?.title ?? '' }
   }
 }
 

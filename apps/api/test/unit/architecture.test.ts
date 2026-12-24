@@ -42,8 +42,8 @@ const CONFIG_DIR = 'common/config/'
 const MAX_DEPTH = 3 // modules/<domain>/<role>/x.ts
 const FORBIDDEN_PAIRS: ReadonlyArray<readonly [string, string]> = [['discovery', 'catalog']]
 const KNOWN_DOMAINS = ['discovery', 'catalog']
-/** B-5 예외: 기능 이름과 철자가 겹치는 외부 표준 키(OpenTelemetry semantic conventions 로그 필드). 리터럴 전체가 같을 때만 뺀다 */
-const COMMON_EXTERNAL_KEY_LITERALS = ['http.response.status_code']
+/** B-5 예외: 기능 이름과 철자가 겹치는 외부 표준 키(OpenTelemetry 로그 필드, YouTube Data API 리소스 이름 search.list). 리터럴 전체가 같을 때만 뺀다 */
+const COMMON_EXTERNAL_KEY_LITERALS = ['http.response.status_code', 'search']
 const KEBAB_FILE = /^[a-z0-9]+(?:-[a-z0-9]+)*(?:\.[a-z0-9]+(?:-[a-z0-9]+)*)*\.ts$/
 // domain/이 import할 수 있는 패키지 화이트리스트(그 외 pg·ioredis·bullmq·axios·undici·node:*·@nestjs/* 등 전부 차단)
 const DOMAIN_ALLOWED_PACKAGES = /^@aitube\/contracts(?:\/|$)/

@@ -31,6 +31,8 @@ import {
   WorkerRegistrationError,
 } from '../../src/modules/pipeline/pipeline.service.js'
 import type { PipelineSettingsRepository } from '../../src/modules/pipeline/repository/pipeline-settings.repository.js'
+import { SearchIndexModule } from '../../src/modules/search/search.module.js'
+import { SearchIndexService } from '../../src/modules/search/search.service.js'
 
 /** 종료 실패 출력에 실리면 안 되는 비밀·원인 */
 const CLOSE_SECRET_PATTERN = /synthClosePw|synth-close-cause|mongodb:/
@@ -66,7 +68,7 @@ describe('CLI 명령 분기', () => {
     },
   )
 
-  it('열 명령을 인식하고 명령별 모듈 구성만으로 실제 배선이 완성된다(db:migrate는 DB만·HTTP·Mongo·YouTube 설정 불필요, discovery는 DB·Mongo·DiscoveryService)', async () => {
+  it('열두 명령을 인식하고 명령별 모듈 구성만으로 실제 배선이 완성된다(db:migrate는 DB만·HTTP·Mongo·YouTube 설정 불필요, discovery는 DB·Mongo·DiscoveryService)', async () => {
     expect(new Set(Object.keys(COMMANDS))).toEqual(
       new Set([
         'db:migrate',
@@ -79,6 +81,8 @@ describe('CLI 명령 분기', () => {
         'jobs:failed',
         'jobs:retry',
         'jobs:rerun',
+        'search:reindex',
+        'search:reindex-video',
       ]),
     )
     expect(USAGE).toContain('worker:register <워커ID>')
@@ -116,6 +120,31 @@ describe('CLI 명령 분기', () => {
       } finally {
         await discovery.close()
       }
+    }
+  })
+})
+
+describe('CLI 검색 재색인 명령(search:reindex·search:reindex-video)', () => {
+  it('DB와 검색 색인 모듈만 쓰고, Mongo·YouTube·Redis·lease 설정 없이 embedder 주소만으로 실제 배선이 완성된다', async () => {
+    for (const name of ['search:reindex', 'search:reindex-video']) {
+      expect(new Set(COMMANDS[name].imports)).toEqual(new Set([DatabaseModule, SearchIndexModule]))
+    }
+    expect(COMMANDS['search:reindex-video'].params).toEqual(['<videoId>'])
+    vi.stubEnv('EMBEDDER_URL', 'http://127.0.0.1:1')
+    vi.stubEnv('REDIS_URL', '')
+    vi.stubEnv('LEASE_TTL_MS', 'not-a-number')
+    let search: TestingModule | undefined
+    try {
+      search = await Test.createTestingModule({
+        imports: COMMANDS['search:reindex'].imports,
+      }).compile()
+      expect(search.get(SearchIndexService)).toBeInstanceOf(SearchIndexService)
+      for (const token of [MONGO_CONFIG, YOUTUBE_CONFIG, REDIS_CONFIG, LEASE_CONFIG]) {
+        expect(() => search?.get(token)).toThrow()
+      }
+    } finally {
+      await search?.close()
+      vi.unstubAllEnvs()
     }
   })
 })

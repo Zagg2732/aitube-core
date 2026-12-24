@@ -12,6 +12,7 @@ import {
   PipelineReconcilerService,
   PipelineRelayService,
 } from '../../src/modules/pipeline/pipeline.service.js'
+import { SearchIndexSchedulerService } from '../../src/modules/search/search.service.js'
 
 const UNREACHABLE_DATABASE_URL = 'postgres://synth:synth@127.0.0.1:1/aitube'
 let app: INestApplicationContext | undefined
@@ -20,6 +21,7 @@ let app: INestApplicationContext | undefined
 const statsBoot = vi.spyOn(CatalogStatsSchedulerService.prototype, 'onApplicationBootstrap')
 const relayBoot = vi.spyOn(PipelineRelayService.prototype, 'onApplicationBootstrap')
 const periodicBoot = vi.spyOn(PipelinePeriodicCollectionService.prototype, 'onApplicationBootstrap')
+const searchBoot = vi.spyOn(SearchIndexSchedulerService.prototype, 'onApplicationBootstrap')
 
 afterEach(async () => {
   await app?.close()
@@ -27,6 +29,7 @@ afterEach(async () => {
   vi.unstubAllEnvs()
   relayBoot.mockClear()
   statsBoot.mockClear()
+  searchBoot.mockClear()
   periodicBoot.mockClear()
 })
 
@@ -43,11 +46,12 @@ describe('ROLE별 기동(main.ts bootstrap)', () => {
     expect(() => app?.get(PipelineCollectionSchedulerService, { strict: false })).toThrow()
     expect(() => app?.get(CatalogStatsSchedulerService, { strict: false })).toThrow()
     expect(() => app?.get(PipelinePeriodicCollectionService, { strict: false })).toThrow()
+    expect(() => app?.get(SearchIndexSchedulerService, { strict: false })).toThrow()
     expect(relayBoot).not.toHaveBeenCalled()
   })
 
   it('ROLE=jobs: HTTP 서버 없이 컨텍스트만 띄우고 relay·reconciler·수집 실행기 루프가 돈다', async () => {
-    stubEnv({ ROLE: 'jobs', REDIS_URL: 'redis://127.0.0.1:1' })
+    stubEnv({ ROLE: 'jobs', REDIS_URL: 'redis://127.0.0.1:1', EMBEDDER_URL: 'http://127.0.0.1:1' })
     app = await bootstrap({ logger: false })
     expect('getHttpServer' in app).toBe(false)
     expect(() => app?.get(HTTP_CONFIG, { strict: false })).toThrow()
@@ -57,6 +61,7 @@ describe('ROLE별 기동(main.ts bootstrap)', () => {
     expect(relayBoot).toHaveBeenCalledOnce()
     expect(statsBoot).toHaveBeenCalledOnce()
     expect(periodicBoot).toHaveBeenCalledOnce()
+    expect(searchBoot).toHaveBeenCalledOnce()
   })
 
   it('ROLE=jobs인데 REDIS_URL이 없으면 기동이 실패한다(fail-closed)', async () => {

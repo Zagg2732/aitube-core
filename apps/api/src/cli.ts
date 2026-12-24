@@ -1,4 +1,4 @@
-// api 운영 명령 CLI 진입점(main.ts의 HTTP 서버와 나란히): db:migrate·discovery:*·worker:register·worker:revoke·settings:summary-model·jobs:failed·jobs:retry·jobs:rerun. 명령마다 필요한 모듈만 Nest 애플리케이션 컨텍스트로 띄운다.
+// api 운영 명령 CLI 진입점(main.ts의 HTTP 서버와 나란히): db:migrate·discovery:*·worker:register·worker:revoke·settings:summary-model·jobs:failed·jobs:retry·jobs:rerun·search:reindex·search:reindex-video. 명령마다 필요한 모듈만 Nest 애플리케이션 컨텍스트로 띄운다.
 // 실행: 루트에서 `npm run db:migrate` 등(api 빌드 후 node apps/api/dist/cli.js <명령>)
 import 'reflect-metadata'
 import { type INestApplicationContext, Module, type ModuleMetadata } from '@nestjs/common'
@@ -19,6 +19,8 @@ import {
   PipelineSettingsService,
   PipelineWorkerService,
 } from './modules/pipeline/pipeline.service.js'
+import { SearchIndexModule } from './modules/search/search.module.js'
+import { SearchIndexService } from './modules/search/search.service.js'
 
 /** 출력 대상(테스트에서 바꾼다) */
 export interface CliOutput {
@@ -48,6 +50,8 @@ const WORKER_IMPORTS = [DatabaseModule, PipelineWorkerModule]
 const SETTINGS_IMPORTS = [DatabaseModule, PipelineSettingsModule]
 // FAILED 잡 조회·재시도·재전사: DB만(재발행은 outbox 행을 relay가 처리한다)
 const JOBS_IMPORTS = [DatabaseModule, PipelineFailureModule]
+// 검색 강제 재색인: DB와 embedder(EMBEDDER_URL)만
+const SEARCH_IMPORTS = [DatabaseModule, SearchIndexModule]
 
 /** 명령 이름 → 필요한 모듈 + 실행 함수. 반환값은 종료 코드. */
 export const COMMANDS: Record<string, Command> = {
@@ -171,6 +175,26 @@ export const COMMANDS: Record<string, Command> = {
       out.log(
         `전사 ${jobKey}: 세대 ${generation}(attempt 0)으로 재전사를 대기시켰습니다. 이전 세대 결과는 남고, 완료되면 요약도 새 세대로 다시 만듭니다.`,
       )
+      return 0
+    },
+  },
+  'search:reindex': {
+    imports: SEARCH_IMPORTS,
+    async run(app, out) {
+      const { indexed, total } = await app.get(SearchIndexService).reindexAllVideos()
+      out.log(`검색 재색인 ${indexed}/${total}편 완료`)
+      return 0
+    },
+  },
+  'search:reindex-video': {
+    imports: SEARCH_IMPORTS,
+    params: ['<videoId>'],
+    async run(app, out, [videoId]) {
+      if (!(await app.get(SearchIndexService).reindexVideo(videoId))) {
+        out.error(`영상 ${videoId}: 요약 리비전이 없어 색인할 원천이 없습니다.`)
+        return 1
+      }
+      out.log(`영상 ${videoId} 검색 재색인 완료`)
       return 0
     },
   },

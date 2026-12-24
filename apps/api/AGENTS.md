@@ -5,7 +5,7 @@
 ## 핵심 규칙
 
 1. 코드는 `src/modules/<기능>/`에 둔다. 루트에는 `<기능>.module.ts`(필수)와 필요할 때만 `<기능>.controller.ts`·`<기능>.service.ts`를 두고, 하위 폴더는 `dto/`·`domain/`·`repository/`·`schema/`·`client/`·`guard/`·`pipe/`만 쓴다(단수형). 기능 전용 Guard는 `guard/*.guard.ts`, Pipe는 `pipe/*.pipe.ts`에 두고, `common/http/`에는 기능을 모르는 범용 컴포넌트만 둔다. DTO 검증은 AppModule의 전역 `ValidationPipe`가 맡는다.
-2. `src` 루트는 `main.ts`·`cli.ts`·`app.module.ts`뿐이다. `main.ts`는 ROLE로 분기한다(api: AppModule HTTP 서버, jobs: JobsAppModule 앱 컨텍스트·relay·고아 잡 reconciler·승인 채널 수집 예약 실행기·공개 영상 통계 수집기(`CatalogStatsSchedulerModule`)). AppModule·JobsAppModule은 `app.module.ts`에서 조립만 한다. 전역 기술 계층 폴더, 앱 내부 `index.ts`, `CommonModule`·`SharedModule`을 만들지 않는다.
+2. `src` 루트는 `main.ts`·`cli.ts`·`app.module.ts`뿐이다. `main.ts`는 ROLE로 분기한다(api: AppModule HTTP 서버, jobs: JobsAppModule 앱 컨텍스트·relay·고아 잡 reconciler·승인 채널 수집 예약 실행기·공개 영상 통계 수집기(`CatalogStatsSchedulerModule`)·검색 색인 대조 실행기(`SearchIndexSchedulerModule`)). AppModule·JobsAppModule은 `app.module.ts`에서 조립만 한다. 전역 기술 계층 폴더, 앱 내부 `index.ts`, `CommonModule`·`SharedModule`을 만들지 않는다.
 3. 다른 기능은 `<기능>.module.ts`·`<기능>.service.ts`만 import한다. 유일한 예외로, Controller는 다른 기능의 `guard/*.guard.ts`·`pipe/*.pipe.ts`에서 Guard·Pipe **클래스만** 직접 import해 `@UseGuards()`·`@UsePipes()`(또는 매개변수 Pipe)로 명시한다. 그 파일의 토큰·타입·유틸은 가져오지 않는다. 순환·`forwardRef`를 쓰지 않고 Discovery↔Catalog는 서로 import하지 않는다.
 4. Controller는 바인딩과 Service 호출만, Service는 업무 흐름만(HTTP req/res 없음), Repository는 저장소 접근만 맡는다(외부 API 파싱·범용 유틸 없음). 공개 Service 명명은 [구조 정본 §3.1](../../docs/standards/backend-structure.md#31-controller가-호출하는-service-메서드-이름)을 따른다.
 5. `dto/*.dto.ts`에는 DTO 클래스와 형태만 둔다. 생성·수정·응답 타입을 섞지 않고 외부 입력에 `any`를 쓰지 않는다.
@@ -33,4 +33,6 @@ npm run -w @aitube/api test -- test/unit/architecture.test.ts   # 구조 규칙�
 node apps/api/dist/cli.js jobs:failed             # FAILED 잡 목록(jobKey·종류·세대·attempt·kind@단계·실패 시각)
 node apps/api/dist/cli.js jobs:retry <jobKey>     # FAILED·CANCELLED 잡을 새 세대·attempt 0으로 다시 대기(outbox → relay 발행)
 node apps/api/dist/cli.js jobs:rerun <jobKey>     # 끝난(COMPLETED·FAILED·CANCELLED) 전사 잡을 새 세대로 재전사(이전 리비전 유지, 완료되면 요약도 새 세대)
+node apps/api/dist/cli.js search:reindex           # 원천(요약 리비전)이 있는 모든 영상을 강제 재색인(EMBEDDER_URL 필요)
+node apps/api/dist/cli.js search:reindex-video <videoId>  # 영상 하나 강제 재색인
 ```

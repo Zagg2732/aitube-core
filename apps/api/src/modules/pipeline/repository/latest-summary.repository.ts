@@ -96,11 +96,13 @@ export class LatestSummaryRepository {
 }
 
 /** 영상마다 대표 요약 잡(관리자 화면과 같은 선택)의 최신 세대 요약 리비전 하나(videoId를 주면 그 영상만) */
-function selectLatestSummaryPerVideo(db: SummaryReader, videoId?: string) {
+export function selectLatestSummaryPerVideo(db: SummaryReader, videoId?: string) {
   const summarize = selectLatestJobPerVideo(db, 'summarize', videoId)
   return db
     .selectDistinctOn([summaryRevisions.videoId], {
       videoId: summaryRevisions.videoId,
+      // 다른 리비전 서브쿼리(전사)와 한 SELECT에 놓일 때 열 이름이 겹치지 않게 별칭을 준다
+      revisionId: sql<number>`${summaryRevisions.id}`.as('summary_revision_id'),
       summary: summaryRevisions.summary,
       createdAt: summaryRevisions.createdAt,
     })

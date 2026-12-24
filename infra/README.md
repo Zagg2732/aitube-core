@@ -46,7 +46,7 @@ docker build -f apps/admin/Dockerfile -t aitube-admin:local .
 docker build -f apps/embedder/Dockerfile -t aitube-embedder:local .   # 빌드 때 고정 revision 모델(약 135MB)을 Hugging Face에서 받는다
 
 docker run --rm -e ROLE=api  -e DATABASE_URL=… aitube-api:local                       # HTTP 서버(HOST=0.0.0.0, PORT 기본 3001)
-docker run --rm -e ROLE=jobs -e DATABASE_URL=… -e REDIS_URL=redis://… aitube-api:local # relay·예약 실행기(REDIS_URL 필수)
+docker run --rm -e ROLE=jobs -e DATABASE_URL=… -e REDIS_URL=redis://… -e EMBEDDER_URL=http://… aitube-api:local # relay·예약 실행기·검색 색인(REDIS_URL·EMBEDDER_URL 필수)
 docker run --rm -e DATABASE_URL=… aitube-api:local node dist/cli.js db:migrate         # 마이그레이션(같은 이미지)
 # 아래 `api`는 운영 Compose 네트워크의 api 서비스 이름을 전제로 한 값이다(단독 docker run에서는 닿지 않음)
 docker run --rm -e API_BASE_URL=http://api:3001 aitube-web:local                       # Next standalone(HOSTNAME=0.0.0.0, PORT=3000)
@@ -78,7 +78,7 @@ docker compose --env-file infra/.env.prod -f infra/compose.prod.yaml logs migrat
 docker compose --env-file infra/.env.prod -f infra/compose.prod.yaml down           # 중지(볼륨 유지)
 ```
 
-기동 순서(`depends_on`)는 다음과 같습니다. `migrate`(api 이미지의 `node dist/cli.js db:migrate`)는 Postgres만 쓰므로 postgres가 healthy가 되면 한 번 실행됩니다(Redis·Mongo 장애가 마이그레이션을 막지 않게). api는 migrate 성공(`service_completed_successfully`)과 postgres·mongo healthy를, jobs는 migrate 성공과 postgres·redis·mongo healthy를 기다립니다. web·admin은 api가 healthy가 되면 뜨고, caddy는 web이 healthy가 되면 뜹니다. 마이그레이션이 실패하면 api·jobs는 뜨지 않습니다. 새 이미지를 배포할 때도 `up -d --wait`를 다시 실행하면 migrate가 먼저 돕니다. 이미 적용된 마이그레이션은 건너뜁니다.
+기동 순서(`depends_on`)는 다음과 같습니다. `migrate`(api 이미지의 `node dist/cli.js db:migrate`)는 Postgres만 쓰므로 postgres가 healthy가 되면 한 번 실행됩니다(Redis·Mongo 장애가 마이그레이션을 막지 않게). api는 migrate 성공(`service_completed_successfully`)과 postgres·mongo healthy를, jobs는 migrate 성공과 postgres·redis·mongo healthy를 기다립니다. web·admin은 api가 healthy가 되면 뜨고, caddy는 web이 healthy가 되면 뜹니다. jobs는 embedder를 기다리지 않습니다(검색 색인 주기는 embedder가 없으면 그 주기만 건너뛰고, relay·수집은 embedder와 무관하다). 마이그레이션이 실패하면 api·jobs는 뜨지 않습니다. 새 이미지를 배포할 때도 `up -d --wait`를 다시 실행하면 migrate가 먼저 돕니다. 이미 적용된 마이그레이션은 건너뜁니다.
 
 > `docker compose … config`는 치환된 비밀번호를 그대로 출력합니다. 문법만 확인할 때는 `config -q`를 씁니다.
 
@@ -575,6 +575,18 @@ DROP ROLE aitube_admin;
 ## 확장(vector, pg_trgm)
 
 `postgres/init/001-extensions.sql`이 확장을 만듭니다. 이 스크립트는 **새 볼륨으로 처음 기동할 때만** 실행됩니다. 이미 있는 볼륨에서는 다시 실행되지 않으니, 그 경우에는 `CREATE EXTENSION`을 직접 실행하거나 볼륨을 초기화하세요.
+
+마이그레이션 0022(`search` 스키마)는 `vector(384)` 열과 `gin_trgm_ops` 인덱스를 만들므로 두 확장이 먼저 있어야 합니다. 운영 DB에서 배포 전에 `SELECT extname FROM pg_extension WHERE extname IN ('vector', 'pg_trgm');`이 두 줄인지 확인합니다(없으면 migrate가 실패하고 api·jobs가 뜨지 않습니다).
+
+## 검색 색인 (Postgres `search` 스키마)
+
+공개 검색(S-3)이 읽는 색인입니다. ROLE=jobs의 검색 색인 실행기가 1분마다 "원천(대표 요약 잡의 최신 세대 요약 리비전, 대표 전사 잡의 반복이 아닌 최신 세대 전사 리비전)이나 임베딩 모델이 `search.video_index`와 다른 영상"을 최대 5편 골라 다시 색인합니다. 지난 주기에 고른 영상 뒤에서 이어 고르고 끝에 닿으면 처음부터 돌므로, 계속 실패하는 영상이 있어도 나머지 영상은 진행합니다(실패는 jobs 로그 `검색 색인 실패(<videoId>): …`). 처음 배포하면 같은 경로로 기존 영상을 채웁니다(백필, 영상당 수 초). 요약이 없는 영상은 공개되지 않으므로 색인하지 않고, 공개 범위(승인 채널) 필터는 검색 조회 때 겁니다.
+
+- 청크: 전사 세그먼트를 passage 토큰 320 안에서 최대로 묶고 인접 청크와 1세그먼트 겹칩니다(상한 480, 넘는 세그먼트는 문자 기준으로 나눔, 원본 시각 보존). 영상 제목·요약은 `meta` 청크(시각 없음)입니다. 규칙은 `apps/api/src/modules/search/domain/search-chunk.ts`.
+- 교체: 영상의 임베딩을 전부 받은 뒤 한 트랜잭션에서 그 영상 청크를 지우고 다시 넣습니다. embedder 장애·응답 오류면 아무것도 쓰지 않고 다음 주기에 다시 고릅니다(jobs 로그 `검색 색인 주기 실패: …`).
+- 설정: jobs와 검색 CLI는 `EMBEDDER_URL`이 필수입니다(운영 compose는 `http://embedder:3300` 고정, 비밀 아님).
+- 강제 재색인(모델 교체 확인·문제 영상 재처리): 서버에서 `sudo docker compose -p aitube-prod -f /opt/aitube/compose.prod.yaml --env-file /opt/aitube/.env.prod exec jobs node dist/cli.js search:reindex`(전체) 또는 `… search:reindex-video <videoId>`. 모델을 바꾸면 응답 `model`이 달라져 대조 주기가 자동으로 모두 다시 색인하므로 보통은 필요 없습니다.
+- 확인 SQL: `SELECT count(*), max(indexed_at) FROM search.video_index;`, `SELECT kind, count(*), avg(token_count) FROM search.chunks GROUP BY kind;`
 
 ## DB 스키마·마이그레이션 (Drizzle)
 

@@ -54,6 +54,8 @@ describe('jobs 프로세스(dist/main.js ROLE=jobs)', () => {
         ROLE: 'jobs',
         DATABASE_URL: testDatabaseUrl,
         REDIS_URL: testRedisUrl,
+        // 검색 색인 실행기는 닿지 않는 embedder 주소로 주기만 실패한다(이 시험의 대상 아님)
+        EMBEDDER_URL: 'http://127.0.0.1:1',
         RELAY_INTERVAL_MS: '200',
         PORT: '',
         HOST: '',

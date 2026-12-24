@@ -17,6 +17,7 @@ import {
   PipelinePeriodicCollectionService,
   PipelineReconcilerService,
   PipelineRelayService,
+  PipelineSearchSourceService,
   PipelineService,
   PipelineSettingsService,
   PipelineSummaryService,
@@ -27,6 +28,7 @@ import { JobCompletionRepository } from './repository/job-completion.repository.
 import { LatestSummaryRepository } from './repository/latest-summary.repository.js'
 import { PipelineRepository } from './repository/pipeline.repository.js'
 import { PipelineSettingsRepository } from './repository/pipeline-settings.repository.js'
+import { SearchSourceRepository } from './repository/search-source.repository.js'
 import { SummarizedVideoClassificationRepository } from './repository/summarized-video-classification.repository.js'
 
 /** 판정 시각: api 프로세스 시스템 시계(시험에서 overrideProvider로 바꾼다) */
@@ -61,6 +63,14 @@ export class PipelineChannelCollectionModule {}
   exports: [PipelineSummaryService],
 })
 export class PipelineSummaryModule {}
+
+/** 검색 색인(SearchIndexModule)이 읽는 영상별 전사·요약 리비전과 제목(PipelineSearchSourceService). HTTP·lease 설정·큐 없음 */
+@Module({
+  imports: [DiscoveryVideoModule],
+  providers: [PipelineSearchSourceService, SearchSourceRepository],
+  exports: [PipelineSearchSourceService],
+})
+export class PipelineSearchSourceModule {}
 
 /** CLI(jobs:failed·jobs:retry): FAILED 잡 조회·재시도만. HTTP·lease 설정·큐 없음(재발행은 outbox 행으로 relay가 한다) */
 @Module({

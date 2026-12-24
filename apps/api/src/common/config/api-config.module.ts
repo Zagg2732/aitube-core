@@ -2,6 +2,7 @@ import { type DynamicModule, type FactoryProvider, Module } from '@nestjs/common
 import {
   type AdminAuthConfig,
   type DatabaseConfig,
+  type EmbedderConfig,
   type HttpConfig,
   type LeaseConfig,
   type MongoConfig,
@@ -10,6 +11,7 @@ import {
   type RelayConfig,
   readAdminAuthConfig,
   readDatabaseConfig,
+  readEmbedderConfig,
   readHttpConfig,
   readLeaseConfig,
   readMongoConfig,
@@ -30,6 +32,7 @@ export const REDIS_CONFIG = Symbol('REDIS_CONFIG')
 export const RELAY_CONFIG = Symbol('RELAY_CONFIG')
 export const LEASE_CONFIG = Symbol('LEASE_CONFIG')
 export const RECONCILE_CONFIG = Symbol('RECONCILE_CONFIG')
+export const EMBEDDER_CONFIG = Symbol('EMBEDDER_CONFIG')
 
 const PROVIDERS = {
   http: { provide: HTTP_CONFIG, useFactory: (): HttpConfig => readHttpConfig() },
@@ -47,6 +50,7 @@ const PROVIDERS = {
     provide: RECONCILE_CONFIG,
     useFactory: (): ReconcileConfig => readReconcileConfig(),
   },
+  embedder: { provide: EMBEDDER_CONFIG, useFactory: (): EmbedderConfig => readEmbedderConfig() },
 } satisfies Record<string, FactoryProvider>
 
 export type ApiConfigFeature = keyof typeof PROVIDERS

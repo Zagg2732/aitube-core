@@ -1,0 +1,221 @@
+import {
+  type BeforeApplicationShutdown,
+  Injectable,
+  Logger,
+  type OnApplicationBootstrap,
+} from '@nestjs/common'
+import { DbWriteError } from '../../common/database/db-write.js'
+import { PipelineSearchSourceService } from '../pipeline/pipeline.service.js'
+import { EmbedderClient, EmbedderRequestError } from './client/embedder.client.js'
+import {
+  buildMetaChunks,
+  buildTranscriptChunks,
+  type CountPassageTokens,
+  type SearchChunkDraft,
+} from './domain/search-chunk.js'
+import { type IndexedChunk, SearchIndexRepository } from './repository/search-index.repository.js'
+
+/** 강제 재색인 결과 수 */
+export interface ReindexCount {
+  indexed: number
+  total: number
+}
+
+/** 대조 주기 한 번에 색인하는 최대 영상 수(백필도 이 속도로 채운다: 영상 하나에 embedder 몇 초) */
+const STALE_VIDEO_LIMIT = 5
+/** 검색 색인 대조 주기(ROLE=jobs) */
+const SEARCH_INDEX_INTERVAL_MS = 60_000
+/**
+ * /embed 한 번의 청크 수. embedder는 추론을 한 번에 하나만 돌리므로 크게 묶으면 그동안 검색 질의가 기다린다
+ * (32×480 요청 약 3초, 8개면 1초 안쪽)
+ */
+const EMBED_BATCH_SIZE = 8
+/** 현재 모델 식별자를 /embed 응답으로 알아내려고 넣는 짧은 문서(색인하지 않는다) */
+const MODEL_PROBE_TEXT = 'aitube'
+
+/**
+ * 검색 색인: 영상의 현재 원천(전사·요약 리비전, 제목)으로 청크를 만들고 임베딩을 전부 받은 뒤 한 트랜잭션에서 교체한다.
+ * embedder·DB가 실패하면 아무것도 쓰지 않는다(이전 색인 유지). jobs 대조 주기와 CLI 강제 재색인이 같은 경로를 쓴다
+ */
+@Injectable()
+export class SearchIndexService {
+  readonly #logger = new Logger(SearchIndexService.name)
+  readonly #countTokens: CountPassageTokens
+  /** 대조 주기 후보 커서: 지난 주기에 고른 마지막 video_id(null이면 처음부터) */
+  #staleCursor: string | null = null
+
+  constructor(
+    private readonly repository: SearchIndexRepository,
+    private readonly sources: PipelineSearchSourceService,
+    private readonly embedder: EmbedderClient,
+  ) {
+    this.#countTokens = (texts) => this.embedder.fetchPassageTokenCounts(texts)
+  }
+
+  /**
+   * 원천 리비전이나 현재 모델이 색인 기록과 다른 영상을 몇 편 다시 색인한다. 색인한 영상 수.
+   * 후보는 지난 주기에 고른 마지막 video_id 뒤에서 고르고, 끝에 닿으면 처음부터 돈다(성공 여부와 관계없이 전진):
+   * 늘 실패하는 영상이 앞자리를 차지해도 뒤 영상까지 닿는다. 커서는 메모리에만 두고 재시작하면 처음부터다.
+   * 영상별 실패는 경고만 남기고 다음 영상으로 넘어가고, 모델 확인(첫 /embed)이 실패하면 embedder 자체 장애라 주기 전체가 실패한다
+   */
+  async indexStaleVideos(): Promise<number> {
+    const modelId = await this.#fetchModelId()
+    let videoIds = await this.#listStaleVideoIds(modelId)
+    if (videoIds.length === 0 && this.#staleCursor !== null) {
+      this.#staleCursor = null
+      videoIds = await this.#listStaleVideoIds(modelId)
+    }
+    this.#staleCursor = videoIds.at(-1) ?? null
+    let indexed = 0
+    for (const videoId of videoIds) {
+      if (await this.#reindexStaleVideo(videoId, modelId)) indexed += 1
+    }
+    return indexed
+  }
+
+  /** 원천이 있는 모든 영상을 바뀐 것과 관계없이 다시 색인한다(CLI). 실패하면 그 자리에서 멈춘다 */
+  async reindexAllVideos(): Promise<ReindexCount> {
+    const videoIds = await this.repository.listSourceVideoIds(this.sources.buildSearchSources())
+    let indexed = 0
+    for (const videoId of videoIds) {
+      if (await this.reindexVideo(videoId)) indexed += 1
+    }
+    return { indexed, total: videoIds.length }
+  }
+
+  /** 영상 하나를 지금 원천으로 다시 색인한다. 요약 리비전이 없어 원천이 없으면 false */
+  async reindexVideo(videoId: string): Promise<boolean> {
+    return this.#indexVideo(videoId, null)
+  }
+
+  #listStaleVideoIds(modelId: string): Promise<string[]> {
+    return this.repository.listStaleVideoIds(
+      this.sources.buildSearchSources(),
+      modelId,
+      this.#staleCursor,
+      STALE_VIDEO_LIMIT,
+    )
+  }
+
+  /** 대조 주기의 영상 하나. 실패는 경고로 남기고 false */
+  async #reindexStaleVideo(videoId: string, cycleModelId: string): Promise<boolean> {
+    try {
+      return await this.#indexVideo(videoId, cycleModelId)
+    } catch (error) {
+      this.#logger.warn(`검색 색인 실패(${videoId}): ${formatIndexFailure(error)}`)
+      return false
+    }
+  }
+
+  /**
+   * 청크를 만들고 임베딩해 교체한다. 원천 텍스트가 모두 비어 청크가 없으면 청크 0개로 기록만 남겨 다음 주기에 건너뛴다
+   * (그때 모델은 주기에서 확인한 값, CLI면 지금 확인한 값)
+   */
+  async #indexVideo(videoId: string, cycleModelId: string | null): Promise<boolean> {
+    const source = await this.sources.findSearchSource(videoId)
+    if (source === null) return false
+    const drafts = [
+      ...(await buildTranscriptChunks(source.segments, this.#countTokens)),
+      ...(await buildMetaChunks(source.title, source.summary, this.#countTokens)),
+    ]
+    const embedded = await this.#embedChunks(drafts)
+    const modelId = embedded.modelId ?? cycleModelId ?? (await this.#fetchModelId())
+    await this.repository.replaceVideoIndex(
+      {
+        videoId,
+        transcriptRevisionId: source.transcriptRevisionId,
+        summaryRevisionId: source.summaryRevisionId,
+        modelId,
+        indexedAt: new Date(),
+      },
+      embedded.indexed,
+    )
+    return true
+  }
+
+  async #fetchModelId(): Promise<string> {
+    const { model } = await this.embedder.fetchPassageEmbeddings([MODEL_PROBE_TEXT])
+    return model
+  }
+
+  /**
+   * 청크를 묶음으로 임베딩한다. 도중에 embedder가 다른 모델로 바뀌면(배포) 섞어 쓰지 않고 실패로 끝낸다.
+   * 청크가 없으면 부르지 않으므로 modelId는 null
+   */
+  async #embedChunks(
+    drafts: readonly SearchChunkDraft[],
+  ): Promise<{ modelId: string | null; indexed: IndexedChunk[] }> {
+    let modelId: string | null = null
+    const indexed: IndexedChunk[] = []
+    for (let offset = 0; offset < drafts.length; offset += EMBED_BATCH_SIZE) {
+      const batch = drafts.slice(offset, offset + EMBED_BATCH_SIZE)
+      const { model, items } = await this.embedder.fetchPassageEmbeddings(
+        batch.map(({ text }) => text),
+      )
+      if (modelId !== null && model !== modelId) {
+        throw new EmbedderRequestError('embedder 모델이 색인 도중 바뀜')
+      }
+      modelId = model
+      for (const [index, draft] of batch.entries()) {
+        indexed.push({
+          ...draft,
+          tokenCount: items[index].tokens,
+          embedding: items[index].embedding,
+        })
+      }
+    }
+    return { modelId, indexed }
+  }
+}
+
+/**
+ * 검색 색인 대조 실행기(ROLE=jobs): SEARCH_INDEX_INTERVAL_MS마다 indexStaleVideos를 부른다. 처음 배포하면 기존 영상을 이 경로로
+ * 채운다(백필). 실패한 주기는 로그만 남기고 다음 주기에 같은 영상을 다시 고른다. 종료 때 진행 중 주기를 기다린다
+ */
+@Injectable()
+export class SearchIndexSchedulerService
+  implements OnApplicationBootstrap, BeforeApplicationShutdown
+{
+  readonly #logger = new Logger(SearchIndexSchedulerService.name)
+  #timer: NodeJS.Timeout | undefined
+  #inFlight: Promise<void> | undefined
+  #isStopped = false
+
+  constructor(private readonly index: SearchIndexService) {}
+
+  onApplicationBootstrap(): void {
+    this.#schedule(0)
+  }
+
+  async beforeApplicationShutdown(): Promise<void> {
+    this.#isStopped = true
+    clearTimeout(this.#timer)
+    await this.#inFlight
+  }
+
+  #schedule(delayMs: number): void {
+    if (this.#isStopped) return
+    this.#timer = setTimeout(() => {
+      this.#inFlight = this.#runOnce().then(() => {
+        this.#inFlight = undefined
+        this.#schedule(SEARCH_INDEX_INTERVAL_MS)
+      })
+    }, delayMs)
+  }
+
+  async #runOnce(): Promise<void> {
+    try {
+      const indexed = await this.index.indexStaleVideos()
+      if (indexed > 0) this.#logger.log(`검색 색인 ${indexed}편`)
+    } catch (error) {
+      this.#logger.warn(`검색 색인 주기 실패: ${formatIndexFailure(error)}`)
+    }
+  }
+}
+
+/** 로그·CLI에 남겨도 안전한 색인 실패 메시지(각 계층이 정제한 메시지만, 그 밖은 내용을 싣지 않는다) */
+function formatIndexFailure(error: unknown): string {
+  return error instanceof EmbedderRequestError || error instanceof DbWriteError
+    ? error.message
+    : '알 수 없는 오류'
+}

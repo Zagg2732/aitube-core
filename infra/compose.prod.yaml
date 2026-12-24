@@ -172,6 +172,8 @@ services:
       RELAY_BATCH_SIZE: ${RELAY_BATCH_SIZE:-}
       RECONCILE_INTERVAL_MS: ${RECONCILE_INTERVAL_MS:-}
       RECONCILE_STALE_AFTER_MS: ${RECONCILE_STALE_AFTER_MS:-}
+      # 검색 색인(1분 대조, 백필 포함). embedder가 내려가 있으면 그 주기만 건너뛰므로 depends_on에 넣지 않는다
+      EMBEDDER_URL: http://embedder:3300
     depends_on:
       migrate: { condition: service_completed_successfully }
       postgres: { condition: service_healthy }
@@ -190,7 +192,7 @@ services:
     restart: unless-stopped
     logging: *logging
     networks: [ internal ]
-    # 호스트 포트 없음: 내부 네트워크의 api만 embedder:3300으로 부른다(S-2·S-3에서 연결)
+    # 호스트 포트 없음: 내부 네트워크의 jobs(검색 색인)와 api(검색 질의, S-3)만 embedder:3300으로 부른다
     # 실측(apps/embedder/AGENTS.md 「측정」): 기동·32×480토큰 요청 최고 약 420MB(토크나이저 약 195MB + ONNX 세션 약 145MB).
     # 힙 상한을 낮춰 기동 때 토크나이저 JSON 잔여물을 빨리 거둔다
     mem_limit: 512m

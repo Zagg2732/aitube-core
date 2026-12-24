@@ -47,6 +47,11 @@ export interface LeaseConfig {
   readonly deadlineMs: Readonly<{ transcribe: number; summarize: number }>
 }
 
+export interface EmbedderConfig {
+  /** 임베딩 서비스(apps/embedder) 기준 URL. 운영은 compose 내부 네트워크의 http://embedder:3300 */
+  readonly url: string
+}
+
 export interface MongoConfig {
   /** 드라이버(mongodb)에 그대로 넘기는 URI */
   readonly uri: string
@@ -211,6 +216,24 @@ export function readLeaseConfig(env: Env = process.env): LeaseConfig {
       summarize: readJobDeadline(env, 'JOB_DEADLINE_SUMMARIZE_MS', ttlMs),
     },
   }
+}
+
+/**
+ * EMBEDDER_URL(필수, 기본값 없음: 검색 색인(ROLE=jobs·search CLI)만 읽는다). 내부 서비스라 http:// 도 받는다.
+ * 경로·쿼리는 쓰지 않고 origin만 남긴다(호출 경로는 클라이언트가 붙인다). 오류 메시지에 값을 싣지 않는다
+ */
+export function readEmbedderConfig(env: Env = process.env): EmbedderConfig {
+  const raw = env.EMBEDDER_URL?.trim()
+  if (!raw)
+    throw new ApiConfigError('EMBEDDER_URL이 없습니다(검색 색인은 임베딩 서비스 주소가 필수).')
+  const url = URL.parse(raw)
+  const hasScheme = url?.protocol === 'http:' || url?.protocol === 'https:'
+  if (url === null || !hasScheme || url.username !== '' || url.password !== '') {
+    throw new ApiConfigError(
+      'EMBEDDER_URL은 사용자 정보 없는 http:// 또는 https:// URL이어야 합니다.',
+    )
+  }
+  return { url: url.origin }
 }
 
 /** MONGODB_URI. 형식은 드라이버가 판단한다 */

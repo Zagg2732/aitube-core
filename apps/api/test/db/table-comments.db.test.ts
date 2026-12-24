@@ -1,4 +1,4 @@
-// catalog·discovery·pipeline 스키마의 모든 일반 테이블에 COMMENT ON TABLE이 있는지 검증한다.
+// catalog·discovery·pipeline·search 스키마의 모든 일반 테이블에 COMMENT ON TABLE이 있는지 검증한다.
 // npm run verify:db가 임시 Postgres에 마이그레이션을 적용한 뒤 실행한다.
 import pg from 'pg'
 import { afterAll, describe, expect, it } from 'vitest'
@@ -9,7 +9,7 @@ interface TableCommentRow {
   comment: string | null
 }
 
-const TARGET_SCHEMAS = ['catalog', 'discovery', 'pipeline'] as const
+const TARGET_SCHEMAS = ['catalog', 'discovery', 'pipeline', 'search'] as const
 
 // 앱 기본값(사용자 개발 DB)으로 붙지 않도록, verify:db가 주입하는 전용 변수가 없으면 쿼리 전에 중단한다
 const testDatabaseUrl = process.env.AITUBE_TEST_DATABASE_URL
@@ -25,7 +25,7 @@ afterAll(async () => {
 })
 
 describe('DB 테이블 주석', () => {
-  it('catalog·discovery·pipeline 스키마의 모든 일반 테이블에 비어 있지 않은 테이블 주석이 있다', async () => {
+  it('catalog·discovery·pipeline·search 스키마의 모든 일반 테이블에 비어 있지 않은 테이블 주석이 있다', async () => {
     const queryResult = await pool.query<TableCommentRow>(
       `SELECT
         n.nspname AS schema_name,

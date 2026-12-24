@@ -50,6 +50,7 @@ import {
   PipelinePeriodicCollectionService,
   PipelineReconcilerService,
   PipelineRelayService,
+  PipelineSearchSourceService,
   PipelineService,
   PipelineSettingsService,
   PipelineSummaryService,
@@ -60,7 +61,14 @@ import { JobCompletionRepository } from '../../src/modules/pipeline/repository/j
 import { LatestSummaryRepository } from '../../src/modules/pipeline/repository/latest-summary.repository.js'
 import { PipelineRepository } from '../../src/modules/pipeline/repository/pipeline.repository.js'
 import { PipelineSettingsRepository } from '../../src/modules/pipeline/repository/pipeline-settings.repository.js'
+import { SearchSourceRepository } from '../../src/modules/pipeline/repository/search-source.repository.js'
 import { SummarizedVideoClassificationRepository } from '../../src/modules/pipeline/repository/summarized-video-classification.repository.js'
+import { EmbedderClient } from '../../src/modules/search/client/embedder.client.js'
+import { SearchIndexRepository } from '../../src/modules/search/repository/search-index.repository.js'
+import {
+  SearchIndexSchedulerService,
+  SearchIndexService,
+} from '../../src/modules/search/search.service.js'
 import { StatusController } from '../../src/modules/status/status.controller.js'
 import { StatusService } from '../../src/modules/status/status.service.js'
 
@@ -124,6 +132,12 @@ const JOBS_CLASS_INJECTIONS: readonly ClassInjection[] = [
   [DiscoveryCollectionService, 0, ChannelCollectionRepository],
   [DiscoveryCollectionService, 1, DiscoveryRepository],
   [DiscoveryCollectionService, 2, YouTubeRawLogRepository],
+  [SearchIndexSchedulerService, 0, SearchIndexService],
+  [SearchIndexService, 0, SearchIndexRepository],
+  [SearchIndexService, 1, PipelineSearchSourceService],
+  [SearchIndexService, 2, EmbedderClient],
+  [PipelineSearchSourceService, 0, SearchSourceRepository],
+  [PipelineSearchSourceService, 1, DiscoveryVideoService],
 ]
 
 /** CLI(settings:summary-model)의 PipelineSettingsModule에서만 등록되는 클래스 주입 */
@@ -135,6 +149,7 @@ describeInjections('AppModule', [AppModule], CLASS_INJECTIONS)
 // 컴파일만 한다(onApplicationBootstrap 미호출 → relay·reconciler 미시작, Redis 미연결)
 describeInjections('JobsAppModule', [JobsAppModule], JOBS_CLASS_INJECTIONS, {
   REDIS_URL: 'redis://127.0.0.1:1',
+  EMBEDDER_URL: 'http://127.0.0.1:1',
 })
 describeInjections(
   'PipelineSettingsModule(CLI settings:summary-model)',

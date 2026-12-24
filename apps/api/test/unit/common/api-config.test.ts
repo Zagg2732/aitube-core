@@ -7,6 +7,7 @@ import {
   DEFAULT_MONGODB_URI,
   readAdminAuthConfig,
   readDatabaseConfig,
+  readEmbedderConfig,
   readHttpConfig,
   readLeaseConfig,
   readMongoConfig,
@@ -26,6 +27,30 @@ import {
   REDIS_CONFIG,
   RELAY_CONFIG,
 } from '../../../src/common/config/api-config.module.js'
+
+describe('임베딩 서비스 설정(EMBEDDER_URL)', () => {
+  it('http(s) URL의 origin만 남긴다(내부 compose 주소 그대로)', () => {
+    expect(readEmbedderConfig({ EMBEDDER_URL: 'http://embedder:3300' })).toEqual({
+      url: 'http://embedder:3300',
+    })
+    expect(readEmbedderConfig({ EMBEDDER_URL: ' https://e.invalid/ignored?x=1 ' })).toEqual({
+      url: 'https://e.invalid',
+    })
+  })
+
+  it.each([
+    [{}, 'EMBEDDER_URL이 없습니다(검색 색인은 임베딩 서비스 주소가 필수).'],
+    ...['embedder:3300', 'ftp://e.invalid', 'http://user:synthetic-secret@e.invalid'].map((url) => [
+      { EMBEDDER_URL: url },
+      'EMBEDDER_URL은 사용자 정보 없는 http:// 또는 https:// URL이어야 합니다.',
+    ]),
+  ] as [Record<string, string>, string][])(
+    '누락·형식 오류(%j)는 기본값으로 붙지 않고 값 없는 메시지로 실패한다',
+    (env, message) => {
+      expect(() => readEmbedderConfig(env)).toThrow(new ApiConfigError(message))
+    },
+  )
+})
 
 describe('HTTP 설정(HOST·PORT)', () => {
   it('비어 있으면 127.0.0.1:3001, 값이 있으면 그대로 쓰고 PORT 0(임의 포트)과 65535를 허용한다', () => {

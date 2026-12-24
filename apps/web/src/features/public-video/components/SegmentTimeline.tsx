@@ -1,7 +1,8 @@
 'use client'
 
+import { formatTimestamp } from '@/lib/format-timestamp'
 import { useWatch, type WatchState } from '../hooks/useWatch'
-import { formatSectionLength, formatTimestamp } from '../model/video-detail'
+import { formatSectionLength } from '../model/video-detail'
 
 interface Readout {
   label: string

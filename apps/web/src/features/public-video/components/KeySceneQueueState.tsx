@@ -1,7 +1,8 @@
 'use client'
 
+import { formatTimestamp } from '@/lib/format-timestamp'
 import { type QueueState, useWatch } from '../hooks/useWatch'
-import { formatTimestamp, type KeyScene } from '../model/video-detail'
+import type { KeyScene } from '../model/video-detail'
 
 /** 이어보기 진행 줄: "장면 i / n · 시각 · 설명", 다 보면 끝 안내. 비어 있으면 화면에서만 빠지고 알림 영역은 남는다 */
 export function KeySceneQueueState() {

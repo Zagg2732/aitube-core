@@ -21,10 +21,17 @@
 		-X-Powered-By
 	}
 
-	# 접근 로그: Caddy 기본 JSON 형식 그대로 stdout(Docker json-file 로그 회전)
+	# 접근 로그: Caddy JSON 형식으로 stdout(Docker json-file 로그 회전). 검색어는 개인정보 경계라 남기지 않는다:
+	# 주소의 쿼리 q만 지우고(분류 c·커서·시각 t는 남김), 검색 결과에서 상세로 갈 때 q를 싣는 Referer는 통째로 지운다
 	log {
 		output stdout
-		format json
+		format filter {
+			wrap json
+			request>uri query {
+				delete q
+			}
+			request>headers>Referer delete
+		}
 	}
 
 	# 공개 접근 규칙(fail-closed). 공개 사이트는 읽기 전용이라 GET·HEAD 외 메서드는 경로와 무관하게 먼저 405로 끊는다.
@@ -37,7 +44,7 @@
 		respond 405
 	}
 
-	@public vars_regexp {http.request.orig_uri} ^(/|/videos/[A-Za-z0-9_-]{11}/?|/favicon\.ico|/_next/static/([A-Za-z0-9_-][A-Za-z0-9_.-]*/)*[A-Za-z0-9_-][A-Za-z0-9_.-]*)(\?.*)?$
+	@public vars_regexp {http.request.orig_uri} ^(/|/search/?|/videos/[A-Za-z0-9_-]{11}/?|/favicon\.ico|/_next/static/([A-Za-z0-9_-][A-Za-z0-9_.-]*/)*[A-Za-z0-9_-][A-Za-z0-9_.-]*)(\?.*)?$
 	handle @public {
 		reverse_proxy web:3000
 	}

@@ -1,5 +1,9 @@
 import type { Metadata } from 'next'
 import Link from 'next/link'
+import { Suspense } from 'react'
+import { SearchQueryField } from '@/features/search/components/SearchQueryField'
+import { SearchQueryInput } from '@/features/search/components/SearchQueryInput'
+import { SEARCH_PAGE_PATH } from '@/features/search/model/search-page'
 import { ThemeScript } from '@/features/theme/components/ThemeScript'
 import { ThemeToggle } from '@/features/theme/components/ThemeToggle'
 
@@ -11,7 +15,7 @@ export const metadata: Metadata = {
   description: 'AI·개발 유튜브 영상을 한국어로 요약한 전광판',
 }
 
-/** 공개 화면 공통 틀: 머리줄·본문·하단 고지. 검색 폼은 자리만 보이고 아직 동작하지 않는다 */
+/** 공개 화면 공통 틀: 머리줄(검색 폼은 JS 없이 /search로 GET 제출)·본문·하단 고지 */
 export default function PublicLayout({ children }: LayoutProps<'/'>) {
   return (
     <div className="flex flex-1 flex-col break-keep wrap-anywhere bg-paper font-body text-base/[1.6] text-ink max-sm:text-[15px] [&_:focus-visible]:outline-3 [&_:focus-visible]:outline-accent-ink [&_:focus-visible]:outline-offset-2 [&_:focus-visible]:outline-solid">
@@ -37,23 +41,21 @@ export default function PublicLayout({ children }: LayoutProps<'/'>) {
             한국어 요약 전광판
           </p>
           <search className="max-lg:w-full max-lg:max-w-[380px] max-lg:justify-self-end max-sm:col-span-full max-sm:row-start-2 max-sm:max-w-none">
-            <form className="flex border-2 border-ink bg-field">
+            <form
+              method="get"
+              action={SEARCH_PAGE_PATH}
+              className="flex border-2 border-ink bg-field"
+            >
               <label className="sr-only" htmlFor="q">
-                요약 검색
+                영상 검색
               </label>
-              <input
-                id="q"
-                name="q"
-                type="search"
-                placeholder="제목·요약·용어 검색"
-                autoComplete="off"
-                disabled
-                className="min-w-0 flex-1 appearance-none rounded-none border-0 bg-transparent px-3 py-[9px] font-semibold text-base placeholder:font-medium placeholder:text-mute focus:bg-tint focus:outline-none disabled:cursor-not-allowed disabled:opacity-60"
-              />
+              {/* 빌드 때 미리 그리는 화면은 검색어(useSearchParams)를 모르므로 빈 칸을 그리고 브라우저에서 채운다 */}
+              <Suspense fallback={<SearchQueryField defaultValue="" />}>
+                <SearchQueryInput />
+              </Suspense>
               <button
                 type="submit"
-                disabled
-                className="rounded-none border-0 bg-ink px-5 font-black text-paper disabled:cursor-not-allowed disabled:opacity-60"
+                className="rounded-none border-0 bg-ink px-5 font-black text-paper"
               >
                 검색
               </button>

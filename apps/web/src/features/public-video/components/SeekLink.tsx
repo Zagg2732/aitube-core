@@ -1,8 +1,8 @@
 'use client'
 
 import type { ComponentProps, MouseEvent } from 'react'
+import { toVideoTimeHref } from '@/lib/video-href'
 import { useWatch } from '../hooks/useWatch'
-import { toVideoTimeHref } from '../model/video-detail'
 
 type SeekLinkProps = Omit<ComponentProps<'a'>, 'href' | 'onClick'> & {
   startSec: number

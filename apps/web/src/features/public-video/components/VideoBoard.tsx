@@ -1,7 +1,7 @@
 import type { PublicVideoListItem } from '@aitube/contracts'
 import Link from 'next/link'
 import type { ReactNode } from 'react'
-import { toVideoHref } from '../model/feed-page'
+import { toVideoHref } from '@/lib/video-href'
 import {
   EMPTY_VALUE,
   formatLikeCount,

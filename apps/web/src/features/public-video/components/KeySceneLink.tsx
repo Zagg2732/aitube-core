@@ -1,8 +1,8 @@
 'use client'
 
 import type { PublicSummaryScene } from '@aitube/contracts'
+import { formatTimestamp } from '@/lib/format-timestamp'
 import { useWatch } from '../hooks/useWatch'
-import { formatTimestamp } from '../model/video-detail'
 import { SeekLink } from './SeekLink'
 
 interface KeySceneLinkProps {

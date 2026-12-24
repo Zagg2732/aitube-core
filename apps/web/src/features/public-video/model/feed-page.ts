@@ -58,10 +58,6 @@ export function toFeedMetadata(query: FeedQuery | null): FeedMetadata {
   }
 }
 
-export function toVideoHref(videoId: string): string {
-  return `/videos/${encodeURIComponent(videoId)}`
-}
-
 export function toThumbnailUrl(videoId: string): string {
   return `${YOUTUBE_THUMBNAIL_BASE}${encodeURIComponent(videoId)}/hqdefault.jpg`
 }

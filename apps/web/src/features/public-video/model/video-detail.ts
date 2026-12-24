@@ -8,7 +8,7 @@ import type {
 } from '@aitube/contracts'
 import type { ApiResult } from '@aitube/web-shared/api-client'
 import { HttpStatus } from '@aitube/web-shared/http-status'
-import { toVideoHref } from './feed-page'
+import { toVideoHref, toVideoTimeHref } from '@/lib/video-href'
 import { NO_TITLE } from './video-display'
 
 /** 시간대별 상세 한 구간. 끝 = 다음 구간 시작(마지막 구간은 타임라인 끝) */
@@ -249,11 +249,6 @@ export function sortScenes(scenes: PublicSummaryScene[]): PublicSummaryScene[] {
   return [...scenes].sort((a, b) => a.startSec - b.startSec)
 }
 
-/** 같은 상세 화면을 그 시각부터 여는 링크 */
-export function toVideoTimeHref(videoId: string, startSec: number): string {
-  return `${toVideoHref(videoId)}?t=${startSec}`
-}
-
 /** 자동재생 없는 youtube-nocookie 임베드 주소. 시작 시각이 있으면 start로 넘긴다 */
 export function toPlayerSrc(videoId: string, startSec: number | undefined): string {
   const search = new URLSearchParams({ rel: '0', playsinline: '1' })
@@ -271,16 +266,6 @@ export function toWatchUrl(videoId: string, atSec?: number): string {
   const search = new URLSearchParams({ v: videoId })
   if (atSec !== undefined) search.set('t', `${Math.floor(atSec)}s`)
   return `${YOUTUBE_WATCH_BASE}?${search.toString()}`
-}
-
-/** 초 → "4:07"·"1:02:03"(소수 초는 버린다) */
-export function formatTimestamp(timeSec: number): string {
-  const totalSec = Math.floor(timeSec)
-  const hours = Math.floor(totalSec / SECONDS_PER_HOUR)
-  const minutes = Math.floor((totalSec % SECONDS_PER_HOUR) / SECONDS_PER_MINUTE)
-  const seconds = padTwoDigits(totalSec % SECONDS_PER_MINUTE)
-  if (hours === 0) return `${minutes}:${seconds}`
-  return `${hours}:${padTwoDigits(minutes)}:${seconds}`
 }
 
 /** 구간 길이: "1분 25초"·"12분"·"40초"·"1시간 5분"(시간 단위가 있으면 초는 뺀다, 소수 초는 반올림) */
@@ -310,8 +295,4 @@ function toPreviousTarget(timeline: DetailTimeline, index: number | null, atSec:
   const current = timeline.sections[index]
   if (atSec - current.startSec > PREVIOUS_RESTART_WINDOW_SEC) return current.startSec
   return index === 0 ? 0 : timeline.sections[index - 1].startSec
-}
-
-function padTwoDigits(value: number): string {
-  return String(value).padStart(2, '0')
 }

@@ -1,6 +1,6 @@
 import type { PublicVideoListItem } from '@aitube/contracts'
 import Link from 'next/link'
-import { toVideoHref } from '../model/feed-page'
+import { toVideoHref } from '@/lib/video-href'
 import { formatLikeCount, formatViewCount, NO_TITLE } from '../model/video-display'
 import { CategoryBadge } from './CategoryBadge'
 import { CountValue } from './CountValue'

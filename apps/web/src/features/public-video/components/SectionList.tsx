@@ -1,8 +1,9 @@
 'use client'
 
 import { useEffect, useEffectEvent, useRef } from 'react'
+import { formatTimestamp } from '@/lib/format-timestamp'
 import { type ActiveSection, useWatch } from '../hooks/useWatch'
-import { formatSectionLength, formatTimestamp } from '../model/video-detail'
+import { formatSectionLength } from '../model/video-detail'
 import { SeekLink } from './SeekLink'
 
 /** 사용자가 휠·터치로 막 움직였으면 이 시간 동안 재생을 따라 스크롤하지 않는다 */

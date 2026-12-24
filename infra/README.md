@@ -124,10 +124,10 @@ docker compose --env-file infra/.env.prod -f infra/compose.prod.yaml down       
 - **DNS**: 기동 전에 `AITUBE_DOMAIN`의 A 레코드가 서버 공인 IP(탄력적 IP)를 가리켜야 합니다. 가리키지 않으면 발급이 실패하고 재시도가 발급 한도를 소모합니다.
 - **보안 그룹**: 80·443(TCP)과 443(UDP)만 공개합니다.
 - **`caddy-data` 볼륨을 지우지 않습니다**: 인증서와 ACME 계정이 들어 있습니다. 지우면 재발급하게 되고, 반복하면 Let's Encrypt 발급 한도(같은 도메인 주당 발급 수)에 걸려 HTTPS를 한동안 못 엽니다. 운영 스택에 `down -v`를 쓰지 않는 이유이기도 합니다.
-- **공개 접근 규칙(fail-closed)**: GET·HEAD 외 메서드는 경로와 무관하게 `405`입니다. 원본 request-target(`{http.request.orig_uri}`)이 `/`, `/videos/<영상 ID 11자>`(끝 슬래시 허용), `/favicon.ico`, `/_next/static/…`이거나 여기에 쿼리만 붙은 경우(쿼리는 없어도 됨)에만 web으로 보내고, 나머지는 `404`입니다. 디코딩·정리 전 문자열을 검사하므로 대소문자·`%` 인코딩·`//`·`\`·`..`로 우회할 수 없습니다. 관리자 화면은 tailnet 전용(별도 admin 컨테이너)이라 공개 사이트에는 관리자 경로가 없습니다. **공개 페이지나 정적 경로(`robots.txt`·`public/` 파일·`next/image`)나 POST를 추가하면 `Caddyfile`의 이 규칙을 함께 고칩니다**(고치지 않으면 새 경로가 404).
+- **공개 접근 규칙(fail-closed)**: GET·HEAD 외 메서드는 경로와 무관하게 `405`입니다. 원본 request-target(`{http.request.orig_uri}`)이 `/`, `/search`(공개 검색, 끝 슬래시 허용), `/videos/<영상 ID 11자>`(끝 슬래시 허용), `/favicon.ico`, `/_next/static/…`이거나 여기에 쿼리만 붙은 경우(쿼리는 없어도 됨)에만 web으로 보내고, 나머지는 `404`입니다. 디코딩·정리 전 문자열을 검사하므로 대소문자·`%` 인코딩·`//`·`\`·`..`로 우회할 수 없습니다. 관리자 화면은 tailnet 전용(별도 admin 컨테이너)이라 공개 사이트에는 관리자 경로가 없습니다. **공개 페이지나 정적 경로(`robots.txt`·`public/` 파일·`next/image`)나 POST를 추가하면 `Caddyfile`의 이 규칙을 함께 고칩니다**(고치지 않으면 새 경로가 404).
 - 응답 헤더: HSTS(`max-age=31536000`, preload 없음), `X-Content-Type-Options: nosniff`, `Referrer-Policy: strict-origin-when-cross-origin`, `X-Frame-Options: DENY`, `Server`·`X-Powered-By` 제거. CSP는 아직 없습니다.
 - **적용 범위**: 위 접근 규칙과 응답 헤더는 `AITUBE_DOMAIN`으로 들어온 HTTPS 요청에만 적용됩니다. 그 밖의 요청은 사이트 블록에 들어오지 않고 web에도 가지 않습니다. 다른 이름의 SNI는 인증서가 없어 TLS 단계에서 거절됩니다. SNI는 맞는데 `Host`가 다른 요청은 전역 `strict_sni_host`가 `421 Misdirected Request`로 거절합니다. 80의 자동 리다이렉트(`308` → `https://…`)와 이 421은 Caddy 서버 수준 응답이라 보안 헤더가 없고 `Server: Caddy`가 붙습니다.
-- 접근 로그는 Caddy 기본 JSON 형식으로 stdout에 남습니다(`docker compose … logs caddy`, 회전은 다른 서비스와 같은 json-file 10m×3).
+- 접근 로그는 Caddy JSON 형식으로 stdout에 남습니다(`docker compose … logs caddy`, 회전은 다른 서비스와 같은 json-file 10m×3). 검색어는 남기지 않습니다: `format filter`가 `request>uri`의 쿼리 `q`만 지우고(경로·상태와 분류 `c`·커서·시각 `t`는 남음, `%71` 같은 인코딩 키도 지워짐), 검색 결과에서 상세로 갈 때 검색 주소가 실리는 `request>headers>Referer`는 통째로 지웁니다.
 - `Caddyfile`을 고친 뒤에는 `docker compose --env-file infra/.env.prod -f infra/compose.prod.yaml up -d --force-recreate caddy`로 컨테이너를 다시 만듭니다(파일 하나를 바인드 마운트하므로 편집기가 파일을 새로 쓰면 실행 중인 컨테이너에는 옛 파일이 보일 수 있음). 인증서는 `caddy-data`에 있어 다시 발급하지 않습니다.
 
 ## 운영 서버 구성
@@ -587,7 +587,7 @@ DROP ROLE aitube_admin;
 - 설정: api(공개 검색)·jobs·검색 CLI는 `EMBEDDER_URL`이 필수입니다(없으면 기동 실패. 운영 compose는 `http://embedder:3300` 고정, 비밀 아님). 실행 중 embedder 장애는 api가 글자 검색만으로 답하고(응답 `mode: "keyword"`, api 로그 `검색 질의 임베딩 실패, 글자 검색만 사용: …`) jobs는 그 주기를 건너뜁니다.
 - 강제 재색인(모델 교체 확인·문제 영상 재처리): 서버에서 `sudo docker compose -p aitube-prod -f /opt/aitube/compose.prod.yaml --env-file /opt/aitube/.env.prod exec jobs node dist/cli.js search:reindex`(전체) 또는 `… search:reindex-video <videoId>`. 모델을 바꾸면 응답 `model`이 달라져 대조 주기가 자동으로 모두 다시 색인하므로 보통은 필요 없습니다.
 - 확인 SQL: `SELECT count(*), max(indexed_at) FROM search.video_index;`, `SELECT kind, count(*), avg(token_count) FROM search.chunks GROUP BY kind;`
-- 조회(`GET /search?q=`, api 내부 전용, web 연결은 S-4): 공개 피드에 보이는 영상만, 결과 최대 20편·영상당 구간 2개. 요청 속도 제한은 클라이언트 IP(web이 넣는 `x-aitube-client-ip`, 없으면 소켓 IP)당 분당 30회(넘으면 429 + `Retry-After`)이고 api 프로세스 메모리에만 있어 재시작하면 비워집니다. 규칙은 `docs/standards/backend-structure.md` §7.3.
+- 조회(`GET /search?q=`, api 내부 전용. 브라우저는 web의 `/search?q=` 화면으로 검색하고 web 서버가 api를 부른다): 공개 피드에 보이는 영상만, 결과 최대 20편·영상당 구간 2개. 요청 속도 제한은 클라이언트 IP(web이 Caddy가 설정한 `X-Forwarded-For`의 첫 값을 `x-aitube-client-ip`로 넣음. Caddy는 외부에서 온 `X-Forwarded-For`를 믿지 않고 접속 주소로 덮는다(`trusted_proxies` 미설정). 없으면 소켓 IP)당 분당 30회(넘으면 429 + `Retry-After`)이고 api 프로세스 메모리에만 있어 재시작하면 비워집니다. 규칙은 `docs/standards/backend-structure.md` §7.3.
 
 ## DB 스키마·마이그레이션 (Drizzle)
 

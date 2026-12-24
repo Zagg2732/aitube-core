@@ -82,7 +82,7 @@ packages/web-shared/
 | 항목           | 공개 앱 `apps/web`                                                        | 관리자 앱 `apps/admin`                                                                             |
 | -------------- | ------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
 | 라우트         | `app/(public)/**`. 관리자 전용 라우트·feature·세션 모듈이 없다(소스 분리) | `app/admin/**`(URL `/admin/*`, 세션 쿠키 `Path=/admin`). `app/page.tsx`는 `/admin/review`로 보낸다 |
-| feature        | `public-video`·`theme`                                                    | `admin-auth`·`catalog`·`discovery`·`pipeline`·`quota`                                              |
+| feature        | `public-video`·`search`·`theme`                                           | `admin-auth`·`catalog`·`discovery`·`pipeline`·`quota`                                              |
 | 전송           | `lib/api-client.ts`만(토큰 없음)                                          | `lib/api-client.ts`(로그인 호출) + `lib/admin-api-client.ts`(Bearer·`no-store`·401)                |
 | 스타일         | 공개 전용 테마(`data-theme`, `theme-dark` 변형, 공개 디자인 토큰)         | Tailwind 기본 팔레트, OS 설정 `dark:`                                                              |
 | `service.name` | `aitube-web`                                                              | `aitube-admin`                                                                                     |

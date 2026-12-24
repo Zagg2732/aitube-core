@@ -1,7 +1,8 @@
 'use client'
 
+import { formatTimestamp } from '@/lib/format-timestamp'
 import { useWatch } from '../hooks/useWatch'
-import { formatTimestamp, toVideoShareUrl } from '../model/video-detail'
+import { toVideoShareUrl } from '../model/video-detail'
 
 const COPY_FALLBACK_MESSAGE = '주소를 선택해 두었습니다. 복사해 쓰세요'
 

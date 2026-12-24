@@ -28,7 +28,9 @@ export function formatJobFailure(job: AdminJob): string {
  * 재전사 버튼을 보일지. 서버가 409로 거절하는 조건(끝나지 않은 전사, 대기·실행 중인 요약)과 같게 맞춰
  * 누르면 거절될 버튼을 감춘다. 최종 판정은 서버가 한다
  */
-export function canRerunTranscribe(item: AdminVideoJobs): boolean {
+export function canRerunTranscribe(
+  item: Pick<AdminVideoJobs, 'transcribe' | 'summarize'>,
+): boolean {
   const isTranscribeFinished = FINISHED_STATES.includes(item.transcribe.state)
   const isSummarizeActive =
     item.summarize !== null && !FINISHED_STATES.includes(item.summarize.state)

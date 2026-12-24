@@ -1,20 +1,24 @@
-// 실제 AppModule 배선에서 PipelineRepository·DiscoveryVideoService만 가짜로 바꿔(overrideProvider) /admin/pipeline/jobs(제출·목록·재시도·재전사)와
-// /admin/pipeline/videos/:videoId/result(결과 상세)의 인증·검증·상태 코드를 확인한다. 목록 필터·묶음 규칙은 test/db/pipeline-job-list.db.test.ts,
+// 실제 AppModule 배선에서 PipelineRepository·DiscoveryVideoService(목록은 catalog AdminJobListRepository도)만 가짜로 바꿔(overrideProvider)
+// /admin/pipeline/jobs(제출·목록·재시도·재전사)와 /admin/pipeline/videos/:videoId/result(결과 상세)의 인증·검증·상태 코드를 확인한다.
+// 목록 필터·묶음·정렬·쪽 나누기 규칙은 test/db/pipeline-job-list.db.test.ts,
 // 결과 상세의 대표 잡·세대 조회는 pipeline-video-result.db.test.ts, 재시도 트랜잭션은 pipeline-failure.db.test.ts, 재전사 트랜잭션은 pipeline-complete.db.test.ts.
 // 합성 관리자 자격증명으로 실제 로그인해 받은 세션 토큰을 보낸다. 실제 PG 동시성·트랜잭션은 test/db.
 import type { INestApplication } from '@nestjs/common'
 import { Test } from '@nestjs/testing'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { AppModule } from '../../src/app.module.js'
+import { AdminJobListRepository } from '../../src/modules/catalog/repository/admin-job-list.repository.js'
 import { DiscoveryVideoService } from '../../src/modules/discovery/discovery.service.js'
 import type { VideoJobListRow } from '../../src/modules/pipeline/domain/job-list.js'
+import { JobListRepository } from '../../src/modules/pipeline/repository/job-list.repository.js'
 import {
   type NewJob,
   PipelineRepository,
 } from '../../src/modules/pipeline/repository/pipeline.repository.js'
 
 const insertQueuedJob = vi.fn<(job: NewJob) => Promise<boolean>>()
-const listVideoJobs = vi.fn<PipelineRepository['listVideoJobs']>()
+const listVideoJobs = vi.fn<JobListRepository['listVideoJobs']>()
+const listJobListPage = vi.fn<AdminJobListRepository['listJobListPage']>()
 const retryFailedJob = vi.fn<PipelineRepository['retryFailedJob']>()
 const rerunTranscribeJob = vi.fn<PipelineRepository['rerunTranscribeJob']>()
 const findVideoJobKeys = vi.fn<PipelineRepository['findVideoJobKeys']>()
@@ -38,7 +42,6 @@ beforeAll(async () => {
     .overrideProvider(PipelineRepository)
     .useValue({
       insertQueuedJob,
-      listVideoJobs,
       retryFailedJob,
       rerunTranscribeJob,
       findVideoJobKeys,
@@ -49,6 +52,10 @@ beforeAll(async () => {
     })
     .overrideProvider(DiscoveryVideoService)
     .useValue({ findCollectedVideos, findVideoTitle })
+    .overrideProvider(AdminJobListRepository)
+    .useValue({ listJobListPage })
+    .overrideProvider(JobListRepository)
+    .useValue({ listVideoJobs })
     .compile()
   app = moduleRef.createNestApplication({ logger: false })
   await app.listen(0, '127.0.0.1')
@@ -65,6 +72,7 @@ beforeAll(async () => {
 beforeEach(() => {
   insertQueuedJob.mockReset()
   listVideoJobs.mockReset()
+  listJobListPage.mockReset()
   retryFailedJob.mockReset()
   rerunTranscribeJob.mockReset()
   findCollectedVideos.mockReset()
@@ -127,10 +135,21 @@ describe('GET /admin/pipeline/jobs', () => {
   it('관리자 세션이 없으면 401이고 저장소를 부르지 않는다', async () => {
     const response = await fetch(jobsUrl)
     expect(response.status).toBe(401)
-    expect(listVideoJobs).not.toHaveBeenCalled()
+    expect(listJobListPage).not.toHaveBeenCalled()
   })
 
-  it('status 필터를 저장소 상태 조건으로 넘기고 영상 표시 정보가 포함된 1행 계약으로 응답한다(no-store)', async () => {
+  it('필터·정렬·쪽을 저장소 조건(offset = (page - 1) × size)으로 넘기고, 그 쪽 순서대로 잡 행에 게시 시각·통계를 붙여 응답한다(no-store)', async () => {
+    listJobListPage.mockResolvedValue({
+      entries: [
+        {
+          videoId: 'Synth_vid-1',
+          publishedAt: new Date('2026-12-01T00:00:00.000Z'),
+          viewCount: 1200n,
+          likeCount: null,
+        },
+      ],
+      total: 31,
+    })
     const row: VideoJobListRow = {
       videoId: 'Synth_vid-1',
       transcribe: {
@@ -163,11 +182,11 @@ describe('GET /admin/pipeline/jobs', () => {
       new Map([['Synth_vid-1', { ...video, publishedAt: null }]]),
     )
 
-    const response = await list('?status=failed')
+    const response = await list('?status=failed&sort=views&size=10&page=2')
     expect(response.status).toBe(200)
     expect(response.headers.get('cache-control')).toBe('no-store')
-    expect(listVideoJobs).toHaveBeenCalledExactlyOnceWith(['FAILED'], 50)
-    expect(findCollectedVideos).toHaveBeenCalledExactlyOnceWith(['Synth_vid-1'])
+    expect(listJobListPage).toHaveBeenCalledExactlyOnceWith('failed', 'views', 10, 10)
+    expect(listVideoJobs).toHaveBeenCalledExactlyOnceWith(['Synth_vid-1'])
     expect(await response.json()).toEqual({
       items: [
         {
@@ -191,21 +210,38 @@ describe('GET /admin/pipeline/jobs', () => {
           },
           transcriptRepetition: null,
           updatedAt: '2026-12-10T01:00:00.000Z',
+          publishedAt: '2026-12-01T00:00:00.000Z',
+          viewCount: 1200,
+          likeCount: null,
         },
       ],
+      total: 31,
+      page: 2,
+      size: 10,
     })
   })
 
-  it('status가 없으면 전체(상태 조건 없음)이고, 알 수 없는 status·쿼리는 400이다', async () => {
+  it('쿼리가 없으면 전체·최종 처리 시각순·50편·1쪽이고, 잘못된 status·sort·size·page와 모르는 쿼리는 400이다', async () => {
+    listJobListPage.mockResolvedValue({ entries: [], total: 0 })
     listVideoJobs.mockResolvedValue([])
     findCollectedVideos.mockResolvedValue(new Map())
     expect((await list('')).status).toBe(200)
-    expect(listVideoJobs).toHaveBeenCalledExactlyOnceWith(null, 50)
+    expect(listJobListPage).toHaveBeenCalledExactlyOnceWith('all', 'processed', 0, 50)
 
-    for (const query of ['?status=running', '?limit=10']) {
+    const invalid = [
+      '?status=running',
+      '?sort=title',
+      '?size=20',
+      '?size=abc',
+      '?page=0',
+      '?page=1.5',
+      '?page=10001',
+      '?limit=10',
+    ]
+    for (const query of invalid) {
       expect((await list(query)).status, query).toBe(400)
     }
-    expect(listVideoJobs).toHaveBeenCalledOnce()
+    expect(listJobListPage).toHaveBeenCalledOnce()
   })
 })
 

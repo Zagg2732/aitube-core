@@ -1,6 +1,5 @@
 import 'server-only'
 import type {
-  AdminJobFilter,
   AdminJobListResponse,
   AdminJobRerunResponse,
   AdminJobRetryResponse,
@@ -10,6 +9,7 @@ import type {
 import type { ApiMessages, ApiResult } from '@aitube/web-shared/api-client'
 import { HttpStatus } from '@aitube/web-shared/http-status'
 import { requestAdminApi } from '../../../lib/admin-api-client'
+import { type JobListQuery, toJobListSearch } from '../model/job-list-query'
 
 /** 관리자 화면은 모델을 고르지 않고 항상 이 Whisper 모델로 제출한다 */
 const WHISPER_MODEL = 'large-v3'
@@ -32,12 +32,12 @@ const RERUN_JOB_MESSAGES: ApiMessages = {
   },
 }
 
-/** GET /admin/pipeline/jobs?status= */
+/** GET /admin/pipeline/jobs?status=&sort=&size=&page= (화면 쿼리를 정규화한 값 그대로) */
 export function fetchJobList(
   token: string,
-  filter: AdminJobFilter,
+  query: JobListQuery,
 ): Promise<ApiResult<AdminJobListResponse>> {
-  return requestAdminApi(token, { path: `${JOBS_API_PATH}?status=${filter}` })
+  return requestAdminApi(token, { path: `${JOBS_API_PATH}${toJobListSearch(query)}` })
 }
 
 /** POST /admin/pipeline/jobs. 응답 상태는 @aitube/contracts SubmitJobResponse 참고 */

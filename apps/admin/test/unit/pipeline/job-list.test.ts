@@ -4,6 +4,10 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { JobList } from '../../../src/features/pipeline/components/JobList'
 import type { JobFormState } from '../../../src/features/pipeline/model/job-forms'
+import {
+  DEFAULT_JOB_LIST_QUERY,
+  type JobListQuery,
+} from '../../../src/features/pipeline/model/job-list-query'
 
 const VIDEO_ID = 'Ab3_dE-fGhI'
 const UPDATED_AT = '2026-12-11T00:00:00.000Z'
@@ -126,7 +130,7 @@ describe('잡 목록(JobList)', () => {
     '%s 뒤 그 행이 목록에서 빠져도 결과 문구는 목록 수준 폼(%s)의 해당 역할 요소 안에 남는다',
     (_label, formId, state, expected) => {
       action.state = state
-      const html = renderList([], 'failed')
+      const html = renderList([], { query: { ...DEFAULT_JOB_LIST_QUERY, status: 'failed' } })
       expect(html).toContain('해당 조건의 영상이 없습니다.')
       const form = findFormMarkup(html, formId)
       expect({
@@ -146,7 +150,7 @@ describe('잡 목록(JobList)', () => {
     const html = renderToStaticMarkup(
       createElement(JobList, {
         result: { ok: false, failure: 'unreachable', message: '합성 안내' },
-        filter: 'all',
+        query: DEFAULT_JOB_LIST_QUERY,
         retryAction: async () => undefined,
         rerunAction: async () => undefined,
       }),
@@ -164,7 +168,10 @@ describe('잡 목록(JobList)', () => {
       '제목',
       '전사',
       '요약',
-      '마지막 변경',
+      '최종 처리',
+      '업로드일',
+      '조회수',
+      '좋아요',
       '영상 ID',
       '재전사',
     ])
@@ -175,7 +182,7 @@ describe('잡 목록(JobList)', () => {
     expect(link).toContain('<img')
     expect(link).toContain(`src="${thumbnailUrl}"`)
     expect(link).toContain('합성 영상</a>')
-    expect(cells[5]).toBe(VIDEO_ID)
+    expect(cells[8]).toBe(VIDEO_ID)
   })
 
   it('수집 정보가 없으면 채널명은 비우고 영상 ID를 제목 칸의 상세 링크에 표시한다', () => {
@@ -192,13 +199,53 @@ describe('잡 목록(JobList)', () => {
     expect(html).not.toContain('<img')
   })
 
-  it('현재 필터 탭에만 aria-current=page를 둔다', () => {
-    const html = renderList([], 'failed')
-    expect(html).toContain('aria-label="영상 처리 상태"')
-    const currentTabs = [...html.matchAll(/<a[^>]*aria-current="page"[^>]*>([^<]*)<\/a>/g)]
-    expect(currentTabs.map((match) => match[1])).toEqual(['실패'])
+  it('필터·정렬·쪽 크기 탭은 현재 값에만 aria-current=page를 두고, 바꾸면 나머지 값을 유지한 채 1쪽으로 간다', () => {
+    const html = renderList([createRow({})], {
+      query: { status: 'failed', sort: 'views', size: 10, page: 3 },
+      total: 95,
+    })
+    for (const label of ['영상 처리 상태', '정렬', '쪽 크기', '쪽 이동']) {
+      expect(html).toContain(`aria-label="${label}"`)
+    }
+    // 조건 탭은 선택됨(true)이고 1쪽으로 가는 링크라 현재 쪽(page)이 아니다. 현재 쪽 표시는 번호 이동에만 있다
+    expect(findCurrentLinkTexts(html, 'true')).toEqual(['실패', '조회수', '10편'])
+    expect(findCurrentLinkTexts(html, 'page')).toEqual(['3'])
+    expect(html).toContain('href="?status=active&amp;sort=views&amp;size=10&amp;page=1"')
+    expect(html).toContain('href="?status=failed&amp;sort=likes&amp;size=10&amp;page=1"')
+    expect(html).toContain('href="?status=failed&amp;sort=views&amp;size=50&amp;page=1"')
+    expect(html).toContain('href="?status=failed&amp;sort=views&amp;size=10&amp;page=4"')
+    expect(html).toContain('전체 95편')
+  })
+
+  it('영상은 있는데 쪽이 끝을 넘으면(total > 0) 빈 조건 문구 대신 마지막 쪽 링크를 보인다', () => {
+    const html = renderList([], {
+      query: { ...DEFAULT_JOB_LIST_QUERY, size: 10, page: 4 },
+      total: 23,
+    })
+    expect(html).toContain('이 쪽에는 영상이 없습니다')
+    expect(html).toContain(
+      'href="?status=all&amp;sort=processed&amp;size=10&amp;page=3">마지막 쪽으로</a>',
+    )
+    expect(html).not.toContain('해당 조건의 영상이 없습니다.')
+  })
+
+  it('정렬 근거(업로드일·조회수·좋아요)를 표시하고 값이 없으면 비운다', () => {
+    const html = renderList([
+      createRow({ publishedAt: '2026-12-01T00:00:00.000Z', viewCount: 12_345, likeCount: 67 }),
+      createRow({ videoId: 'Zz9_yX-wVuT' }),
+    ])
+    const cells = [...html.matchAll(TABLE_CELL_PATTERN)].map((match) => match[1])
+    const columns = 10
+    expect(cells.slice(5, 8)).toEqual(['26. 12. 1.', '12,345', '67'])
+    expect(cells.slice(columns + 5, columns + 8)).toEqual(['', '', ''])
   })
 })
+
+/** aria-current 값이 value인 링크들의 글자 */
+function findCurrentLinkTexts(html: string, value: 'page' | 'true'): string[] {
+  const pattern = new RegExp(`<a[^>]*aria-current="${value}"[^>]*>([^<]*)</a>`, 'g')
+  return [...html.matchAll(pattern)].map((match) => match[1])
+}
 
 /** 주어진 id 폼의 안쪽 마크업(속성 순서 무관). 없으면 빈 문자열 */
 function findFormMarkup(html: string, formId: string): string {
@@ -213,11 +260,17 @@ function findRoleTexts(markup: string, role: string): string[] {
     .map((match) => match[2])
 }
 
-function renderList(items: AdminVideoJobs[], filter: 'all' | 'failed' = 'all'): string {
+function renderList(
+  items: AdminVideoJobs[],
+  {
+    query = DEFAULT_JOB_LIST_QUERY,
+    total = items.length,
+  }: { query?: JobListQuery; total?: number } = {},
+): string {
   return renderToStaticMarkup(
     createElement(JobList, {
-      result: { ok: true, body: { items } },
-      filter,
+      result: { ok: true, body: { items, total, page: query.page, size: query.size } },
+      query,
       retryAction: async () => undefined,
       rerunAction: async () => undefined,
     }),
@@ -234,6 +287,9 @@ function createRow(fields: Partial<AdminVideoJobs>): AdminVideoJobs {
     summarize: null,
     transcriptRepetition: null,
     updatedAt: UPDATED_AT,
+    publishedAt: null,
+    viewCount: null,
+    likeCount: null,
     ...fields,
   }
 }

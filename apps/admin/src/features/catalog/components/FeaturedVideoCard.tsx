@@ -5,14 +5,17 @@ import type { FeaturedVideoFormAction } from '../model/featured-video-form'
 import { ClearFeaturedVideoForm } from './ClearFeaturedVideoForm'
 
 interface FeaturedVideoCardProps {
+  /** 지정 정보와 영상 표시 정보(추천 API가 준다: 목록의 쪽·정렬과 무관하다) */
   featured:
-    | (Pick<AdminFeaturedVideo, 'videoId' | 'featuredAt' | 'reasonText'> & { href: string })
+    | (Pick<
+        AdminFeaturedVideo,
+        'videoId' | 'featuredAt' | 'reasonText' | 'title' | 'channelTitle' | 'thumbnailUrl'
+      > & { href: string })
     | null
-  video?: { title: string | null; channelTitle: string | null; thumbnailUrl: string | null }
   clearAction: FeaturedVideoFormAction
 }
 
-export function FeaturedVideoCard({ featured, video, clearAction }: FeaturedVideoCardProps) {
+export function FeaturedVideoCard({ featured, clearAction }: FeaturedVideoCardProps) {
   return (
     <section className="flex max-w-5xl flex-col gap-3 rounded-lg border border-zinc-200 p-4 dark:border-zinc-800">
       <h2 className="font-medium">현재 추천</h2>
@@ -20,10 +23,10 @@ export function FeaturedVideoCard({ featured, video, clearAction }: FeaturedVide
         <div className="flex flex-col gap-2 text-sm">
           <ThumbnailLink
             href={featured.href}
-            label={video?.title || featured.videoId}
-            thumbnailUrl={video?.thumbnailUrl ?? null}
+            label={featured.title || featured.videoId}
+            thumbnailUrl={featured.thumbnailUrl}
           />
-          {video?.channelTitle && <p>{video.channelTitle}</p>}
+          {featured.channelTitle && <p>{featured.channelTitle}</p>}
           {featured.reasonText && <p className="whitespace-pre-wrap">{featured.reasonText}</p>}
           <p className="text-zinc-500">
             지정 시각{' '}

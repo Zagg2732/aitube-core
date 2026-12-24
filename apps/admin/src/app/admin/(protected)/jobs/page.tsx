@@ -6,7 +6,7 @@ import { fetchJobList } from '@/features/pipeline/api/pipeline-jobs'
 import { JobList } from '@/features/pipeline/components/JobList'
 import { JobListRefreshButton } from '@/features/pipeline/components/JobListRefreshButton'
 import { JobSubmitForm } from '@/features/pipeline/components/JobSubmitForm'
-import { parseJobFilter } from '@/features/pipeline/model/job-filter'
+import { parseJobListQuery } from '@/features/pipeline/model/job-list-query'
 import { toVideoResultHref } from '@/features/pipeline/model/video-result-query'
 import { ADMIN_LOGIN_PATH, requireAdminToken } from '@/lib/admin-session'
 import {
@@ -16,12 +16,12 @@ import {
   submitJobAction,
 } from './actions'
 
-/** 관리자 영상 처리 화면: 영상 링크 제출 + 영상별 전사·요약 목록(필터·재시도·재전사). 폴링 없이 새로고침·변이 후 갱신 */
+/** 관리자 영상 처리 화면: 영상 링크 제출 + 영상별 전사·요약 목록(필터·정렬·쪽 나누기·재시도·재전사). 폴링 없이 새로고침·변이 후 갱신 */
 export default async function JobsPage({ searchParams }: PageProps<'/admin/jobs'>) {
-  const filter = parseJobFilter((await searchParams).status)
+  const query = parseJobListQuery(await searchParams)
   const token = await requireAdminToken()
   const [result, featuredResult] = await Promise.all([
-    fetchJobList(token, filter),
+    fetchJobList(token, query),
     fetchFeaturedVideo(token),
   ])
   // 세션이 만료·폐기되면 API가 401: 데이터 없이 로그인으로 보낸다
@@ -29,10 +29,6 @@ export default async function JobsPage({ searchParams }: PageProps<'/admin/jobs'
   if (!featuredResult.ok && featuredResult.failure === 'unauthorized') redirect(ADMIN_LOGIN_PATH)
 
   const featured = featuredResult.ok ? featuredResult.body.featured : null
-  const featuredRow =
-    result.ok && featured
-      ? result.body.items.find((item) => item.videoId === featured.videoId)
-      : undefined
 
   return (
     <div className="flex flex-col gap-6">
@@ -46,7 +42,6 @@ export default async function JobsPage({ searchParams }: PageProps<'/admin/jobs'
       {featuredResult.ok ? (
         <FeaturedVideoCard
           featured={featured && { ...featured, href: toVideoResultHref(featured.videoId) }}
-          video={featuredRow}
           clearAction={clearFeaturedVideoAction}
         />
       ) : (
@@ -54,7 +49,7 @@ export default async function JobsPage({ searchParams }: PageProps<'/admin/jobs'
       )}
       <JobList
         result={result}
-        filter={filter}
+        query={query}
         featuredVideoId={featured?.videoId}
         retryAction={retryJobAction}
         rerunAction={rerunJobAction}

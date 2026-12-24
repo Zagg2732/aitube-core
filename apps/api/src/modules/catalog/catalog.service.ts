@@ -1,6 +1,10 @@
 import type {
   AdminCategoryFilter,
   AdminFeaturedVideo,
+  AdminJobFilter,
+  AdminJobListResponse,
+  AdminJobPageSize,
+  AdminJobSort,
   AdminVideoCategory,
   AdminVideoCategoryListResponse,
   PublicVideoCategory,
@@ -31,6 +35,7 @@ import {
 import { YouTubeRawLogRepository } from '../../common/youtube/youtube-raw-log.repository.js'
 import {
   type LatestVideoSummary,
+  PipelineJobListService,
   PipelineSummaryService,
   type SummarizedVideoClassification,
   type SummarizedVideoPosition,
@@ -39,6 +44,7 @@ import {
   VIDEO_STATS_CLIENT_FACTORY,
   type VideoStatsClientFactory,
 } from './client/youtube-video-stats.client.js'
+import { toAdminJobListItems } from './domain/admin-job-list.js'
 import {
   PUBLIC_VIDEO_PAGE_SIZE,
   type SummaryHeadlineSource,
@@ -52,6 +58,7 @@ import {
   parsePublicFeedCursor,
 } from './domain/video-cursor.js'
 import { splitVideoStatsBatches, VIDEO_STATS_INTERVAL_MS } from './domain/video-stats.js'
+import { AdminJobListRepository } from './repository/admin-job-list.repository.js'
 import { CategoryDecisionRepository } from './repository/category-decision.repository.js'
 import {
   type FeaturedVideoRecord,
@@ -118,25 +125,27 @@ export class CatalogService {
     return toPublicVideoDetail(summary, stats.get(videoId))
   }
 
+  /** 현재 지정과 영상 표시 정보(관리자 화면이 목록 쪽과 무관하게 카드를 그리게) */
   async getFeaturedVideo(): Promise<AdminFeaturedVideo | null> {
     const featured = await this.featuredVideos.findFeaturedVideo()
-    return featured === null ? null : toAdminFeaturedVideo(featured)
+    if (featured === null) return null
+    const videos = await this.summaries.findCollectedVideos([featured.videoId])
+    return toAdminFeaturedVideo(featured, videos.get(featured.videoId) ?? null)
   }
 
   async updateFeaturedVideo(
     { videoId, reasonText }: UpdateAdminFeaturedVideoRequest,
     adminId: string,
   ): Promise<AdminFeaturedVideo> {
-    if ((await this.#findPublicVideoSummary(videoId)) === null) {
-      throw new ConflictException('공개 피드에 표시할 수 없는 영상입니다.')
-    }
+    const summary = await this.#findPublicVideoSummary(videoId)
+    if (summary === null) throw new ConflictException('공개 피드에 표시할 수 없는 영상입니다.')
     const featured = await this.featuredVideos.saveFeaturedVideo({
       videoId,
       featuredBy: adminId,
       reasonText: reasonText ?? null,
     })
     if (featured === null) throw new ConflictException('다른 추천 지정 요청이 먼저 반영됐습니다.')
-    return toAdminFeaturedVideo(featured)
+    return toAdminFeaturedVideo(featured, summary.video)
   }
 
   async deleteFeaturedVideo(adminId: string): Promise<void> {
@@ -230,6 +239,43 @@ export class CatalogCategoryService {
       classificationRevisionId: video.classification?.id ?? null,
     })
     return toAdminVideoCategory(video, decision)
+  }
+}
+
+/** 관리자 잡 목록 조회 조건(쿼리 검증 뒤) */
+export interface AdminJobListRequest {
+  status: AdminJobFilter
+  sort: AdminJobSort
+  size: AdminJobPageSize
+  page: number
+}
+
+/**
+ * 관리자 잡 목록(GET /admin/pipeline/jobs): 잡은 pipeline 소유지만 조회수·좋아요 정렬에 catalog 통계(video_stats)가 필요해
+ * catalog가 조립한다(pipeline → catalog는 순환이라 금지, B-3). 정렬된 한 쪽의 videoId를 catalog가 고르고 그 영상들의 잡 행을
+ * pipeline이 만든다
+ */
+@Injectable()
+export class AdminJobListService {
+  constructor(
+    private readonly repository: AdminJobListRepository,
+    private readonly jobs: PipelineJobListService,
+  ) {}
+
+  async getJobList({
+    status,
+    sort,
+    size,
+    page,
+  }: AdminJobListRequest): Promise<AdminJobListResponse> {
+    const { entries, total } = await this.repository.listJobListPage(
+      status,
+      sort,
+      (page - 1) * size,
+      size,
+    )
+    const jobs = await this.jobs.listVideoJobs(entries.map((entry) => entry.videoId))
+    return { items: toAdminJobListItems(entries, jobs), total, page, size }
   }
 }
 
@@ -333,8 +379,17 @@ function formatStatsFailure(error: unknown): string {
   return 'YouTube 통계 조회 실패'
 }
 
-function toAdminFeaturedVideo(featured: FeaturedVideoRecord): AdminFeaturedVideo {
-  return { ...featured, featuredAt: featured.featuredAt.toISOString() }
+function toAdminFeaturedVideo(
+  featured: FeaturedVideoRecord,
+  video: LatestVideoSummary['video'],
+): AdminFeaturedVideo {
+  return {
+    ...featured,
+    featuredAt: featured.featuredAt.toISOString(),
+    title: video?.title ?? null,
+    channelTitle: video?.channelTitle ?? null,
+    thumbnailUrl: video?.thumbnailUrl ?? null,
+  }
 }
 
 function parseAdminVideoCursor(cursor: string | undefined) {

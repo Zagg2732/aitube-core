@@ -1,4 +1,3 @@
-import type { TranscriptRepetition } from '@aitube/contracts'
 import type {
   DispatchPayload,
   JobFailureKind,
@@ -26,7 +25,6 @@ import { type Database, DB } from '../../../common/database/database.module.js'
 import { DbWriteError, dbWrite, pgErrorCode } from '../../../common/database/db-write.js'
 import type { VideoJobStateEntry } from '../domain/collection-progress.js'
 import type { FailureState } from '../domain/failure.js'
-import type { VideoJobListRow } from '../domain/job-list.js'
 import type { ClaimState } from '../domain/lease.js'
 import {
   dispatchOutbox,
@@ -420,67 +418,7 @@ export class PipelineRepository {
   }
 
   /**
-   * 관리자 잡 목록(영상 1개 = 1행). 전사 잡이 있는 영상마다 종류별 마지막 변경 잡(전사·요약)을 묶어, 두 잡 중 늦은 변경 시각
-   * 최신순으로 limit건을 준다. states가 있으면 두 잡 중 하나라도 그 상태인 영상만 준다.
-   * 요약 잡은 전사 complete에서만 만들어지므로 요약 잡만 있는 영상은 없다.
-   * 전사 반복은 전사 잡의 최신 세대 리비전 값이다(리비전이 없으면 null).
-   */
-  async listVideoJobs(
-    states: readonly JobState[] | null,
-    limit: number,
-  ): Promise<VideoJobListRow[]> {
-    const transcribe = selectLatestJobPerVideo(this.#db, 'transcribe')
-    const summarize = selectLatestJobPerVideo(this.#db, 'summarize')
-    const latestRepetition = this.#db
-      .select({ repetition: transcriptRevisions.repetition })
-      .from(transcriptRevisions)
-      .where(eq(transcriptRevisions.jobKey, transcribe.jobKey))
-      .orderBy(desc(transcriptRevisions.generation))
-      .limit(1)
-    const rows = await dbWrite(getTableName(jobs), '잡 목록 조회', () =>
-      this.#db
-        .select({
-          videoId: transcribe.videoId,
-          transcribe: {
-            jobKey: transcribe.jobKey,
-            state: transcribe.state,
-            generation: transcribe.generation,
-            attempt: transcribe.attempt,
-            failureKind: transcribe.failureKind,
-            failureStage: transcribe.failureStage,
-            updatedAt: transcribe.updatedAt,
-          },
-          summarize: {
-            jobKey: summarize.jobKey,
-            state: summarize.state,
-            generation: summarize.generation,
-            attempt: summarize.attempt,
-            failureKind: summarize.failureKind,
-            failureStage: summarize.failureStage,
-            updatedAt: summarize.updatedAt,
-          },
-          transcriptRepetition: sql<TranscriptRepetition | null>`(${latestRepetition})`,
-        })
-        .from(transcribe)
-        .leftJoin(summarize, eq(summarize.videoId, transcribe.videoId))
-        .where(
-          states === null
-            ? undefined
-            : or(inArray(transcribe.state, states), inArray(summarize.state, states)),
-        )
-        .orderBy(
-          desc(sql`GREATEST(${transcribe.updatedAt}, ${summarize.updatedAt})`),
-          asc(transcribe.videoId),
-        )
-        .limit(limit),
-    )
-    // 전사 쪽은 NOT NULL 열이다(drizzle은 서브쿼리 from의 열을 nullable로 추론한다). 요약 쪽은 left join이라 짝이 없으면
-    // drizzle이 객체 전체를 null로 준다
-    return rows as VideoJobListRow[]
-  }
-
-  /**
-   * 영상의 대표 잡 키: 관리자 잡 목록(listVideoJobs)과 같은 선택(selectLatestJobPerVideo, 종류별 마지막 변경 잡)이라
+   * 영상의 대표 잡 키: 관리자 잡 목록(JobListRepository.listVideoJobs)과 같은 선택(selectLatestJobPerVideo, 종류별 마지막 변경 잡)이라
    * 목록 행과 결과 상세가 같은 잡을 가리킨다. 전사 잡이 없으면 null
    */
   async findVideoJobKeys(videoId: string): Promise<VideoJobKeys | null> {

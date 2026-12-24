@@ -11,15 +11,18 @@ import { YouTubeRawLogRepository } from '../../src/common/youtube/youtube-raw-lo
 import { AdminAuthController } from '../../src/modules/admin-auth/admin-auth.controller.js'
 import { AdminAuthService } from '../../src/modules/admin-auth/admin-auth.service.js'
 import {
+  AdminJobListController,
   CatalogCategoryController,
   CatalogController,
   CatalogFeaturedVideoController,
 } from '../../src/modules/catalog/catalog.controller.js'
 import {
+  AdminJobListService,
   CatalogCategoryService,
   CatalogService,
   CatalogStatsSchedulerService,
 } from '../../src/modules/catalog/catalog.service.js'
+import { AdminJobListRepository } from '../../src/modules/catalog/repository/admin-job-list.repository.js'
 import { CategoryDecisionRepository } from '../../src/modules/catalog/repository/category-decision.repository.js'
 import { FeaturedVideoRepository } from '../../src/modules/catalog/repository/featured-video.repository.js'
 import { PublicFeedRepository } from '../../src/modules/catalog/repository/public-feed.repository.js'
@@ -46,6 +49,7 @@ import {
   PipelineCollectionSchedulerService,
   PipelineCompletionService,
   PipelineFailureService,
+  PipelineJobListService,
   PipelineLeaseService,
   PipelinePeriodicCollectionService,
   PipelineReconcilerService,
@@ -58,6 +62,7 @@ import {
 } from '../../src/modules/pipeline/pipeline.service.js'
 import { CollectionJobRepository } from '../../src/modules/pipeline/repository/collection-job.repository.js'
 import { JobCompletionRepository } from '../../src/modules/pipeline/repository/job-completion.repository.js'
+import { JobListRepository } from '../../src/modules/pipeline/repository/job-list.repository.js'
 import { LatestSummaryRepository } from '../../src/modules/pipeline/repository/latest-summary.repository.js'
 import { PipelineRepository } from '../../src/modules/pipeline/repository/pipeline.repository.js'
 import { PipelineSettingsRepository } from '../../src/modules/pipeline/repository/pipeline-settings.repository.js'
@@ -101,6 +106,13 @@ const CLASS_INJECTIONS: readonly ClassInjection[] = [
   [CatalogCategoryController, 0, CatalogCategoryService],
   [CatalogCategoryService, 0, PipelineSummaryService],
   [CatalogCategoryService, 1, CategoryDecisionRepository],
+  [AdminJobListController, 0, AdminJobListService],
+  [AdminJobListService, 0, AdminJobListRepository],
+  [AdminJobListService, 1, PipelineJobListService],
+  [AdminJobListRepository, 1, PipelineJobListService],
+  [AdminJobListRepository, 2, PipelineSummaryService],
+  [PipelineJobListService, 0, JobListRepository],
+  [PipelineJobListService, 1, DiscoveryVideoService],
   [PipelineSummaryService, 0, LatestSummaryRepository],
   [PipelineSummaryService, 1, DiscoveryVideoService],
   [PipelineSummaryService, 2, SummarizedVideoClassificationRepository],

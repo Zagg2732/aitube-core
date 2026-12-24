@@ -10,3 +10,11 @@ export function formatDateTime(iso: string): string {
     timeStyle: 'short',
   })
 }
+
+/** ISO 시각을 서울 시간대의 짧은 날짜로 표시한다 */
+export function formatDate(iso: string): string {
+  return new Date(iso).toLocaleDateString(DISPLAY_LOCALE, {
+    timeZone: DISPLAY_TIME_ZONE,
+    dateStyle: 'short',
+  })
+}

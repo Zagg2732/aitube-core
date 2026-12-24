@@ -8,20 +8,21 @@ import { JobList } from '../../../src/features/pipeline/components/JobList'
 
 const VIDEO_ID = 'Ab3_dE-fGhI'
 const FEATURED_AT = '2026-12-16T00:00:00.000Z'
+const THUMBNAIL_URL = 'https://images.example.test/synthetic.jpg'
+const VIDEO = { title: '추천 영상 제목', channelTitle: '합성 채널', thumbnailUrl: THUMBNAIL_URL }
 const FEATURED = {
   videoId: VIDEO_ID,
   href: `/admin/jobs/${VIDEO_ID}`,
   featuredAt: FEATURED_AT,
   reasonText: '합성 추천 사유',
+  ...VIDEO,
 }
-const THUMBNAIL_URL = 'https://images.example.test/synthetic.jpg'
-const VIDEO = { title: '추천 영상 제목', channelTitle: '합성 채널', thumbnailUrl: THUMBNAIL_URL }
 const TABLE_ROW_PATTERN = /<tr\b[^>]*>(.*?)<\/tr>/gs
 
 describe('현재 추천 카드', () => {
-  it('목록에 있는 추천 영상의 제목·채널·썸네일과 지정 정보 및 해제 버튼을 표시한다', () => {
+  it('추천 API가 준 제목·채널·썸네일과 지정 정보 및 해제 버튼을 표시한다(목록의 쪽과 무관)', () => {
     const html = renderToStaticMarkup(
-      createElement(FeaturedVideoCard, { featured: FEATURED, video: VIDEO, clearAction: submit }),
+      createElement(FeaturedVideoCard, { featured: FEATURED, clearAction: submit }),
     )
 
     expect(html).toContain('현재 추천')
@@ -34,10 +35,16 @@ describe('현재 추천 카드', () => {
     expect(html).toContain('추천 해제</button>')
   })
 
-  it('추천 영상이 목록에 없으면 영상 ID로 상세 화면에 연결하고 해제는 제공한다', () => {
+  it('수집 정보가 없는 추천 영상은 영상 ID로 상세 화면에 연결하고 해제는 제공한다', () => {
     const html = renderToStaticMarkup(
       createElement(FeaturedVideoCard, {
-        featured: { ...FEATURED, reasonText: null },
+        featured: {
+          ...FEATURED,
+          reasonText: null,
+          title: null,
+          channelTitle: null,
+          thumbnailUrl: null,
+        },
         clearAction: submit,
       }),
     )
@@ -64,8 +71,8 @@ describe('영상 처리 목록의 추천 배지', () => {
     const items = [createRow(VIDEO_ID, '첫 영상'), createRow('Zz9_yX-wVuT', '둘째 영상')]
     const html = renderToStaticMarkup(
       createElement(JobList, {
-        result: { ok: true, body: { items } },
-        filter: 'all',
+        result: { ok: true, body: { items, total: items.length, page: 1, size: 50 } },
+        query: { status: 'all', sort: 'processed', size: 50, page: 1 },
         featuredVideoId: VIDEO_ID,
         retryAction: submit,
         rerunAction: submit,
@@ -123,6 +130,9 @@ function createRow(videoId: string, title: string): AdminVideoJobs {
       failureKind: null,
       failureStage: null,
     },
+    publishedAt: null,
+    viewCount: null,
+    likeCount: null,
     summarize: null,
     transcriptRepetition: null,
     updatedAt: FEATURED_AT,

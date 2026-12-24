@@ -5,6 +5,12 @@ export interface AdminFeaturedVideo {
   featuredAt: string
   featuredBy: string
   reasonText: string | null
+  /** 수집한 영상(discovery)의 제목. 수집하지 않은 영상이면 null */
+  title: string | null
+  /** 수집한 영상의 채널 이름. 수집하지 않은 영상이면 null */
+  channelTitle: string | null
+  /** 수집한 영상의 썸네일 URL. 없으면 null */
+  thumbnailUrl: string | null
 }
 
 /** PUT /admin/catalog/featured 요청 */

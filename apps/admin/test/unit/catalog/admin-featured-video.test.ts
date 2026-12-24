@@ -14,6 +14,9 @@ const FEATURED: AdminFeaturedVideoResponse = {
     featuredAt: '2026-12-16T00:00:00.000Z',
     featuredBy: 'synthetic-admin',
     reasonText: '합성 사유',
+    title: '합성 추천 영상',
+    channelTitle: '합성 채널',
+    thumbnailUrl: null,
   },
 }
 

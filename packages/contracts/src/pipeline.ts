@@ -1,4 +1,4 @@
-// 관리자 잡 화면 계약: POST /admin/pipeline/jobs(제출)·GET /admin/pipeline/jobs(목록)·POST /admin/pipeline/jobs/:jobKey/retry(재시도)·GET /admin/pipeline/videos/:videoId/result(결과 상세).
+// 관리자 잡 화면 계약: POST /admin/pipeline/jobs(제출)·GET /admin/pipeline/jobs(목록, 정렬·통계 때문에 apps/api catalog가 조립)·POST /admin/pipeline/jobs/:jobKey/retry(재시도)·GET /admin/pipeline/videos/:videoId/result(결과 상세).
 // apps/api가 만들고 apps/web 관리자 잡 화면이 소비한다.
 
 /** 전사 잡 제출 본문(transcribe만). 형식 검증은 apps/api SubmitJobBody가 맡는다 */
@@ -20,6 +20,16 @@ export interface SubmitJobResponse {
  * active·failed는 영상의 종류별 최신 잡(대표 전사·요약, 행에 보이는 두 잡) 상태로 판정하고, 요약 모델을 바꿔 남은 예전 모델 잡은 제외한다.
  */
 export type AdminJobFilter = 'all' | 'active' | 'failed'
+
+/**
+ * 목록 정렬(모두 내림차순, 값이 없는 영상은 맨 뒤, 동점은 videoId 오름차순).
+ * processed = 최종 처리 시각(두 잡 중 마지막 변경, 기본) · uploaded = 영상 게시 시각 · views = 조회수 · likes = 좋아요.
+ * 조회수·좋아요는 공개 피드와 같은 값(정기 갱신 통계 우선, 없으면 수집 시점 값)이다
+ */
+export type AdminJobSort = 'processed' | 'uploaded' | 'views' | 'likes'
+
+/** 한 쪽의 영상 수(기본 50) */
+export type AdminJobPageSize = 10 | 30 | 50 | 100
 
 /**
  * 잡 상태(QUEUED 대기 · RUNNING 실행 중 · COMPLETED 완료 · FAILED 실패 종료 ·
@@ -68,11 +78,23 @@ export interface AdminVideoJobs {
   transcriptRepetition: TranscriptRepetition | null
   /** 두 잡 중 마지막 변경 시각(ISO 8601) */
   updatedAt: string
+  /** 영상 게시 시각(ISO 8601). 수집하지 않은 영상이면 null */
+  publishedAt: string | null
+  /** 조회수(공개 피드와 같은 값). 통계가 없으면 null */
+  viewCount: number | null
+  /** 좋아요 수. 통계가 없거나 비공개면 null */
+  likeCount: number | null
 }
 
-/** 목록 응답: 마지막 변경 시각 최신순 최대 50건 */
+/**
+ * 목록 응답(GET /admin/pipeline/jobs?status=&sort=&size=&page=): 필터·정렬을 적용한 한 쪽.
+ * total = 필터에 맞는 영상 수, page는 1부터. 마지막 쪽을 넘는 page는 빈 items와 total을 준다. 잘못된 쿼리는 400
+ */
 export interface AdminJobListResponse {
   items: AdminVideoJobs[]
+  total: number
+  page: number
+  size: AdminJobPageSize
 }
 
 /** 재시도 응답(200): FAILED·CANCELLED 잡을 새 세대로 다시 대기시켰다 */

@@ -1,5 +1,6 @@
 import type {
   AdminFeaturedVideoResponse,
+  AdminJobListResponse,
   AdminVideoCategoryListResponse,
   AdminVideoCategoryResponse,
   PublicVideoDetail,
@@ -19,7 +20,8 @@ import {
   UseGuards,
 } from '@nestjs/common'
 import { AdminAuthGuard } from '../admin-auth/guard/admin-auth.guard.js'
-import { CatalogCategoryService, CatalogService } from './catalog.service.js'
+import { AdminJobListService, CatalogCategoryService, CatalogService } from './catalog.service.js'
+import { AdminJobListQuery } from './dto/admin-job-list.dto.js'
 import { UpdateFeaturedVideoDto } from './dto/featured-video.dto.js'
 import { PublicVideoListQuery, PublicVideoParams } from './dto/public-video.dto.js'
 import {
@@ -96,5 +98,20 @@ export class CatalogCategoryController {
     @Body() body: UpdateVideoCategoryDto,
   ): Promise<AdminVideoCategoryResponse> {
     return { item: await this.categories.updateVideoCategory(params.videoId, body) }
+  }
+}
+
+/**
+ * 관리자 잡 목록(영상 1개 = 1행, 정렬·쪽 나누기). 경로는 pipeline 관리자 화면 그대로이고, 통계 정렬 때문에 catalog가 조립한다
+ * (AdminJobListService). status = all·active·failed, sort = processed·uploaded·views·likes, size = 10·30·50·100, page ≥ 1
+ */
+@Controller('admin/pipeline/jobs')
+@UseGuards(AdminAuthGuard)
+export class AdminJobListController {
+  constructor(private readonly jobList: AdminJobListService) {}
+
+  @Get()
+  getJobList(@Query() query: AdminJobListQuery): Promise<AdminJobListResponse> {
+    return this.jobList.getJobList(query)
   }
 }

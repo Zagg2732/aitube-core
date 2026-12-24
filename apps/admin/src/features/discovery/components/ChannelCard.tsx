@@ -1,7 +1,7 @@
 import type { DiscoveryPreviewChannel, HumanReview } from '@aitube/contracts'
 import Link from 'next/link'
+import { formatCount } from '@/lib/format-count'
 import { formatDateTime } from '@/lib/format-date-time'
-import { formatChannelCount } from '../model/channel-profile'
 import { REVIEW_REASON_LABELS, REVIEW_STATUS_LABELS, VERDICT_OPTIONS } from '../model/human-review'
 import { toRawLogChannelHref } from '../model/raw-log-display'
 import { ChannelReviewForm, type ReviewAction } from './ChannelReviewForm'
@@ -32,8 +32,8 @@ export function ChannelCard({ channel, reviewAction, historyAction }: ChannelCar
             <div>
               <h3 className="truncate font-medium">{channel.title}</h3>
               <p className="text-sm text-zinc-500">
-                구독자 {formatChannelCount(channel.subscriberCount, '비공개')} · 영상{' '}
-                {formatChannelCount(channel.videoCount, '정보 없음')}
+                구독자 {formatCount(channel.subscriberCount, '비공개')} · 영상{' '}
+                {formatCount(channel.videoCount, '정보 없음')}
                 {channel.customUrl ? ` · ${channel.customUrl}` : ''}
               </p>
               <p className="text-xs text-zinc-500">

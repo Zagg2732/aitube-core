@@ -1,4 +1,4 @@
-// 관리자 잡 목록(영상 1개 = 1행) 규칙. 응답 계약은 @aitube/contracts pipeline.ts다.
+// 관리자 잡 목록(영상 1개 = 1행) 규칙. 응답 계약은 @aitube/contracts pipeline.ts다. 정렬·쪽 나누기·통계는 catalog가 붙인다.
 import type {
   AdminJob,
   AdminJobFilter,
@@ -22,11 +22,8 @@ export interface VideoJobListRow {
 
 type JobListVideo = Pick<AdminVideoJobs, 'title' | 'channelTitle' | 'thumbnailUrl'>
 
-export const ADMIN_JOB_FILTERS = [
-  'all',
-  'active',
-  'failed',
-] as const satisfies readonly AdminJobFilter[]
+/** pipeline이 만드는 목록 한 행. 게시 시각·조회수·좋아요는 정렬 키와 같은 값을 catalog가 붙인다 */
+export type PipelineVideoJobs = Omit<AdminVideoJobs, 'publishedAt' | 'viewCount' | 'likeCount'>
 
 /** 필터마다 영상의 잡 중 하나가 가져야 하는 상태. null이면 제한 없음 */
 export const ADMIN_JOB_FILTER_STATES: Record<AdminJobFilter, readonly AdminJobState[] | null> = {
@@ -36,7 +33,10 @@ export const ADMIN_JOB_FILTER_STATES: Record<AdminJobFilter, readonly AdminJobSt
 }
 
 /** 목록 한 행 응답. 마지막 변경 시각은 두 잡 중 늦은 쪽이다 */
-export function toAdminVideoJobs(row: VideoJobListRow, video: JobListVideo | null): AdminVideoJobs {
+export function toAdminVideoJobs(
+  row: VideoJobListRow,
+  video: JobListVideo | null,
+): PipelineVideoJobs {
   const { transcribe, summarize } = row
   const updatedAt =
     summarize !== null && summarize.updatedAt > transcribe.updatedAt

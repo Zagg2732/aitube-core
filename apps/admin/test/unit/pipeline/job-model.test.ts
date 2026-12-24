@@ -5,30 +5,61 @@ import {
   formatJobFailure,
   formatJobState,
 } from '../../../src/features/pipeline/model/job-display'
-import { parseJobFilter, toJobFilterHref } from '../../../src/features/pipeline/model/job-filter'
 import {
   readRerunJobForm,
   readRetryJobForm,
   readSubmitJobForm,
 } from '../../../src/features/pipeline/model/job-forms'
+import {
+  buildJobPageNav,
+  DEFAULT_JOB_LIST_QUERY,
+  parseJobListQuery,
+  toJobListSearch,
+} from '../../../src/features/pipeline/model/job-list-query'
 import { findJobsNavCurrent } from '../../../src/features/pipeline/model/jobs-nav'
 
 const VIDEO_ID = 'Ab3_dE-fGhI'
 
-describe('잡 목록 필터(job-filter)', () => {
-  it.each([
-    ['active', 'active'],
-    ['failed', 'failed'],
-    ['all', 'all'],
-    [undefined, 'all'],
-    ['done', 'all'],
-    [['failed', 'active'], 'all'],
-  ] as const)('?status=%s는 %s 필터다', (value, expected) => {
-    expect(parseJobFilter(value as string | string[] | undefined)).toBe(expected)
+describe('잡 목록 쿼리(job-list-query)', () => {
+  it('올바른 값은 그대로 쓰고, 없거나 잘못된 값(배열 포함)은 항목별 기본값(전체·최종 처리 시각·50편·1쪽)이다', () => {
+    expect(parseJobListQuery({ status: 'failed', sort: 'likes', size: '10', page: '3' })).toEqual({
+      status: 'failed',
+      sort: 'likes',
+      size: 10,
+      page: 3,
+    })
+    expect(parseJobListQuery({})).toEqual(DEFAULT_JOB_LIST_QUERY)
+    const invalid = [
+      { status: 'done', sort: 'title', size: '20', page: '0' },
+      { status: ['failed', 'active'], sort: ['views'], size: ['10'], page: ['2'] },
+      { size: 'abc', page: '1.5' },
+      { size: '050', page: '-1' },
+      { page: '10001' },
+      { page: '02' },
+    ]
+    for (const params of invalid) {
+      expect(parseJobListQuery(params), JSON.stringify(params)).toEqual(DEFAULT_JOB_LIST_QUERY)
+    }
   })
 
-  it('필터 탭 링크는 같은 화면의 ?status= 쿼리다', () => {
-    expect(toJobFilterHref('failed')).toBe('?status=failed')
+  it('쿼리 문자열은 네 값을 모두 싣는다(화면 링크와 API 경로가 같다)', () => {
+    expect(toJobListSearch({ status: 'active', sort: 'uploaded', size: 30, page: 2 })).toBe(
+      '?status=active&sort=uploaded&size=30&page=2',
+    )
+  })
+
+  it.each([
+    ['처음 쪽', 1, { first: null, previous: null, pages: [1, 2, 3], next: 2, last: 10 }],
+    ['가운데 쪽', 5, { first: 1, previous: 4, pages: [3, 4, 5, 6, 7], next: 6, last: 10 }],
+    ['마지막 쪽', 10, { first: 1, previous: 9, pages: [8, 9, 10], next: null, last: null }],
+    ['마지막을 넘는 쪽', 12, { first: 1, previous: 10, pages: [8, 9, 10], next: null, last: null }],
+  ] as const)('쪽 이동(%s): 95편·10편씩', (_label, page, expected) => {
+    expect(buildJobPageNav(page, 95, 10)).toEqual(expected)
+  })
+
+  it('한 쪽에 다 들어가는 1쪽은 쪽 이동이 없다', () => {
+    expect(buildJobPageNav(1, 50, 50)).toBeNull()
+    expect(buildJobPageNav(1, 0, 50)).toBeNull()
   })
 })
 

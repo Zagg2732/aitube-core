@@ -45,7 +45,19 @@ const featuredVideo = {
   reasonText: '합성 추천 사유',
 }
 const featuredVideoResponse: AdminFeaturedVideoResponse = {
-  featured: { ...featuredVideo, featuredAt: summarizedAt.toISOString() },
+  featured: {
+    ...featuredVideo,
+    featuredAt: summarizedAt.toISOString(),
+    title: null,
+    channelTitle: null,
+    thumbnailUrl: null,
+  },
+}
+const collectedVideo = {
+  title: '합성 추천 영상',
+  channelTitle: '합성 채널',
+  thumbnailUrl: 'https://example.test/thumb.jpg',
+  publishedAt: null,
 }
 const latestSummary: LatestVideoSummary = {
   videoId: 'Public_v-01',
@@ -315,11 +327,20 @@ describe('/admin/catalog/featured', () => {
     expect(await response.json()).toEqual({ featured: null })
   })
 
-  it('GET은 공개 가능 여부와 무관하게 현재 지정 정보를 반환한다', async () => {
+  it('GET은 공개 가능 여부와 무관하게 현재 지정 정보와 수집 영상 표시 정보(제목·채널명·썸네일)를 반환한다', async () => {
     findFeaturedVideo.mockResolvedValue(featuredVideo)
+    findCollectedVideos.mockResolvedValue(new Map([[featuredVideo.videoId, collectedVideo]]))
     const response = await requestFeaturedVideo('GET')
     expect(response.status).toBe(200)
-    expect(await response.json()).toEqual(featuredVideoResponse)
+    expect(await response.json()).toEqual({
+      featured: {
+        ...featuredVideoResponse.featured,
+        title: collectedVideo.title,
+        channelTitle: collectedVideo.channelTitle,
+        thumbnailUrl: collectedVideo.thumbnailUrl,
+      },
+    })
+    expect(findCollectedVideos).toHaveBeenCalledExactlyOnceWith([featuredVideo.videoId])
     expect(findLatestSummary).not.toHaveBeenCalled()
   })
 

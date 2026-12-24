@@ -13,6 +13,7 @@ import {
   PipelineCollectionSchedulerService,
   PipelineCompletionService,
   PipelineFailureService,
+  PipelineJobListService,
   PipelineLeaseService,
   PipelinePeriodicCollectionService,
   PipelineReconcilerService,
@@ -25,6 +26,7 @@ import {
 } from './pipeline.service.js'
 import { CollectionJobRepository } from './repository/collection-job.repository.js'
 import { JobCompletionRepository } from './repository/job-completion.repository.js'
+import { JobListRepository } from './repository/job-list.repository.js'
 import { LatestSummaryRepository } from './repository/latest-summary.repository.js'
 import { PipelineRepository } from './repository/pipeline.repository.js'
 import { PipelineSettingsRepository } from './repository/pipeline-settings.repository.js'
@@ -63,6 +65,14 @@ export class PipelineChannelCollectionModule {}
   exports: [PipelineSummaryService],
 })
 export class PipelineSummaryModule {}
+
+/** 카탈로그(CatalogModule)가 조립하는 관리자 잡 목록의 후보·행(PipelineJobListService). HTTP·lease 설정·큐 없음 */
+@Module({
+  imports: [DiscoveryVideoModule],
+  providers: [PipelineJobListService, JobListRepository],
+  exports: [PipelineJobListService],
+})
+export class PipelineJobListModule {}
 
 /** 검색 색인(SearchIndexModule)이 읽는 영상별 전사·요약 리비전과 제목(PipelineSearchSourceService). HTTP·lease 설정·큐 없음 */
 @Module({

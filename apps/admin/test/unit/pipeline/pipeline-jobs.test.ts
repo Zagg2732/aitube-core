@@ -23,7 +23,7 @@ const VIDEO_ID = 'Ab3_dE-fGhI'
 const TRANSCRIBE_KEY = `transcribe-${VIDEO_ID}-large-v3`
 /** 요약 jobKey는 요약 모델 부분이 이미 encodeURIComponent 결과라 '%3A'를 담는다 */
 const SUMMARIZE_KEY = `summarize-${VIDEO_ID}-large-v3--synthetic%3Amodel`
-const LIST: AdminJobListResponse = { items: [] }
+const LIST: AdminJobListResponse = { items: [], total: 0, page: 2, size: 10 }
 const RETRIED: AdminJobRetryResponse = { jobKey: SUMMARIZE_KEY, generation: 2 }
 const NOT_FAILED_MESSAGE = '이미 실패 상태가 아니라 재시도하지 않았습니다. 목록을 갱신했습니다.'
 const RERUN: AdminJobRerunResponse = { jobKey: TRANSCRIBE_KEY, generation: 2 }
@@ -56,13 +56,16 @@ afterEach(() => {
 })
 
 describe('잡 목록 조회(fetchJobList)', () => {
-  it('필터를 ?status=로 붙여 목록 경로를 조회한다', async () => {
+  it('필터·정렬·쪽 크기·쪽을 쿼리로 붙여 목록 경로를 조회한다', async () => {
     vi.stubEnv('API_BASE_URL', BASE_URL)
     const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(Response.json(LIST))
     vi.stubGlobal('fetch', fetchMock)
 
-    expect(await fetchJobList(TOKEN, 'failed')).toEqual({ ok: true, body: LIST })
-    expect(String(fetchMock.mock.calls[0][0])).toBe(`${BASE_URL}/admin/pipeline/jobs?status=failed`)
+    const query = { status: 'failed', sort: 'views', size: 10, page: 2 } as const
+    expect(await fetchJobList(TOKEN, query)).toEqual({ ok: true, body: LIST })
+    expect(String(fetchMock.mock.calls[0][0])).toBe(
+      `${BASE_URL}/admin/pipeline/jobs?status=failed&sort=views&size=10&page=2`,
+    )
   })
 })
 

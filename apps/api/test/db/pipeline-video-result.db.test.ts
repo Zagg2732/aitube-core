@@ -7,7 +7,10 @@ import { Test } from '@nestjs/testing'
 import pg from 'pg'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { AppModule } from '../../src/app.module.js'
-import { PipelineService } from '../../src/modules/pipeline/pipeline.service.js'
+import {
+  PipelineJobListService,
+  PipelineService,
+} from '../../src/modules/pipeline/pipeline.service.js'
 
 const testDatabaseUrl = process.env.AITUBE_TEST_DATABASE_URL
 if (!testDatabaseUrl) {
@@ -64,8 +67,9 @@ afterAll(async () => {
 
 describe('관리자 영상 결과 상세(getVideoResult)', () => {
   it('목록 행과 같은 대표 잡을 고르고, 세대를 주지 않으면 전사·요약 모두 최신 세대와 세대 목록을 준다', async () => {
-    const { items } = await service.getJobList('all')
-    const row = items.find((item) => item.videoId === 'Result_v-0R')
+    const row = (await app.get(PipelineJobListService).listVideoJobs(['Result_v-0R'])).get(
+      'Result_v-0R',
+    )
 
     const result = await service.getVideoResult('Result_v-0R', {})
     expect(result.transcript?.jobKey).toBe(row?.transcribe.jobKey)

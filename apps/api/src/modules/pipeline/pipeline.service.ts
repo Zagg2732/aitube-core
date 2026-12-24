@@ -1,7 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto'
 import type {
   AdminJobFilter,
-  AdminJobListResponse,
   AdminJobRerunResponse,
   AdminJobRetryResponse,
   AdminSummaryResult,
@@ -83,7 +82,11 @@ import {
 import { COLLECTION_WHISPER_MODEL, countCollectionProgress } from './domain/collection-progress.js'
 import { type CompleteDecision, decideComplete } from './domain/completion.js'
 import { decideFail, type FailDecision } from './domain/failure.js'
-import { ADMIN_JOB_FILTER_STATES, toAdminVideoJobs } from './domain/job-list.js'
+import {
+  ADMIN_JOB_FILTER_STATES,
+  type PipelineVideoJobs,
+  toAdminVideoJobs,
+} from './domain/job-list.js'
 import {
   type ClaimDecision,
   type Clock,
@@ -110,6 +113,7 @@ import {
   type CompletionDecision,
   JobCompletionRepository,
 } from './repository/job-completion.repository.js'
+import { JobListRepository } from './repository/job-list.repository.js'
 import {
   LatestSummaryRepository,
   type LatestSummaryRow,
@@ -200,9 +204,6 @@ const MAX_LOGGED_ISSUES = 5
 const SUMMARIZE_JOB_KEY_PREFIX = 'summarize-'
 const CLASSIFY_JOB_KEY_PREFIX = 'classify-'
 
-/** 관리자 잡 목록의 최대 영상 수 */
-const ADMIN_JOB_LIST_LIMIT = 50
-
 /** 승인 채널 수집 실행기 주기(ROLE=jobs): 수집 예약 실행과 승인 취소된 채널의 대기 잡 취소를 이 간격으로 본다 */
 const COLLECTION_INTERVAL_MS = 30_000
 
@@ -231,16 +232,6 @@ export class PipelineService {
       params,
     })
     return { jobKey, created }
-  }
-
-  /** 관리자 잡 목록: 영상 1개 = 1행, 마지막 변경 최신순 최대 50건 */
-  async getJobList(filter: AdminJobFilter): Promise<AdminJobListResponse> {
-    const rows = await this.repository.listVideoJobs(
-      ADMIN_JOB_FILTER_STATES[filter],
-      ADMIN_JOB_LIST_LIMIT,
-    )
-    const videos = await this.videos.findCollectedVideos(rows.map((row) => row.videoId))
-    return { items: rows.map((row) => toAdminVideoJobs(row, videos.get(row.videoId) ?? null)) }
   }
 
   /**
@@ -382,6 +373,36 @@ export class PipelineSummaryService {
 
   #buildApprovedChannelCondition(): VideoCondition {
     return (videoId) => this.videos.buildApprovedChannelVideoCondition(videoId)
+  }
+}
+
+/**
+ * 관리자 잡 목록(GET /admin/pipeline/jobs)의 pipeline 몫. 조회수·좋아요 정렬에 catalog 통계가 필요해 catalog가 목록을 조립한다
+ * (pipeline은 catalog를 import하지 않는다, B-3): 필터를 건 후보 서브쿼리를 주고, catalog가 고른 한 쪽의 영상 행을 만든다
+ */
+@Injectable()
+export class PipelineJobListService {
+  constructor(
+    private readonly repository: JobListRepository,
+    private readonly videos: DiscoveryVideoService,
+  ) {}
+
+  /** 필터를 적용한 목록 후보 서브쿼리(videoId·최종 처리 시각·게시 시각). 정렬·쪽 나누기·개수는 받는 쪽이 한다 */
+  buildJobListCandidates(filter: AdminJobFilter) {
+    return this.repository.buildJobListCandidates(ADMIN_JOB_FILTER_STATES[filter], (videoId) =>
+      this.videos.buildVideoPublishedAtExpression(videoId),
+    )
+  }
+
+  /** 영상별 목록 행(대표 잡·전사 반복·수집 영상 정보). 키는 videoId, 전사 잡이 없는 영상은 빠진다 */
+  async listVideoJobs(videoIds: readonly string[]): Promise<Map<string, PipelineVideoJobs>> {
+    const [rows, videos] = await Promise.all([
+      this.repository.listVideoJobs(videoIds),
+      this.videos.findCollectedVideos(videoIds),
+    ])
+    return new Map(
+      rows.map((row) => [row.videoId, toAdminVideoJobs(row, videos.get(row.videoId) ?? null)]),
+    )
   }
 }
 

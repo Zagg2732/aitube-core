@@ -1,15 +1,20 @@
-// 관리자 잡 목록 DB 통합 테스트(영상 1개 = 1행 묶음·종류별 최신 잡·필터·정렬·상한·discovery 제목). npm run verify:db가 임시 Postgres에
-// 마이그레이션을 적용한 뒤 실행한다. 실제 AppModule을 실제 PG에 붙여 PipelineService.getJobList를 부른다(HTTP 배선은 test/http).
+// 관리자 잡 목록 DB 통합 테스트(영상 1개 = 1행 묶음·종류별 최신 잡·필터·정렬 4종·쪽 나누기·discovery 제목). npm run verify:db가 임시
+// Postgres에 마이그레이션을 적용한 뒤 실행한다. 실제 AppModule을 실제 PG에 붙여 catalog AdminJobListService.getJobList를 부른다(HTTP 배선·
+// 쿼리 검증은 test/http/pipeline.http.test.ts). 조회수·좋아요는 공개 피드와 같은 합치기(buildPublicStatsFields, 우선순위는 catalog.db.test)라
+// 여기서는 정기 갱신 표본(catalog.video_stats)만 넣는다.
 // 잡 행은 상태·변경 시각을 정해 두려고 SQL로 넣는다(모두 정상 흐름으로 생기는 상태다: FAILED 표본은 시도 상한을 다 쓴
 // attempts-exhausted). 전사 리비전도 반복 값을 정해 두려고 SQL로 넣는다. 합성 영상 ID·채널·워커·전사만 쓴다.
-import type { AdminJobFilter } from '@aitube/contracts'
+import type { AdminJobFilter, AdminJobSort } from '@aitube/contracts'
 import type { INestApplication } from '@nestjs/common'
 import { Test } from '@nestjs/testing'
 import pg from 'pg'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { AppModule } from '../../src/app.module.js'
+import {
+  type AdminJobListRequest,
+  AdminJobListService,
+} from '../../src/modules/catalog/catalog.service.js'
 import { MAX_JOB_ATTEMPTS } from '../../src/modules/pipeline/domain/lease.js'
-import { PipelineService } from '../../src/modules/pipeline/pipeline.service.js'
 
 interface JobSeed {
   kind: 'transcribe' | 'summarize'
@@ -34,7 +39,10 @@ const channelId = 'UC_synthetic_job_list'
 const repetition = { startSec: 240, endSec: 1800.5, firstSegmentIndex: 60, repeats: 512 }
 
 let app: INestApplication
-let service: PipelineService
+let service: AdminJobListService
+const firstPage: AdminJobListRequest = { status: 'all', sort: 'processed', size: 50, page: 1 }
+/** 게시 시각·통계가 없는 행의 세 필드 */
+const noStats = { publishedAt: null, viewCount: null, likeCount: null }
 
 beforeAll(async () => {
   vi.stubEnv('DATABASE_URL', testDatabaseUrl)
@@ -45,11 +53,12 @@ beforeAll(async () => {
     vi.unstubAllEnvs()
   }
   await app.init()
-  service = app.get(PipelineService)
+  service = app.get(AdminJobListService)
 })
 
 beforeEach(async () => {
   await pool.query('TRUNCATE pipeline.dispatch_outbox, pipeline.jobs, pipeline.workers CASCADE')
+  await pool.query('TRUNCATE catalog.video_stats CASCADE')
   await pool.query('DELETE FROM discovery.channel_candidates WHERE channel_id = $1', [channelId])
 })
 
@@ -59,7 +68,7 @@ afterAll(async () => {
   await pool.end()
 })
 
-describe('관리자 잡 목록(getJobList)', () => {
+describe('관리자 잡 목록 행·필터(getJobList)', () => {
   beforeEach(async () => {
     // A: 재전사한 전사 완료(세대 2) + 요약 FAILED(가장 늦은 변경 t0+3h), 수집한 영상(제목 있음)
     await insertJob({
@@ -122,7 +131,8 @@ describe('관리자 잡 목록(getJobList)', () => {
   })
 
   it('전체는 영상 1개 = 1행으로 종류별 최신 잡을 묶어 마지막 변경 최신순이고, 수집한 영상만 제목이 있으며, 전사 반복은 최신 세대 리비전 값(없으면 null)이다', async () => {
-    const { items } = await service.getJobList('all')
+    const { items, ...page } = await service.getJobList(firstPage)
+    expect(page).toEqual({ total: 4, page: 1, size: 50 })
     expect(items).toEqual([
       {
         videoId: 'List_vid-0D',
@@ -133,6 +143,7 @@ describe('관리자 잡 목록(getJobList)', () => {
         summarize: job('summarize', 'List_vid-0D', 'QUEUED'),
         transcriptRepetition: repetition,
         updatedAt: at(5).toISOString(),
+        ...noStats,
       },
       {
         videoId: 'List_vid-0A',
@@ -146,6 +157,7 @@ describe('관리자 잡 목록(getJobList)', () => {
         },
         transcriptRepetition: null,
         updatedAt: at(3).toISOString(),
+        ...noStats,
       },
       {
         videoId: 'List_vid-0B',
@@ -156,6 +168,7 @@ describe('관리자 잡 목록(getJobList)', () => {
         summarize: null,
         transcriptRepetition: null,
         updatedAt: at(2).toISOString(),
+        ...noStats,
       },
       {
         videoId: 'List_vid-0C',
@@ -169,6 +182,7 @@ describe('관리자 잡 목록(getJobList)', () => {
         summarize: null,
         transcriptRepetition: null,
         updatedAt: at(0).toISOString(),
+        ...noStats,
       },
     ])
   })
@@ -179,7 +193,7 @@ describe('관리자 잡 목록(getJobList)', () => {
       ['failed', ['List_vid-0A', 'List_vid-0C']],
     ]
     for (const [filter, videoIds] of cases) {
-      const { items } = await service.getJobList(filter)
+      const { items } = await service.getJobList({ ...firstPage, status: filter })
       expect(
         items.map((item) => item.videoId),
         filter,
@@ -188,21 +202,80 @@ describe('관리자 잡 목록(getJobList)', () => {
   })
 })
 
-describe('관리자 잡 목록 상한', () => {
-  it('영상이 50개를 넘으면 마지막 변경 최신 50개만 준다', async () => {
-    await pool.query(
-      `INSERT INTO pipeline.jobs (job_key, kind, video_id, params, updated_at)
-       SELECT 'transcribe-' || v || '-large-v3', 'transcribe', v, JSONB_BUILD_OBJECT('videoId', v, 'whisperModel', 'large-v3'),
-              $1::TIMESTAMPTZ + n * INTERVAL '1 minute'
-       FROM GENERATE_SERIES(1, 51) AS n, LATERAL (SELECT 'Limit_v-' || LPAD(n::TEXT, 3, '0') AS v) AS ids`,
-      [new Date(t0)],
-    )
-    const { items } = await service.getJobList('all')
-    expect(items).toHaveLength(50)
-    expect(items[0]?.videoId).toBe('Limit_v-051')
-    expect(items.map((item) => item.videoId)).not.toContain('Limit_v-001')
+describe('관리자 잡 목록 정렬', () => {
+  it('정렬 4종 모두 내림차순이고 값이 없는 영상은 맨 뒤, 동점(값 없음끼리)은 videoId 오름차순이다', async () => {
+    // [영상, 최종 처리(시), 게시(시, null = 모름), 조회수(null = 통계 없음), 좋아요]
+    const seeds: [string, number, number | null, number | null, number | null][] = [
+      ['Sort_vid-01', 1, -10, 100, 5],
+      ['Sort_vid-02', 3, null, null, null],
+      ['Sort_vid-03', 2, -5, 300, null],
+      ['Sort_vid-04', 0, -20, 200, 9],
+    ]
+    for (const [videoId, processed, published, views, likes] of seeds) {
+      await insertJob({ kind: 'transcribe', videoId, state: 'COMPLETED', updatedAt: at(processed) })
+      if (published !== null) await insertCollectedVideo(videoId, '합성 제목', at(published))
+      if (views !== null) {
+        await pool.query(
+          'INSERT INTO catalog.video_stats (video_id, view_count, like_count, fetched_at) VALUES ($1, $2, $3, $4)',
+          [videoId, views, likes, at(0)],
+        )
+      }
+    }
+    const cases: [AdminJobSort, string[]][] = [
+      ['processed', ['02', '03', '01', '04']],
+      ['uploaded', ['03', '01', '04', '02']],
+      ['views', ['03', '04', '01', '02']],
+      ['likes', ['04', '01', '02', '03']],
+    ]
+    for (const [sort, order] of cases) {
+      const { items } = await service.getJobList({ ...firstPage, sort })
+      expect(
+        items.map((item) => item.videoId),
+        sort,
+      ).toEqual(order.map((suffix) => `Sort_vid-${suffix}`))
+    }
+    // 표시 값은 정렬 키와 같은 값이다
+    const { items } = await service.getJobList({ ...firstPage, sort: 'likes' })
+    expect(items[0]).toMatchObject({
+      publishedAt: at(-20).toISOString(),
+      viewCount: 200,
+      likeCount: 9,
+    })
+    expect(items[2]).toMatchObject(noStats)
   })
 })
+
+describe('관리자 잡 목록 쪽 나누기', () => {
+  beforeEach(async () => {
+    // Page_vi-001~023, 번호가 클수록 최근 변경. 3의 배수 번호는 COMPLETED(진행 중 필터에서 빠짐), 나머지는 QUEUED
+    await pool.query(
+      `INSERT INTO pipeline.jobs (job_key, kind, video_id, params, state, updated_at)
+       SELECT 'transcribe-' || v || '-large-v3', 'transcribe', v, JSONB_BUILD_OBJECT('videoId', v, 'whisperModel', 'large-v3'),
+              CASE WHEN n % 3 = 0 THEN 'COMPLETED' ELSE 'QUEUED' END, $1::TIMESTAMPTZ + n * INTERVAL '1 minute'
+       FROM GENERATE_SERIES(1, 23) AS n, LATERAL (SELECT 'Page_vi-' || LPAD(n::TEXT, 3, '0') AS v) AS ids`,
+      [new Date(t0)],
+    )
+  })
+
+  it('page·size는 (page - 1) × size부터 size편이고, total은 필터에 맞는 전체 수이며, 끝을 넘는 page는 빈 목록과 total이다', async () => {
+    const third = await service.getJobList({ ...firstPage, size: 10, page: 3 })
+    expect(third).toMatchObject({ total: 23, page: 3, size: 10 })
+    expect(third.items.map((item) => item.videoId)).toEqual(pageIds(3, 2, 1))
+
+    const beyond = await service.getJobList({ ...firstPage, size: 10, page: 4 })
+    expect(beyond).toEqual({ items: [], total: 23, page: 4, size: 10 })
+  })
+
+  it('필터와 함께 쓰면 필터에 맞는 영상만 세고 나눈다(진행 중 16편의 2쪽)', async () => {
+    const second = await service.getJobList({ ...firstPage, status: 'active', size: 10, page: 2 })
+    expect(second.total).toBe(16)
+    expect(second.items.map((item) => item.videoId)).toEqual(pageIds(8, 7, 5, 4, 2, 1))
+  })
+})
+
+function pageIds(...numbers: number[]): string[] {
+  return numbers.map((n) => `Page_vi-${String(n).padStart(3, '0')}`)
+}
 
 function at(hours: number): Date {
   return new Date(t0 + hours * HOUR)
@@ -274,7 +347,11 @@ async function insertTranscriptRevision(
   )
 }
 
-async function insertCollectedVideo(videoId: string, title: string): Promise<void> {
+async function insertCollectedVideo(
+  videoId: string,
+  title: string,
+  publishedAt: Date | null = null,
+): Promise<void> {
   await pool.query(
     `INSERT INTO discovery.channel_candidates (channel_id, title, description, hidden_subscriber_count, decision, reasons, signals, rule_version, evaluated_at)
      VALUES ($1, '합성 채널', '', FALSE, 'pass', '[]', '{}', 'synthetic', NOW())
@@ -282,7 +359,7 @@ async function insertCollectedVideo(videoId: string, title: string): Promise<voi
     [channelId],
   )
   await pool.query(
-    "INSERT INTO discovery.channel_videos (video_id, channel_id, title, description) VALUES ($1, $2, $3, '')",
-    [videoId, channelId, title],
+    "INSERT INTO discovery.channel_videos (video_id, channel_id, title, description, published_at) VALUES ($1, $2, $3, '', $4)",
+    [videoId, channelId, title, publishedAt],
   )
 }

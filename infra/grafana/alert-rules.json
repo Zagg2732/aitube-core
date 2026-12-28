@@ -4,7 +4,7 @@
   "rules": [
     {
       "uid": "aitube-api-5xx",
-      "title": "공개 api 5xx 비율 5% 초과",
+      "title": "공개 api 오류 증가",
       "condition": "C",
       "data": [
         {
@@ -34,12 +34,21 @@
           }
         },
         {
+          "refId": "R",
+          "datasourceUid": "__expr__",
+          "model": {
+            "refId": "R",
+            "type": "math",
+            "expression": "$A / $B"
+          }
+        },
+        {
           "refId": "C",
           "datasourceUid": "__expr__",
           "model": {
             "refId": "C",
             "type": "math",
-            "expression": "$A / $B > 0.05 && $B >= 20"
+            "expression": "$R > 0.05 && $B >= 20"
           }
         }
       ],
@@ -51,9 +60,14 @@
         "slo": "2 공개 api 오류율"
       },
       "annotations": {
-        "summary": "공개 api(/public/videos·/search) 5xx 비율이 5분 동안 5%를 넘었습니다",
-        "description": "5분 5xx {{ $values.A.Value }}건 / 공개 요청(429 제외) {{ $values.B.Value }}건. 공개 요청 20건 미만이면 판정하지 않습니다",
-        "runbook": "infra/README.md 8.9"
+        "summary": "5xx 비율: {{ humanizePercentage $values.R.Value }} ({{ $values.A.Value }}/{{ $values.B.Value }}건, 기준 5% · 최근 5분)",
+        "panel": "공개 api 5xx 비율 (5분, 429 제외)",
+        "check": "최근 10분 공개 api(/public/videos·/search) 5xx 접근 로그",
+        "command": "sudo docker compose -p aitube-prod -f /opt/aitube/compose.prod.yaml --env-file /opt/aitube/.env.prod logs --since 10m --no-log-prefix api | grep -E '\"url\\.path\":\"(/public/videos(/[^/\"]+)?|/search)/?\"' | grep -E '\"http\\.response\\.status_code\":5[0-9]{2}' | tail -20",
+        "target": "api 오류율",
+        "hint": "경보와 같은 공개 경로만 봅니다. 줄마다 url.path(경로)와 http.response.status_code(코드)를 봅니다",
+        "__dashboardUid__": "aitube-ops",
+        "__panelId__": "14"
       },
       "notification_settings": {
         "receiver": "aitube-slack",
@@ -65,7 +79,7 @@
     },
     {
       "uid": "aitube-host-memory",
-      "title": "서버 사용 가능 메모리 200MiB 미만",
+      "title": "서버 메모리 부족",
       "condition": "C",
       "data": [
         {
@@ -100,9 +114,13 @@
         "slo": "메모리(인스턴스 상향 기준)"
       },
       "annotations": {
-        "summary": "서버 사용 가능 메모리가 10분째 200MiB 미만입니다",
-        "description": "available {{ $values.A.Value | humanize1024 }}B. infra/README.md 「메모리 한도」의 상향 기준을 봅니다",
-        "runbook": "infra/README.md 8.9"
+        "summary": "사용 가능: {{ humanize1024 $values.A.Value }}B (기준 200MiB · 10분 지속)",
+        "panel": "메모리 working set",
+        "check": "컨테이너별 메모리 사용량",
+        "command": "sudo docker stats --no-stream --format 'table {{`{{.Name}}\\t{{.MemUsage}}`}}'",
+        "target": "메모리",
+        "__dashboardUid__": "aitube-ops",
+        "__panelId__": "9"
       },
       "notification_settings": {
         "receiver": "aitube-slack",
@@ -114,7 +132,7 @@
     },
     {
       "uid": "aitube-host-swap",
-      "title": "서버 swap 사용 1GiB 초과",
+      "title": "서버 swap 과다",
       "condition": "C",
       "data": [
         {
@@ -149,9 +167,13 @@
         "slo": "메모리(인스턴스 상향 기준)"
       },
       "annotations": {
-        "summary": "서버 swap 사용이 1GiB를 넘었습니다",
-        "description": "swap {{ $values.A.Value | humanize1024 }}B",
-        "runbook": "infra/README.md 8.9"
+        "summary": "swap 사용: {{ humanize1024 $values.A.Value }}B (기준 1GiB · 5분 지속)",
+        "panel": "swap 사용",
+        "check": "메모리·swap 사용량",
+        "command": "free -h",
+        "target": "swap",
+        "__dashboardUid__": "aitube-ops",
+        "__panelId__": "3"
       },
       "notification_settings": {
         "receiver": "aitube-slack",
@@ -163,7 +185,7 @@
     },
     {
       "uid": "aitube-host-disk",
-      "title": "서버 루트 디스크 85% 이상",
+      "title": "서버 디스크 부족",
       "condition": "C",
       "data": [
         {
@@ -198,9 +220,13 @@
         "slo": "디스크"
       },
       "annotations": {
-        "summary": "서버 루트 디스크 사용률이 85% 이상입니다",
-        "description": "사용률 {{ $values.A.Value | humanizePercentage }}",
-        "runbook": "infra/README.md 8.9"
+        "summary": "사용률: {{ humanizePercentage $values.A.Value }} (기준 85%)",
+        "panel": "루트 디스크 사용률",
+        "check": "용량이 큰 폴더 15개",
+        "command": "sudo du -xh / --max-depth=2 2>/dev/null | sort -h | tail -15",
+        "target": "디스크",
+        "__dashboardUid__": "aitube-ops",
+        "__panelId__": "4"
       },
       "notification_settings": {
         "receiver": "aitube-slack",
@@ -212,7 +238,7 @@
     },
     {
       "uid": "aitube-host-oom",
-      "title": "서버 OOM kill",
+      "title": "메모리 부족으로 프로세스 강제 종료(OOM)",
       "condition": "C",
       "data": [
         {
@@ -247,9 +273,13 @@
         "slo": "메모리(인스턴스 상향 기준)"
       },
       "annotations": {
-        "summary": "서버에서 OOM kill이 났습니다(컨테이너 안 자식 프로세스 포함)",
-        "description": "최근 10분 약 {{ $values.A.Value }}회. 호스트 전체 횟수라 어느 컨테이너인지는 모릅니다. 재시작 경보·대시보드 컨테이너 메모리와 서버 dmesg로 봅니다",
-        "runbook": "infra/README.md 8.9"
+        "summary": "횟수: {{ printf \"%.0f\" $values.A.Value }}회 (최근 10분, 서버 전체)",
+        "panel": "OOM kill (서버 전체, 10분)",
+        "check": "커널이 강제 종료한 프로세스",
+        "command": "sudo dmesg -T | grep -i 'killed process' | tail -5",
+        "target": "OOM",
+        "__dashboardUid__": "aitube-ops",
+        "__panelId__": "7"
       },
       "notification_settings": {
         "receiver": "aitube-slack",
@@ -261,7 +291,7 @@
     },
     {
       "uid": "aitube-container-restart",
-      "title": "컨테이너 재시작(OOM kill 포함, 배포 제외)",
+      "title": "컨테이너 재시작",
       "condition": "C",
       "data": [
         {
@@ -296,9 +326,14 @@
         "slo": "메모리(인스턴스 상향 기준)"
       },
       "annotations": {
-        "summary": "{{ $labels.service }} 컨테이너가 다시 시작됐습니다(OOM kill·비정상 종료·서버 재부팅)",
-        "description": "최근 10분 {{ $values.A.Value }}회. 서버에서 dc ps -a와 docker inspect의 State.OOMKilled·RestartCount로 원인을 봅니다",
-        "runbook": "infra/README.md 8.9"
+        "summary": "재시작: {{ printf \"%.0f\" $values.A.Value }}회 (최근 10분, 배포 제외)",
+        "panel": "재시작 (1시간, 배포 제외)",
+        "check": "직전 종료 원인(최근 1시간 종료·OOM 이벤트)과 마지막 로그",
+        "command": "sudo docker events --since 1h --until 0s --filter container=aitube-prod-{{ $labels.service }}-1 --filter event=die --filter event=oom --format '{{`{{.Time}} {{.Action}} exitCode={{index .Actor.Attributes \"exitCode\"}}`}}'\nsudo docker compose -p aitube-prod -f /opt/aitube/compose.prod.yaml --env-file /opt/aitube/.env.prod logs --tail 50 {{ $labels.service }}",
+        "target": "컨테이너",
+        "hint": "맨 아래 die 줄이 이번 종료입니다(그 위는 앞선 종료, 맨 앞 숫자는 Unix 시각). 바로 앞 같은 시각에 oom 줄이 있으면 메모리 부족(OOM kill)입니다.\nexitCode=137은 강제 종료(kill), 0·143은 정상 종료 신호(운영자 재시작·서버 재부팅 등, 코드로는 구분 못 함), 그 밖은 앱 오류입니다. 출력이 비면 원인을 알 수 없으니 둘째 명령의 마지막 로그로 판단합니다.",
+        "__dashboardUid__": "aitube-ops",
+        "__panelId__": "11"
       },
       "notification_settings": {
         "receiver": "aitube-slack",
@@ -310,7 +345,7 @@
     },
     {
       "uid": "aitube-alloy-down",
-      "title": "수집 끊김(alloy 지표 없음)",
+      "title": "서버 지표 수집 끊김",
       "condition": "C",
       "data": [
         {
@@ -345,9 +380,10 @@
         "slo": "수집(모든 즉시 경보의 전제)"
       },
       "annotations": {
-        "summary": "Grafana Cloud에 서버 지표가 10분째 들어오지 않습니다",
-        "description": "alloy 정지·전송 오류·서버 정지 중 하나입니다. 서버에서 dc ps alloy, dc logs --tail 30 alloy를 봅니다",
-        "runbook": "infra/README.md 8.9"
+        "summary": "지표 없음: 10분째",
+        "check": "수집기(alloy) 상태와 최근 로그",
+        "command": "sudo docker compose -p aitube-prod -f /opt/aitube/compose.prod.yaml --env-file /opt/aitube/.env.prod ps alloy\nsudo docker compose -p aitube-prod -f /opt/aitube/compose.prod.yaml --env-file /opt/aitube/.env.prod logs --tail 30 alloy",
+        "target": "서버"
       },
       "notification_settings": {
         "receiver": "aitube-slack",
@@ -359,7 +395,7 @@
     },
     {
       "uid": "aitube-logs-down",
-      "title": "로그 수집 끊김(Loki 새 줄 없음)",
+      "title": "서버 로그 수집 끊김",
       "condition": "C",
       "data": [
         {
@@ -393,9 +429,10 @@
         "slo": "수집(5xx 경보의 전제)"
       },
       "annotations": {
-        "summary": "Grafana Cloud Loki에 서버 로그가 약 15분째 들어오지 않습니다(10분 창 0줄이 5분 이어짐)",
-        "description": "mongo는 1분마다 체크포인트 로그를 남기므로 정상이면 0이 될 수 없습니다. 서버에서 dc logs --tail 30 alloy로 Loki 전송 오류를 봅니다",
-        "runbook": "infra/README.md 8.9"
+        "summary": "새 로그 없음: 약 15분째",
+        "check": "수집기(alloy)의 전송 오류",
+        "command": "sudo docker compose -p aitube-prod -f /opt/aitube/compose.prod.yaml --env-file /opt/aitube/.env.prod logs --tail 30 alloy | grep -i error",
+        "target": "서버"
       },
       "notification_settings": {
         "receiver": "aitube-slack",

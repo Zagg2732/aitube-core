@@ -440,27 +440,34 @@ echo '복원 성공: 위 행 수를 확인한 뒤에만 4단계 배포'
 
 **경보 (Slack `#aitube-alerts`)**
 
-| 규칙 uid                   | 조건                                                                                                        | 지속 | SLO·근거                             |
-| -------------------------- | ----------------------------------------------------------------------------------------------------------- | ---- | ------------------------------------ |
-| `aitube-api-5xx`           | 공개 api(`/public/videos`, `/public/videos/<id>`, `/search`) 5분: 5xx / 요청(429 제외) > 5%, 요청 20건 이상 | 1분  | SLO 2 공개 api 오류율(즉시 경보 5%)  |
-| `aitube-host-memory`       | `min(node_memory_MemAvailable_bytes)` < 200MiB                                                              | 10분 | 즉시 경보, 「메모리 한도」 상향 기준 |
-| `aitube-host-swap`         | swap 사용(`SwapTotal - SwapFree`) > 1GiB                                                                    | 5분  | 즉시 경보, 「메모리 한도」 상향 기준 |
-| `aitube-host-disk`         | 루트 디스크 사용률 ≥ 85%                                                                                    | 10분 | 즉시 경보                            |
-| `aitube-host-oom`          | `increase(node_vmstat_oom_kill[10m])` > 0(서버 전체 OOM kill)                                               | 즉시 | 「메모리 한도」 상향 기준(OOM kill)  |
-| `aitube-container-restart` | 서비스별 `changes(container_start_time_seconds[10m])` > 0                                                   | 즉시 | 보조: 어느 서비스가 다시 시작했는지  |
-| `aitube-alloy-down`        | 서버 지표 시리즈 수(`count(node_memory_MemAvailable_bytes) or vector(0)`) < 1                               | 10분 | 지표 경보의 전제(수집 끊김)          |
-| `aitube-logs-down`         | 10분 동안 Loki 새 로그 0줄(모든 서비스)                                                                     | 5분  | 5xx 경보의 전제(로그 전송만 끊김)    |
+| 규칙 uid                   | Slack 제목                              | 조건                                                                                                        | 지속 | SLO·근거                             |
+| -------------------------- | --------------------------------------- | ----------------------------------------------------------------------------------------------------------- | ---- | ------------------------------------ |
+| `aitube-api-5xx`           | 공개 api 오류 증가                      | 공개 api(`/public/videos`, `/public/videos/<id>`, `/search`) 5분: 5xx / 요청(429 제외) > 5%, 요청 20건 이상 | 1분  | SLO 2 공개 api 오류율(즉시 경보 5%)  |
+| `aitube-host-memory`       | 서버 메모리 부족                        | `min(node_memory_MemAvailable_bytes)` < 200MiB                                                              | 10분 | 즉시 경보, 「메모리 한도」 상향 기준 |
+| `aitube-host-swap`         | 서버 swap 과다                          | swap 사용(`SwapTotal - SwapFree`) > 1GiB                                                                    | 5분  | 즉시 경보, 「메모리 한도」 상향 기준 |
+| `aitube-host-disk`         | 서버 디스크 부족                        | 루트 디스크 사용률 ≥ 85%                                                                                    | 10분 | 즉시 경보                            |
+| `aitube-host-oom`          | 메모리 부족으로 프로세스 강제 종료(OOM) | `increase(node_vmstat_oom_kill[10m])` > 0(서버 전체 OOM kill)                                               | 즉시 | 「메모리 한도」 상향 기준(OOM kill)  |
+| `aitube-container-restart` | 컨테이너 재시작                         | 서비스별 `changes(container_start_time_seconds[10m])` > 0                                                   | 즉시 | 보조: 어느 서비스가 다시 시작했는지  |
+| `aitube-alloy-down`        | 서버 지표 수집 끊김                     | 서버 지표 시리즈 수(`count(node_memory_MemAvailable_bytes) or vector(0)`) < 1                               | 10분 | 지표 경보의 전제(수집 끊김)          |
+| `aitube-logs-down`         | 서버 로그 수집 끊김                     | 10분 동안 Loki 새 로그 0줄(모든 서비스)                                                                     | 5분  | 5xx 경보의 전제(로그 전송만 끊김)    |
 
 "즉시"는 지표가 조건을 넘은 첫 평가(60초 주기, 지표도 60초 간격)에서 울린다는 뜻입니다. 지속 시간이 있는 규칙은 그 시간만큼 조건이 이어져야 울립니다.
 
 - **5xx**: SLO 2는 공개 사이트가 부르는 api만 봅니다. 그래서 분자·분모 모두 공개 경로만 셉니다. 관리자(`/admin/…`)·워커(`/internal/…`)·`/health`·없는 경로(404 스캔)는 넣지 않습니다. 공개 경로는 api의 공개 컨트롤러(`public/videos`, `search`)입니다. 공개 api를 새로 만들면 `alert-rules.json`과 대시보드의 `url_path` 정규식에 더합니다. 5분 공개 요청 20건 미만이면 1~2건으로 비율이 튀지 않게 판정하지 않습니다. 429(검색 IP 제한)는 분모에서 뺍니다. 5xx가 0건이면 질의 결과가 없어 정상으로 봅니다.
-- **OOM**: 커널의 OOM kill 누계(`/proc/vmstat`의 `oom_kill`, 서버 전체)가 늘면 경보합니다. 컨테이너가 살아 있는 채 자식 프로세스만 죽는 경우(예: postgres 백엔드)도 잡지만, 어느 컨테이너인지는 알려 주지 않습니다. 함께 온 재시작 경보, 대시보드의 컨테이너 메모리, 서버 `dmesg`·`docker inspect`(`State.OOMKilled`)로 찾습니다. cAdvisor의 `container_oom_events_total`은 커널 로그(`/dev/kmsg`)를 읽어 세는데 alloy는 그 권한이 없어 늘 0입니다(실측). 그래서 쓰지 않습니다.
+- **OOM**: 커널의 OOM kill 누계(`/proc/vmstat`의 `oom_kill`, 서버 전체)가 늘면 경보합니다. 컨테이너가 살아 있는 채 자식 프로세스만 죽는 경우(예: postgres 백엔드)도 잡지만, 어느 컨테이너인지는 알려 주지 않습니다. 함께 온 재시작 경보, 대시보드의 컨테이너 메모리, 서버 `dmesg`와 `docker events`의 `oom`·`die` 이벤트(재시작 경보 명령, 맨 아래 `die` 바로 앞 같은 시각의 `oom`이 이번 종료의 OOM)로 찾습니다. cAdvisor의 `container_oom_events_total`은 커널 로그(`/dev/kmsg`)를 읽어 세는데 alloy는 그 권한이 없어 늘 0입니다(실측). 그래서 쓰지 않습니다.
 - **재시작**: 같은 컨테이너의 시작 시각이 바뀌면 경보합니다. 주 프로세스가 OOM kill되거나 비정상 종료돼 `restart: unless-stopped`로 다시 시작된 경우이고, 운영자의 `dc restart`와 서버 재부팅 때도 서비스마다 납니다. 배포는 새 컨테이너(새 시계열)라 세지 않습니다. 재시작이 표본 간격(60초)보다 짧게 두 번 이어지면 한 번으로 보입니다.
 - **데이터 없음(no data)**: 수집이 끊기면 모든 지표·로그 경보가 동시에 "데이터 없음"이 됩니다. 그래서 개별 규칙은 데이터 없음을 정상으로 두고, 끊김은 지표용 `aitube-alloy-down`과 로그용 `aitube-logs-down`으로만 알립니다(이 둘은 데이터 없음도 경보). alloy가 통째로 멈추면 둘 다 옵니다. 로그 끊김의 근거: mongo는 1분마다 체크포인트 로그(`WTCHKPT`, 소음 필터에서 남김)를 내므로 트래픽이 없는 밤에도 10분 0줄은 정상이 아닙니다(실측 60초 간격). 질의 자체가 실패하면(Grafana Cloud 쪽 오류) 기본 동작대로 `DatasourceError` 경보가 갑니다(규칙의 contact point로).
 - **알림**: 규칙마다 contact point `aitube-slack`을 직접 지정합니다(Grafana의 규칙별 contact point 선택, 알림 정책 트리를 쓰지 않음). 그래서 이 스택의 알림 정책 트리와 다른 규칙의 경로는 건드리지 않습니다. 같은 경보는 `alertname`으로 묶고, 첫 알림까지 30초, 묶음 갱신 5분, 계속 울리는 중이면 4시간마다 다시 보냅니다. 복구되면 복구(Resolved) 알림을 보냅니다(contact point의 「Disable resolved message」를 끈 채로 둡니다).
 - **대시보드만**: p95 지연(검색 `/search`, 피드·상세 `/public/videos`), 요청 수, 컨테이너 메모리(한도 대비)·시작 시각은 경보 없이 봅니다(`slo.md`). 처리 신선도는 DB 값이라 관리자 상태 페이지(MON-4)에서 봅니다.
-- **Slack 서식**: 기본 서식은 제목에 그룹 라벨을 이어 붙이고 본문에 쿼리 값(`Value: A=1, C=1`)·라벨 목록을 보여 요약·대응이 가려집니다. 그래서 `slack-template.tmpl`로 바꿉니다. 제목은 `🔴 [경보]`/`✅ [복구]` + 규칙 제목, 서비스 라벨이 하나로 같으면 ` — <service>`, 여러 건이면 `(N건)`(울리는 중이면 경보 건수, 모두 복구면 복구 건수)입니다. 본문은 경보 건마다 요약(굵게)·설명·`대응: <runbook>`, 복구 건은 `✅ 복구: <요약>` 한 줄입니다. 쿼리 값은 설명 문구에 이미 들어 있어 따로 싣지 않습니다. 평가 오류(`DatasourceError`, 데이터 없음 `DatasourceNoData`)는 Grafana가 원래 규칙의 요약을 그대로 실어 보내 임계 위반처럼 읽히므로, 제목 `⚠️ [평가 오류] <규칙 제목>`, 본문 `⚠️ 평가 오류: <규칙 제목> — 데이터 소스 조회 실패, Grafana에서 확인`으로 바꿉니다(오류 원문은 싣지 않음, 복구는 `✅ 평가 정상화: <규칙 제목>`). 요약이 없는 알림(contact point 「Test」 등)은 규칙 이름을 굵게 한 줄로 보냅니다.
-  예(admin 재시작): 제목 `🔴 [경보] 컨테이너 재시작(OOM kill 포함, 배포 제외) — admin`, 본문 `*admin 컨테이너가 다시 시작됐습니다(…)*` / `최근 10분 1회. 서버에서 dc ps -a와 …` / `대응: infra/README.md 8.9`. 복구는 제목 `✅ [복구] … — admin`, 본문 `✅ 복구: admin 컨테이너가 다시 시작됐습니다(…)`.
+- **Slack 서식**: Grafana 기본 서식(`[FIRING:1] …`, `Value: A=1, C=1`, 라벨 목록)은 제목·요약이 반복되고 값이 묻혀서 `slack-template.tmpl`로 바꿉니다. 내용은 규칙의 annotations가 줍니다: `summary`(값 줄), `panel`(패널 제목, `__dashboardUid__`·`__panelId__`로 Grafana가 건마다 그래프 링크 `PanelURL`을 채움), `check`(무엇을 보는지), `command`(서버에 그대로 붙여 넣는 전체 명령), `hint`(결과 해석, 있는 규칙만), `target`(평가 오류 때 대상 이름).
+  - 경보 1건: 제목 `🔴 <Slack 제목>[ · <service>]`, 본문은 값 줄 → `📊 그래프 열기 → 「패널 제목」`(링크) → `🖥 <무엇을 보는지>:` + 코드 블록 명령 → 해석 한 줄. 그래프가 없는 규칙(수집 끊김)은 링크 줄이 없습니다.
+  - 울리는 건이 2건 이상: 제목 `🔴 <Slack 제목> · N건`, 본문 `• <service>: <값 줄>` 목록, 그래프·명령은 첫 건 기준으로 한 번, 서비스가 있으면 「명령은 <service> 기준입니다」 한 줄.
+  - 울리는 1건 + 복구가 섞임: 공통 라벨에 service가 없어 제목은 `🔴 <Slack 제목>`(건수·서비스 없음)이고, 어느 서비스인지 남기려고 본문은 `• <service>: <값 줄>` 목록 형식 + 그래프·명령, 끝에 `✅ 복구 · <service>`입니다.
+  - 복구만: 제목 `✅ 복구 · <Slack 제목>[ · <service>][ · N건]`(1건이면 본문 없음, 여러 건이면 `• <service>` 목록).
+  - 평가 오류(`DatasourceError`)·데이터 없음(`DatasourceNoData`): Grafana가 원래 규칙의 annotations를 그대로 실어 보내 임계 위반처럼 읽히므로 값 줄 대신 제목 `⚠️ 감시 확인 불가 · <규칙 제목>[ · <service>]`, 본문 `Grafana가 데이터를 조회하지 못해 판정을 못 하고 있습니다(<대상> 상태는 지금 알 수 없습니다)`와 `🔗 규칙 열기`(건의 `GeneratorURL`)를 보냅니다. 여러 규칙이 함께 실패하거나 복구와 섞여 제목에 규칙 이름이 없으면 본문에 실패 건마다 `• <규칙 제목> 규칙 열기`(링크가 비어도 이름은 남김)를 적습니다. 오류 원문은 싣지 않습니다. 복구는 `✅ 감시 정상화 · <규칙 제목>`(섞인 알림에서도 같은 줄).
+  - 요약이 없는 알림(contact point 「Test」 등)은 alertname 한 줄입니다.
+  - 명령은 비밀을 출력하지 않는 것만 씁니다: `docker events`는 `--format`으로 시각·이벤트·종료 코드만 정하고(라벨·환경 미출력), `compose config`·`env`·`.env.prod` 읽기는 넣지 않습니다. annotation은 Grafana가 템플릿으로 해석하므로 docker `--format`의 `{{.Name}}`은 ``{{`{{.Name}}`}}``처럼 감싸 글자 그대로 나가게 합니다.
+  - 예(admin 재시작): 제목 `🔴 컨테이너 재시작 · admin`, 본문 `재시작: 1회 (최근 10분, 배포 제외)` / `📊 그래프 열기 → 「재시작 (1시간, 배포 제외)」` / `🖥 직전 종료 원인(최근 1시간 종료·OOM 이벤트)과 마지막 로그:` + `sudo docker events --since 1h --until 0s --filter container=aitube-prod-admin-1 --filter event=die --filter event=oom --format '{{.Time}} {{.Action}} exitCode={{index .Actor.Attributes "exitCode"}}'`·`… logs --tail 50 admin` / 해석 두 줄. 해석: 맨 아래 `die` 줄이 이번 종료이고 그 위는 앞선 종료 기록입니다. 그 바로 앞(같은 시각)에 `oom` 줄이 있으면 메모리 부족(OOM kill)입니다. `die exitCode=137`만 있으면 강제 종료(kill), 0·143은 정상 종료 신호(운영자 재시작·서버 재부팅 등, 코드로는 둘을 구분할 수 없음), 그 밖의 코드는 앱 오류입니다. 출력이 비면 원인을 알 수 없으므로 마지막 로그로 판단합니다. `docker inspect`의 `State.OOMKilled`·`ExitCode`는 자동 재시작 뒤 지금 상태(false·0)로 바뀌어 직전 종료 원인을 보여 주지 않으므로 이벤트 기록을 씁니다(`--until`이 없으면 명령이 끝나지 않고 계속 기다립니다). 복구는 `✅ 복구 · 컨테이너 재시작 · admin`.
 - **UI 편집**: API로 올린 규칙과 알림 템플릿은 Grafana UI에서 "Provisioned"로 잠깁니다. 저장소와 어긋나지 않게 하려는 것이라, 바꿀 때는 파일을 고치고 다시 실행합니다. 대시보드는 UI에서 고칠 수 있지만 다음 실행 때 파일 내용으로 덮어씁니다. 경보를 잠시 끄려면 UI의 Silence를 씁니다(잠기지 않음).
 - **감시 공백**: 컨테이너 지표가 아예 비면(운영 cgroup 경로가 예상과 다를 때) 재시작 경보는 조용하고, 지표 끊김 경보는 호스트 지표 기준이라 울리지 않습니다. 첫 반영 뒤 대시보드 컨테이너 패널에 서비스 10개가 보이는지 확인합니다. OOM 경보는 서버 단위라 컨테이너를 가리키지 않습니다.
 
@@ -485,7 +492,7 @@ echo '복원 성공: 위 행 수를 확인한 뒤에만 4단계 배포'
    ```
 
    성공하면 `알림 템플릿: 반영 (aitube-slack)`·`폴더`·`경보 규칙: 반영 (aitube-slo, 8개 → aitube-slack)`·`대시보드: 반영`이 나옵니다. 실패하면 단계 이름과 실패 종류(HTTP 코드로 거절됨, 또는 응답 없음으로 결과 미확인), 거절이면 Grafana 응답 앞부분(토큰 없음)을 출력하고 멈춥니다. 경보 규칙 상태도 함께 나옵니다: 「이번 실행으로 반영 안 됨」·「거절됨」·「결과 미확인」(Grafana 「Alert rules」에서 확인) 또는 「API가 받아들임」. 받아들임은 Grafana가 규칙을 저장했다는 뜻이고 Slack 전달은 4로 확인합니다. 규칙과 Slack 경로는 한 요청이라 함께 반영되거나 함께 실패합니다. 고친 뒤 다시 실행하면 됩니다.
-4. 경보 시험: 서버에서 `dc restart admin`(관리자 앱만 1~2초 중단)을 실행합니다. 평가 주기·표본 간격·첫 알림 대기에 따라 대략 2~3분 안에 `aitube-container-restart` 경보가 Slack에 오고, 10분 창이 지나면 복구 알림이 옵니다. 메시지가 「Slack 서식」의 예처럼 `🔴 [경보] 컨테이너 재시작(…) — admin`과 요약·설명·대응으로 오고, 복구는 `✅ [복구] … — admin`인지 봅니다. `[FIRING:1]`과 `Value:`·라벨 목록이 보이면 1의 Title·Text body 설정이 빠진 것입니다. 다른 경보는 「Alerting → Alert rules」에서 규칙의 현재 값과 상태(Normal·Pending·Firing)로 확인합니다.
+4. 경보 시험: 서버에서 `dc restart admin`(관리자 앱만 1~2초 중단)을 실행합니다. 평가 주기·표본 간격·첫 알림 대기에 따라 대략 2~3분 안에 `aitube-container-restart` 경보가 Slack에 오고, 10분 창이 지나면 복구 알림이 옵니다. 메시지가 「Slack 서식」의 예처럼 `🔴 컨테이너 재시작 · admin`과 값 줄·그래프 링크·명령으로 오고(링크를 눌러 패널이 열리는지, 명령을 서버에 붙여 넣어 실행되는지도 봅니다), 복구는 `✅ 복구 · 컨테이너 재시작 · admin`인지 봅니다. `[FIRING:1]`과 `Value:`·라벨 목록이 보이면 1의 Title·Text body 설정이 빠진 것입니다. 다른 경보는 「Alerting → Alert rules」에서 규칙의 현재 값과 상태(Normal·Pending·Firing)로 확인합니다.
 5. 첫 반영 확인: Explore(Prometheus)에서 `node_vmstat_oom_kill` 표본이 있는지(OOM 경보의 전제, alloy가 이 지표를 보내는 배포 뒤), 대시보드 컨테이너 패널에 서비스 10개가 보이는지 봅니다.
 
 ### 배포·되돌리기

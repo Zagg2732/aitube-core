@@ -1,4 +1,5 @@
-# 운영 Compose(EC2 t4g 1대, 메모리 한도는 2GB 예산): postgres·redis·mongo → migrate(1회) → api·jobs → web·admin → caddy. embedder는 의존 없이 따로 뜬다.
+# 운영 Compose(EC2 t4g 1대, 물리 2GB. 한도 합계는 물리보다 크다: infra/README.md 「메모리 한도」): postgres·redis·mongo → migrate(1회) → api·jobs → web·admin → caddy.
+# embedder와 수집기 alloy는 의존 없이 따로 뜬다.
 # 실행: docker compose --env-file infra/.env.prod -f infra/compose.prod.yaml up -d --wait (저장소 루트)
 # - 비밀은 이 파일에 쓰지 않는다. infra/.env.prod(저장소에 없음)를 --env-file로 넘겨 치환하고,
 #   서비스마다 실제로 읽는 변수만 environment로 넘긴다(env_file은 파일 전체를 모든 컨테이너에 넣어 web에도 DB 비밀번호가 들어간다).
@@ -6,6 +7,7 @@
 # - Mac 워커용 호스트 포트 두 개(Redis 6379·api 3001)는 AITUBE_TAILNET_BIND 주소에 연다. 공개 80·443은 caddy만 연다(web만 프록시).
 # - admin은 호스트 127.0.0.1에만 연다. 관리자 접근은 Tailscale Serve(D5)가 이 루프백을 tailnet HTTPS로 내보낸다.
 # - postgres 5432도 호스트 127.0.0.1에만 연다. 사람이 DataGrip SSH 터널로만 붙는다(infra/README.md 「DB 직접 접속」).
+# - 서비스마다 cgroup_parent: aitube-<서비스>.slice를 둔다. alloy가 docker.sock 없이 cgroup 경로로 컨테이너를 찾아 로그 파일·메모리·CPU를 서비스 이름에 잇는다.
 # - 이미지는 빌드하지 않는다(build: 없음). Mac의 infra/deploy.sh가 빌드해 docker save | ssh docker load로 옮긴다(infra/README.md 「배포·되돌리기」).
 name: aitube-prod
 
@@ -27,6 +29,7 @@ services:
     restart: unless-stopped
     logging: *logging
     networks: [ internal ]
+    cgroup_parent: aitube-postgres.slice
     mem_limit: 224m
     # 서버 루프백 전용(공개·tailnet 주소에 열지 않음). SSH 터널(Tailscale SSH → 127.0.0.1:5432)로만 접속한다
     ports:
@@ -65,6 +68,7 @@ services:
     restart: unless-stopped
     logging: *logging
     networks: [ internal ]
+    cgroup_parent: aitube-redis.slice
     mem_limit: 128m
     # 로컬과 같은 AOF everysec·noeviction에 비밀번호를 더한다. maxmemory는 AOF 재작성 fork 여유를 남겨 한도의 절반.
     # 비밀번호를 실행 때 치환하려고 sh를 거치되, 공식 엔트리포인트로 넘겨 redis 사용자 전환·/data 소유권 정리를 그대로 받는다
@@ -89,6 +93,7 @@ services:
     restart: unless-stopped
     logging: *logging
     networks: [ internal ]
+    cgroup_parent: aitube-mongo.slice
     mem_limit: 448m
     command: [ mongod, --wiredTigerCacheSizeGB, "0.25" ]
     environment:
@@ -111,6 +116,7 @@ services:
   migrate:
     <<: *api-base
     restart: "no"
+    cgroup_parent: aitube-migrate.slice
     mem_limit: 256m
     command: [ node, dist/cli.js, "db:migrate" ]
     environment:
@@ -121,6 +127,7 @@ services:
 
   api:
     <<: *api-base
+    cgroup_parent: aitube-api.slice
     mem_limit: 288m
     environment:
       ROLE: api
@@ -160,6 +167,7 @@ services:
 
   jobs:
     <<: *api-base
+    cgroup_parent: aitube-jobs.slice
     mem_limit: 224m
     environment:
       ROLE: jobs
@@ -197,6 +205,7 @@ services:
     # 호스트 포트 없음: 내부 네트워크의 jobs(검색 색인)와 api(검색 질의, S-3)만 embedder:3300으로 부른다
     # 실측(apps/embedder/AGENTS.md 「측정」): 기동·32×480토큰 요청 최고 약 420MB(토크나이저 약 195MB + ONNX 세션 약 145MB).
     # 힙 상한을 낮춰 기동 때 토크나이저 JSON 잔여물을 빨리 거둔다
+    cgroup_parent: aitube-embedder.slice
     mem_limit: 512m
     environment:
       NODE_OPTIONS: --max-old-space-size=192
@@ -219,6 +228,7 @@ services:
     restart: unless-stopped
     logging: *logging
     networks: [ internal ]
+    cgroup_parent: aitube-web.slice
     mem_limit: 256m
     environment:
       NODE_OPTIONS: --max-old-space-size=160
@@ -238,6 +248,7 @@ services:
     restart: unless-stopped
     logging: *logging
     networks: [ internal ]
+    cgroup_parent: aitube-admin.slice
     mem_limit: 256m
     environment:
       NODE_OPTIONS: --max-old-space-size=160
@@ -263,6 +274,7 @@ services:
     restart: unless-stopped
     logging: *logging
     networks: [ internal ]
+    cgroup_parent: aitube-caddy.slice
     mem_limit: 96m
     environment:
       # infra/Caddyfile이 {$…}로 읽는다. 도메인의 DNS A 레코드가 이 서버를 가리켜야 인증서가 발급된다
@@ -288,8 +300,61 @@ services:
       retries: 3
       start_period: 10s
 
+  # 수집기(infra/alloy/config.alloy): 로그 → Grafana Cloud Loki, 호스트·컨테이너 지표 → Prometheus(infra/README.md 8.8).
+  # docker.sock 없이 읽기 전용 마운트(로그 파일)와 호스트 cgroup(cgroup: host)만 쓴다. 호스트 포트 없음(UI 12345는 컨테이너 루프백).
+  # GRAFANA_CLOUD_* 가 하나라도 비면 alloy를 띄우지 않고 대기만 한다(healthy, 전송 없음). 배포 성패에는 넣지 않는다(배포 스크립트)
+  alloy:
+    image: grafana/alloy:v1.23.0@sha256:b209f37fad4426ba7ce4bc9911a5b4db3d369502543558845c7d3699fd48fb74
+    restart: unless-stopped
+    logging: *logging
+    # 내부 서비스에 붙지 않는다(바깥 전송만)
+    networks: [ monitoring ]
+    cgroup_parent: aitube-alloy.slice
+    cgroup: host
+    mem_limit: 160m
+    read_only: true
+    init: true
+    # 비root(이미지의 alloy 사용자 473) + root 그룹. json-file 로그(0640 root:root)는 그룹 권한으로 정확한 경로만 열고,
+    # 폴더 목록(0710)과 같은 폴더의 config.v2.json·hostconfig.json(0600, 환경 변수 비밀 포함)은 읽지 못한다
+    user: "473:0"
+    cap_drop: [ ALL ]
+    security_opt: [ "no-new-privileges:true" ]
+    tmpfs: [ /tmp ]
+    environment:
+      # Go 힙 목표를 한도의 약 80%로 둬 한도 전에 GC가 돈다
+      GOMEMLIMIT: 128MiB
+      GRAFANA_CLOUD_LOKI_URL: ${GRAFANA_CLOUD_LOKI_URL:-}
+      GRAFANA_CLOUD_LOKI_USER: ${GRAFANA_CLOUD_LOKI_USER:-}
+      GRAFANA_CLOUD_PROM_URL: ${GRAFANA_CLOUD_PROM_URL:-}
+      GRAFANA_CLOUD_PROM_USER: ${GRAFANA_CLOUD_PROM_USER:-}
+      GRAFANA_CLOUD_TOKEN: ${GRAFANA_CLOUD_TOKEN:-}
+    entrypoint: [ /bin/sh, -c ]
+    command:
+      - >-
+        if [ -n "$$GRAFANA_CLOUD_LOKI_URL" ] && [ -n "$$GRAFANA_CLOUD_LOKI_USER" ] && [ -n "$$GRAFANA_CLOUD_PROM_URL" ] &&
+        [ -n "$$GRAFANA_CLOUD_PROM_USER" ] && [ -n "$$GRAFANA_CLOUD_TOKEN" ]; then
+        exec alloy run --server.http.listen-addr=127.0.0.1:12345 --storage.path=/var/lib/alloy/data --disable-reporting /etc/alloy/config.alloy;
+        fi;
+        echo "GRAFANA_CLOUD_* 값이 모두 있어야 전송합니다. 수집기를 끈 채 대기합니다" >&2;
+        touch /tmp/alloy-off;
+        exec sleep infinity
+    volumes:
+      - /var/lib/docker/containers:/var/lib/docker/containers:ro
+      # 폴더째 마운트: 배포가 config.alloy 내용을 덮어쓰고 alloy를 다시 만든다
+      - ./alloy:/etc/alloy:ro
+      # 로그 읽은 위치·지표 WAL. 새 볼륨은 이미지의 이 폴더 소유자(alloy 0770)를 물려받는다
+      - alloy-data:/var/lib/alloy/data
+    healthcheck:
+      # 끈 상태는 대기 자체가 정상. 켠 상태는 UI 포트 응답만 본다(node·curl 없이 bash /dev/tcp)
+      test: [ CMD, bash, -c, "[ -e /tmp/alloy-off ] || :> /dev/tcp/127.0.0.1/12345" ]
+      interval: 30s
+      timeout: 3s
+      retries: 3
+      start_period: 20s
+
 networks:
   internal:
+  monitoring:
 
 volumes:
   pg-data:
@@ -297,3 +362,4 @@ volumes:
   mongo-data:
   caddy-data:
   caddy-config:
+  alloy-data:

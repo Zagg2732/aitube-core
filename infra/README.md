@@ -58,7 +58,7 @@ api 이미지는 `apps/api/dist`와 `apps/api/drizzle`을 형제로 두고 작�
 
 ## 운영 Compose (`compose.prod.yaml`)
 
-EC2 한 대(현재 t4g.small 2GB, 필요하면 t4g.medium 4GB로 상향. 서비스 메모리 한도는 아래 2GB 예산)에서 Compose 프로젝트 `aitube-prod`로 postgres·redis·mongo·migrate·api·jobs·web·admin·embedder·caddy를 띄웁니다. 로컬 개발용 `compose.yaml`과는 따로 씁니다. 이미지는 빌드하지 않고 `aitube-api:${AITUBE_IMAGE_TAG}`·`aitube-web:${AITUBE_IMAGE_TAG}`·`aitube-admin:${AITUBE_IMAGE_TAG}`·`aitube-embedder:${AITUBE_IMAGE_TAG}`를 씁니다(서버로 옮기는 방식은 아래 「운영 서버 구성」).
+EC2 한 대(현재 t4g.small 2GB, 필요하면 t4g.medium 4GB로 상향. 서비스 메모리 한도는 아래 「메모리 한도」)에서 Compose 프로젝트 `aitube-prod`로 postgres·redis·mongo·migrate·api·jobs·web·admin·embedder·caddy와 수집기 alloy(8.8)를 띄웁니다. 로컬 개발용 `compose.yaml`과는 따로 씁니다. 이미지는 빌드하지 않고 `aitube-api:${AITUBE_IMAGE_TAG}`·`aitube-web:${AITUBE_IMAGE_TAG}`·`aitube-admin:${AITUBE_IMAGE_TAG}`·`aitube-embedder:${AITUBE_IMAGE_TAG}`를 씁니다(서버로 옮기는 방식은 아래 「운영 서버 구성」).
 
 ### 준비
 
@@ -100,7 +100,7 @@ docker compose --env-file infra/.env.prod -f infra/compose.prod.yaml down       
 - `AITUBE_TAILNET_BIND`에 `0.0.0.0`을 넣으면 안 됩니다. Docker가 게시한 포트는 호스트 방화벽(ufw)을 거치지 않습니다.
 - 공개 80·443은 caddy가 열고 web만 내부 네트워크로 프록시합니다(api는 공개·프록시하지 않음). EC2 보안 그룹은 80·443(TCP, 443은 HTTP/3용 UDP 포함)만 공개합니다. 6379·3001과 설정한 관리자 호스트 포트(`AITUBE_ADMIN_PORT`, 기본 3100)는 열지 않습니다.
 
-### 메모리 예산 (2GB)
+### 메모리 한도 (물리 2GB)
 
 | 서비스   | 한도(`mem_limit`) | 안쪽 설정                                                          |
 | -------- | ----------------- | ------------------------------------------------------------------ |
@@ -113,9 +113,10 @@ docker compose --env-file infra/.env.prod -f infra/compose.prod.yaml down       
 | admin    | 256m              | `--max-old-space-size=160`(web과 같은 Next standalone, 사용자 1명) |
 | caddy    | 96m               | Go 런타임 기본값(유휴 실측 약 24MiB의 4배)                         |
 | embedder | 512m              | `--max-old-space-size=192`, 추론은 한 텍스트씩 한 번에 하나        |
-| 합계     | 2432m             | **물리 2048MiB를 넘는다**(아래 설명)                               |
+| alloy    | 160m              | `GOMEMLIMIT=128MiB`(한도의 80%), 수집기(8.8)                       |
+| 합계     | 2592m             | **물리 2048MiB보다 544MiB 크다**(아래 설명)                        |
 
-`migrate`(256m, 힙 160)는 api·jobs가 뜨기 전에 끝나므로 합계에 넣지 않습니다. **embedder(S-1)를 넣으면서 한도 합계가 물리 메모리를 넘습니다.** embedder는 다른 서비스와 달리 사용량이 한도에 가깝게 고정돼 있습니다. 기동하자마자 토크나이저 약 195MiB와 ONNX 세션 약 145MiB를 잡고, 480토큰 문서를 처리할 때 최고 약 420MiB입니다(실측, `apps/embedder/AGENTS.md`). 그래서 실제 여유는 "기존 8개 실사용 + 약 420MiB"로 봅니다. 운영 실측(available 약 970MiB)에서 이 값을 빼면 약 550MiB가 남습니다. 배포 뒤 `free -m`·`docker stats`로 다시 재고 아래 상향 기준을 그대로 적용합니다. 한도 합계는 최악값이고 유휴 실측(빈 DB, Docker Desktop arm64)은 8개 합 약 410MiB(admin 약 41MiB, caddy 약 24MiB)로 훨씬 작습니다. 그러나 한도를 모두 채우면 OS 몫이 128MiB뿐이라, 동시에 최악값에 가까워지면 메모리가 부족합니다. **인스턴스 상향 기준**: 운영에서 `free -m`의 available이 200MiB 아래로 자주 내려가거나 스왑 사용·OOM kill(`docker inspect`의 `OOMKilled`)이 보이면 한도를 줄이지 말고 t4g.medium(4GB)으로 올립니다. 순간 사용량에 대비해 서버에 스왑(예: 1~2GB 스왑 파일)을 두는 것을 권합니다(D5).
+`migrate`(256m, 힙 160)는 api·jobs가 뜨기 전에 끝나므로 합계에 넣지 않습니다. **이 표는 2GB 안에 나눠 담은 예산이 아닙니다.** 한도는 서비스 하나가 폭주해도 다른 서비스를 밀어내지 않게 하는 상한이고, 합계(2592m)는 물리 메모리(2048MiB)보다 큽니다. 모든 서비스가 동시에 한도까지 쓰는 일은 없다고 보고 실제 사용량으로 여유를 판단합니다. embedder(S-1)를 넣으면서 합계가 물리 메모리를 넘었고, alloy(160m)가 더해졌습니다. embedder는 다른 서비스와 달리 사용량이 한도에 가깝게 고정돼 있습니다. 기동하자마자 토크나이저 약 195MiB와 ONNX 세션 약 145MiB를 잡고, 480토큰 문서를 처리할 때 최고 약 420MiB입니다(실측, `apps/embedder/AGENTS.md`). 그래서 실제 여유는 "기존 8개 실사용 + 약 420MiB"로 봅니다. 운영 실측(available 약 970MiB)에서 이 값을 빼면 약 550MiB가 남습니다. 배포 뒤 `free -m`·`docker stats`로 다시 재고 아래 상향 기준을 그대로 적용합니다. 한도 합계는 최악값이고 유휴 실측(빈 DB, Docker Desktop arm64)은 8개 합 약 410MiB(admin 약 41MiB, caddy 약 24MiB)로 훨씬 작습니다. 그러나 한도를 모두 채우면 OS 몫이 없으므로, 여러 서비스가 동시에 최악값에 가까워지면 메모리가 부족합니다. 서버의 실제 사용량(available·swap·컨테이너별 working set)은 Grafana Cloud(8.8)로 계속 봅니다. **인스턴스 상향 기준**: 운영에서 `free -m`의 available이 200MiB 아래로 자주 내려가거나 스왑 사용·OOM kill(`docker inspect`의 `OOMKilled`)이 보이면 한도를 줄이지 말고 t4g.medium(4GB)으로 올립니다. 순간 사용량에 대비해 서버에 스왑(예: 1~2GB 스왑 파일)을 두는 것을 권합니다(D5).
 
 ### 공개 HTTPS (Caddy)
 
@@ -161,13 +162,14 @@ tailscale ip -4                                              # .env.prod의 AITU
 
 ### 3. 서버에 둘 파일
 
-`/opt/aitube`에 `compose.prod.yaml`·`Caddyfile`·`.env.prod`(chmod 600)를 두고, Compose가 마운트하는 `postgres/init/001-extensions.sql`(새 볼륨 최초 기동 때 확장 생성)도 함께 둡니다. 서버에는 소스를 두지 않습니다. `.env.prod`를 뺀 파일들과 서버 안내판(`/opt/aitube/README.md`)은 배포 때마다 `infra/deploy.sh`가 다시 올립니다. 아래 명령은 첫 배포 전(새 서버 복원 8.6에서 postgres만 먼저 띄울 때)과 비상용입니다.
+`/opt/aitube`에 `compose.prod.yaml`·`Caddyfile`·`.env.prod`(chmod 600)를 두고, Compose가 마운트하는 `postgres/init/001-extensions.sql`(새 볼륨 최초 기동 때 확장 생성)과 `alloy/config.alloy`(수집기 설정, 8.8)도 함께 둡니다. 서버에는 소스를 두지 않습니다. `.env.prod`를 뺀 파일들과 서버 안내판(`/opt/aitube/README.md`)은 배포 때마다 `infra/deploy.sh`가 다시 올립니다. 아래 명령은 첫 배포 전(새 서버 복원 8.6에서 postgres만 먼저 띄울 때)과 비상용입니다.
 
 ```sh
 # Mac, 저장소 루트
 ssh <server> 'sudo tee /opt/aitube/compose.prod.yaml >/dev/null' < infra/compose.prod.yaml
 ssh <server> 'sudo tee /opt/aitube/Caddyfile >/dev/null' < infra/Caddyfile
 ssh <server> 'sudo tee /opt/aitube/postgres/init/001-extensions.sql >/dev/null' < infra/postgres/init/001-extensions.sql
+ssh <server> 'sudo install -d /opt/aitube/alloy && sudo tee /opt/aitube/alloy/config.alloy >/dev/null' < infra/alloy/config.alloy
 # .env.prod는 서버에서 직접 만든다(infra/.env.prod.example 참고). 비밀값을 Mac 파일로 두지 않는다
 # 배포 스크립트는 AITUBE_IMAGE_TAG= 줄만 바꾸므로 첫 배포 전에도 이 줄에 값(예: 아직 없는 태그 000000000000)을 넣어 둔다
 ssh -t <server> 'sudo touch /opt/aitube/.env.prod && sudo chmod 600 /opt/aitube/.env.prod && sudo nano /opt/aitube/.env.prod'
@@ -202,10 +204,10 @@ docker compose --env-file .env.prod -f compose.prod.yaml ps -a
 ```
 
 - 공개 사이트(Mac): `curl -sI https://<domain>/`가 200, `curl -s -o /dev/null -w '%{http_code}\n' https://<domain>/admin`이 404, `curl -vsI https://<domain>/ 2>&1 | grep -iE 'issuer|expire'`로 Let's Encrypt(또는 ZeroSSL) 인증서 확인.
-- 메모리(서버): `free -m`, `docker stats --no-stream`. 서버는 2GB(t4g.small)이고 컨테이너 한도 합계는 「[메모리 예산](#메모리-예산-2gb)」의 2432m입니다(물리 메모리보다 큼, 그 절 설명). 부족은 두 가지로 나눠 봅니다.
+- 메모리(서버): `free -m`, `docker stats --no-stream`. 서버는 2GB(t4g.small)이고 컨테이너 한도 합계는 「[메모리 한도](#메모리-한도-물리-2gb)」의 2592m입니다(물리 메모리보다 큼, 그 절 설명). 부족은 두 가지로 나눠 봅니다.
   - **컨테이너 한도 부족**: `docker inspect -f '{{.State.OOMKilled}}' <컨테이너>`가 `true`이거나 `docker stats`에서 한 서비스가 늘 한도 가까이면, `free -m`의 available에 여유가 있는 동안만 그 서비스의 `mem_limit`(과 Node 힙)을 조금 올립니다.
   - **호스트 메모리 부족**: `free -m`의 available이 200MiB 아래로 자주 내려가거나 스왑 사용이 계속 늘면 한도를 더 올리지 말고 인스턴스를 `t4g.medium`(4GB)으로 상향합니다.
-- 재부팅 확인: `sudo reboot` 뒤 `ps -a`에서 상시 9개(postgres·redis·mongo·api·jobs·web·admin·embedder·caddy)가 `healthy`이고 `migrate`는 `Exited (0)`이면 정상입니다(1회 실행 뒤 끝나는 서비스). 6379·3001이 tailnet IP에 열렸는지 위 `ss` 명령으로 보고, 실제 연결은 승인된 tailnet 기기(워커)에서 확인합니다(「[운영 워커 연결](#운영-워커-연결)」).
+- 재부팅 확인: `sudo reboot` 뒤 `ps -a`에서 상시 10개(postgres·redis·mongo·api·jobs·web·admin·embedder·caddy·alloy)가 `healthy`이고 `migrate`는 `Exited (0)`이면 정상입니다(1회 실행 뒤 끝나는 서비스). 6379·3001이 tailnet IP에 열렸는지 위 `ss` 명령으로 보고, 실제 연결은 승인된 tailnet 기기(워커)에서 확인합니다(「[운영 워커 연결](#운영-워커-연결)」).
 
 ### 6. 관리자 접속 (Tailscale Serve)
 
@@ -388,6 +390,26 @@ echo '복원 성공: 위 행 수를 확인한 뒤에만 4단계 배포'
 - 워커: 신호는 **"워커 프로세스가 살아 있다"만** 뜻합니다. api·Redis에 닿지 못해도 프로세스가 살아 있으면 신호는 계속 갑니다(그 상태는 워커 로그와 api 잡 기록으로 봅니다). Mac이 잠들거나 꺼지거나 launchd가 워커를 멈추면 끊깁니다. 60초 간격이라 Better Stack 한 주기(5분)에 약 5번 보내 한두 번 실패해도 경보가 나지 않습니다.
 - 확인: 주소를 넣은 뒤 백업은 8.4의 수동 실행 1회, 워커는 launchd 재시작 뒤 Better Stack에서 heartbeat가 "Up"이 됐는지 봅니다.
 
+#### 8.8 로그·지표 수집 (Grafana Cloud, alloy)
+
+수집기 `alloy`(`grafana/alloy`, 태그와 digest 고정)가 서버 컨테이너 로그를 Grafana Cloud Loki로, 호스트·컨테이너 지표를 Grafana Cloud Prometheus로 보냅니다. 설정은 `infra/alloy/config.alloy`이고 배포가 서버 `/opt/aitube/alloy/`로 옮깁니다. 목표(SLO)와 경보 기준은 [`slo.md`](slo.md)에 있습니다(경보 규칙·대시보드는 MON-2b).
+
+- **docker.sock 없음**: 소켓은 root와 같은 권한이라 마운트하지 않습니다. alloy는 비root(이미지의 `alloy` 사용자 473, root 그룹)로 돌고 권한을 모두 버립니다(`cap_drop: ALL`). 컨테이너는 서비스마다 둔 `cgroup_parent: aitube-<서비스>.slice` 아래 cgroup 경로(호스트 cgroup, `cgroup: host`, 읽기)에서 찾고, 그 경로의 컨테이너 ID로 json-file 로그 경로(`/var/lib/docker/containers/<id>/<id>-json.log`, 읽기 전용 마운트)를 직접 만들어 엽니다. Docker 권한 모드상 이 계정은 로그 파일(0640 root:root)만 그룹 권한으로 읽고, 폴더 목록(0710)과 같은 폴더의 `config.v2.json`·`hostconfig.json`(0600, 서비스 환경 변수의 비밀 포함)은 읽지 못합니다. 호스트 지표는 컨테이너 자신의 `/proc`(호스트 메모리·CPU·load가 그대로 보임), 컨테이너 지표는 같은 cgroup 경로에서 읽습니다. 루트 파일시스템은 읽기 전용, 호스트 포트는 없습니다. 내부 네트워크(`internal`)에도 붙지 않습니다.
+- **로그**: 라벨은 `service` 하나입니다. compose 밖 컨테이너(백업의 임시 aws-cli 등)는 aitube slice가 없어 대상이 아닙니다. 처음 보는 파일은 끝부터 읽습니다(그 뒤 읽은 위치는 `alloy-data` 볼륨). 그래서 새 컨테이너 기동 직후 로그와 몇 초 만에 끝나는 `migrate` 로그는 Loki에 없을 수 있습니다(컨테이너 발견은 약 10초 주기). 그때는 서버에서 `dc logs <서비스>`로 봅니다. 반복 소음은 보내기 전에 지웁니다: Mongo 연결·인증 성공 정보 줄(헬스체크 10초마다와 앱 접속. 경고·오류·인증 실패는 남김), Caddy 헬스체크(관리 API `GET /config/`), api·embedder `/health` 접근 로그.
+- **개인정보·비밀**: 앱 로그는 원래 쿼리·헤더·본문을 싣지 않습니다. Caddy 접근 로그는 서버에서는 `q`만 지우지만, 밖으로 보낼 때는 `uri`의 쿼리 전체를 뗍니다. Caddy 줄의 요청 헤더(`request.headers`)는 통째로 비워 보냅니다. 오류 로그(`http.log.error`)에는 검색 주소가 실린 Referer와 User-Agent가 남기 때문입니다(서버 로컬 Caddy 오류 로그의 Referer는 그대로 남음). `Cookie`·`Authorization`은 원래도 Caddy가 가립니다(`REDACTED`).
+- **지표(60초 간격)**: 호스트는 메모리 available·전체·swap, CPU, load(1·5·15분), 루트 디스크(남은 용량·크기)만, 컨테이너는 서비스별 working set·rss·swap·한도, CPU, OOM 횟수, 시작 시각(바뀌면 재시작)만 보냅니다. 예상 활성 시리즈는 약 100개(호스트 약 25: 2 vCPU×8 모드 CPU 16, 메모리 4, load 3, 디스크 2 / 컨테이너 상시 10개×7)로 무료 한도(10k)보다 훨씬 작습니다(배포로 컨테이너가 바뀌면 그 컨테이너 시리즈가 새로 생기고 옛 것은 끊김).
+- **배포와의 관계**: 배포는 alloy를 뺀 서비스만 healthy까지 기다리고, alloy는 그 뒤 매번 다시 만듭니다(설정 반영). alloy가 뜨지 않아도 경고 한 줄만 남고 배포는 성공합니다. `GRAFANA_CLOUD_*` 다섯 값 중 하나라도 비면 alloy는 수집기를 띄우지 않고 대기만 합니다(healthy, 전송 없음).
+- **첫 배포**: `cgroup_parent`가 모든 서비스에 새로 붙어 postgres·redis·mongo·caddy를 포함한 전 서비스가 한 번 다시 만들어집니다(짧은 중단, 데이터는 볼륨에 그대로).
+
+**Grafana Cloud 연결(운영자, 한 번)**
+
+1. Grafana Cloud(Free)에 가입하고 스택을 만듭니다(지역은 서버와 가까운 곳).
+2. 스택의 Loki·Prometheus 「Details」에서 push 주소와 사용자 ID(숫자)를 확인합니다. Loki 주소는 `https://<loki-host>/loki/api/v1/push`, Prometheus 주소는 `https://<prometheus-host>/api/prom/push` 형식입니다.
+3. Access Policy를 범위 `logs:write`·`metrics:write`만으로 만들고 그 토큰을 발급합니다. 읽기·관리 범위는 넣지 않습니다.
+4. 서버 `/opt/aitube/.env.prod`에 `GRAFANA_CLOUD_LOKI_URL`·`GRAFANA_CLOUD_LOKI_USER`·`GRAFANA_CLOUD_PROM_URL`·`GRAFANA_CLOUD_PROM_USER`·`GRAFANA_CLOUD_TOKEN`을 넣습니다(따옴표 없이). 토큰은 비밀이라 저장소·채팅에 남기지 않습니다.
+5. 다음 배포를 기다리거나 서버에서 `dc up -d --wait --no-deps --force-recreate alloy`로 바로 반영합니다.
+6. 확인: `dc logs --tail 30 alloy`에 전송 오류(401·403·404)가 없고, Grafana Explore에서 Loki `{service="api"}`, Prometheus `node_memory_MemAvailable_bytes`와 `container_memory_working_set_bytes`(라벨 `service`)가 보이면 정상입니다.
+
 ### 배포·되돌리기
 
 평소 배포는 아래 「[자동 배포 (GitHub Actions)](#자동-배포-github-actions)」입니다. 이 스크립트는 비상용(자동 배포를 쓸 수 없을 때)이고 서버 단계는 같습니다(차이는 그 절). Mac, 저장소 루트에서 실행합니다. 서버 주소와 도메인은 환경 변수로 넘깁니다(저장소에 쓰지 않음).
@@ -404,14 +426,14 @@ AITUBE_DEPLOY_HOST=<server> AITUBE_DEPLOY_DOMAIN=<domain> infra/deploy.sh rollba
 1. 작업 트리에 커밋하지 않은 변경(추적·미추적)이 있으면 거부합니다. 태그는 `git rev-parse --short=12 HEAD`입니다.
 2. 서버 `.env.prod`에서 `AITUBE_IMAGE_TAG` 값만 읽어 현재 태그를 확인합니다(되돌리기 안내용). 줄이 없으면 시작하지 않습니다. 파일의 다른 내용은 읽거나 Mac으로 가져오지 않습니다.
 3. api·web·admin·embedder를 `--platform linux/arm64`로 빌드하고 `docker save | gzip | ssh … docker load`로 싣습니다.
-4. `compose.prod.yaml`·`Caddyfile`·`postgres/init/001-extensions.sql`·안내판(`infra/server/README.server.md` → `/opt/aitube/README.md`)을 서버 준비 폴더(`/opt/aitube/.deploy`)에 받습니다.
-5. 서버에서 한 번에: 네 이미지가 있는지 확인 → 준비 폴더의 파일 내용을 제자리 파일에 덮어씀(inode 유지) → `.env.prod`의 `AITUBE_IMAGE_TAG=` 한 줄만 새 태그로 바꿈 → `up -d --wait`(migrate가 먼저 돎) → `caddy reload`(매번. Caddyfile은 파일 하나를 바인드 마운트하므로 내용만 덮어쓰면 실행 중인 caddy도 새 내용을 보고, reload는 무중단이며 설정 오류면 실패) → `ps -a` 출력과 상시 서비스(migrate 제외 전부) `running healthy` 확인. 사람이 편집기로 Caddyfile을 새로 써서 caddy가 옛 파일을 보고 있으면 그때만 caddy를 다시 만듭니다.
+4. `compose.prod.yaml`·`Caddyfile`·`postgres/init/001-extensions.sql`·`alloy/config.alloy`·안내판(`infra/server/README.server.md` → `/opt/aitube/README.md`)을 서버 준비 폴더(`/opt/aitube/.deploy`)에 받습니다.
+5. 서버에서 한 번에: 네 이미지가 있는지 확인 → 준비 폴더의 파일 내용을 제자리 파일에 덮어씀(inode 유지) → `.env.prod`의 `AITUBE_IMAGE_TAG=` 한 줄만 새 태그로 바꿈 → alloy를 뺀 서비스만 `up -d --wait`(migrate가 먼저 돎) → `caddy reload`(매번. Caddyfile은 파일 하나를 바인드 마운트하므로 내용만 덮어쓰면 실행 중인 caddy도 새 내용을 보고, reload는 무중단이며 설정 오류면 실패) → alloy를 다시 만들어 healthy까지 최대 90초 기다림(**실패해도 경고 한 줄만, 배포는 계속**: 수집기 이미지 받기 실패·설정 오류가 서비스 배포를 막지 않게) → `ps -a` 출력과 상시 서비스(migrate·alloy 제외 전부) `running healthy` 확인. 사람이 편집기로 Caddyfile을 새로 써서 caddy가 옛 파일을 보고 있으면 그때만 caddy를 다시 만듭니다.
 6. Mac에서 `https://<domain>/`가 200, `/admin`이 404인지 확인합니다. 둘 중 하나라도 다르면(연결 실패 포함) 실패입니다.
 7. 확인이 성공한 뒤에만 이미지를 정리합니다. 저장소별로 현재 태그와 직전 태그(되돌리기 대상)를 항상 남기고, 나머지는 최근 것으로 채워 3개만 둡니다.
 
 **실패하면** 0이 아닌 코드로 끝나고 이미지는 정리하지 않습니다. 태그를 바꾼 뒤의 실패에는 원인 확인 명령과 `rollback <이전 태그>` 명령을 출력합니다. 같은 배포를 다시 실행해도 됩니다(파일을 다시 올리고 reload까지 다시 함). **자동 롤백은 하지 않습니다.** migrate가 이미 DB를 바꿨을 수 있어, 이전 이미지가 새 스키마에서 도는지 사람이 판단해야 합니다(새 스키마와 옛 코드가 함께 도는 규칙은 D7-3). 맞지 않으면 되돌리기 대신 고친 커밋을 다시 배포하거나, 마지막 수단으로 백업에서 복원합니다(8.6과 같은 순서).
 
-**되돌리기**(`rollback <태그>`)는 빌드·전송·파일 갱신 없이 5~7만 합니다. **이미지 태그만 되돌리고 서버 파일(compose·Caddyfile·init SQL)은 되돌리지 않습니다.** 파일 변경이 원인이면 고친 커밋을 다시 배포합니다. 서버에 그 태그 이미지 4개가 모두 있어야 하고(`sudo docker image ls 'aitube-*'`), 없으면 아무것도 바꾸지 않고 실패합니다. 저장소별로 3개(현재·직전·그 밖의 최근 것)만 남으므로 그 밖의 태그로는 되돌릴 수 없습니다(그때는 그 커밋을 체크아웃해 배포). **embedder를 넣기 전 커밋의 태그로 되돌릴 때**: 그 태그에는 `aitube-embedder` 이미지가 없습니다. 그래서 되돌리기(이 스크립트와 자동 배포 Rollback 모두)는 현재 태그의 embedder 이미지를 대상 태그 이름으로도 붙여(서버 compose에는 embedder가 남아 있어 이미지 이름이 필요) **embedder를 끄고**(`up -d --wait --scale embedder=0`) 상태 확인에서도 뺀 뒤 진행하고, 경고 한 줄을 냅니다. 옛 코드는 embedder를 부르지 않으므로, 첫 배포 실패 원인이 embedder 자체여도 되돌리기는 나머지 서비스(상시 8개)의 healthy만 보고 끝납니다. 다음 배포(새 커밋)는 평소대로 embedder를 띄웁니다. 현재 태그에도 embedder 이미지가 없으면 그대로 실패합니다. api·web·admin이 없으면 지금처럼 실패합니다.
+**되돌리기**(`rollback <태그>`)는 빌드·전송·파일 갱신 없이 5~7만 합니다. **이미지 태그만 되돌리고 서버 파일(compose·Caddyfile·init SQL·alloy 설정)은 되돌리지 않습니다.** 파일 변경이 원인이면 고친 커밋을 다시 배포합니다. 서버에 그 태그 이미지 4개가 모두 있어야 하고(`sudo docker image ls 'aitube-*'`), 없으면 아무것도 바꾸지 않고 실패합니다. 저장소별로 3개(현재·직전·그 밖의 최근 것)만 남으므로 그 밖의 태그로는 되돌릴 수 없습니다(그때는 그 커밋을 체크아웃해 배포). **embedder를 넣기 전 커밋의 태그로 되돌릴 때**: 그 태그에는 `aitube-embedder` 이미지가 없습니다. 그래서 되돌리기(이 스크립트와 자동 배포 Rollback 모두)는 현재 태그의 embedder 이미지를 대상 태그 이름으로도 붙여(서버 compose에는 embedder가 남아 있어 이미지 이름이 필요) **embedder를 끄고**(`up -d --wait --scale embedder=0`) 상태 확인에서도 뺀 뒤 진행하고, 경고 한 줄을 냅니다. 옛 코드는 embedder를 부르지 않으므로, 첫 배포 실패 원인이 embedder 자체여도 되돌리기는 나머지 서비스(상시 8개)의 healthy만 보고 끝납니다. 다음 배포(새 커밋)는 평소대로 embedder를 띄웁니다. 현재 태그에도 embedder 이미지가 없으면 그대로 실패합니다. api·web·admin이 없으면 지금처럼 실패합니다.
 
 - `.env.prod`의 다른 값(비밀번호·도메인 등)은 배포가 바꾸지 않습니다. 서버에서 직접 고친 뒤 `docker compose … up -d --wait`를 합니다(5의 수동 기동).
 - 백업 스크립트·systemd 유닛(8절)은 배포에 넣지 않았습니다. 설치 순서(수동 백업 성공 뒤 timer, 새 서버는 복원 뒤)가 배포와 다르고 거의 바뀌지 않으므로, 고쳤을 때만 8.3의 ①을 다시 실행합니다.
@@ -438,7 +460,7 @@ AITUBE_DEPLOY_HOST=<server> AITUBE_DEPLOY_DOMAIN=<domain> infra/deploy.sh rollba
 
 - `deploy` 사용자의 로그인 셸은 제한 셸 `/usr/local/sbin/aitube-deploy-shell`입니다. 원격 명령이 정확히 `deploy <태그>`·`rollback <태그>`일 때만 `sudo -n /usr/local/sbin/aitube-deploy <모드> <태그>`를 실행하고, 대화형 로그인과 그 밖의 명령은 거절합니다.
 - sudoers(`/etc/sudoers.d/aitube-deploy`)는 `deploy ALL=(root) NOPASSWD: /usr/local/sbin/aitube-deploy` 한 줄입니다. 스크립트 둘 다 root 소유 0755이고, 서버 배포 스크립트가 모드와 태그(`^[0-9a-f]{12}$`)를 다시 검증합니다.
-- **서버 파일은 호출자가 보내지 않습니다.** CI가 같은 커밋으로 만든 파일 묶음 이미지(`aitube-deploy-files:<태그>`, `server/deploy-files.Dockerfile`: compose·Caddyfile·init SQL·안내판만)를 서버 스크립트가 GHCR에서 받아 꺼냅니다. 그래서 `deploy`로 들어온 쪽은 GHCR에 이미 올라간 커밋 중 하나를 고를 수만 있고, `/opt/aitube`에 임의 내용을 쓸 수 없습니다.
+- **서버 파일은 호출자가 보내지 않습니다.** CI가 같은 커밋으로 만든 파일 묶음 이미지(`aitube-deploy-files:<태그>`, `server/deploy-files.Dockerfile`: compose·Caddyfile·init SQL·alloy 설정·안내판만)를 서버 스크립트가 GHCR에서 받아 꺼냅니다. 그래서 `deploy`로 들어온 쪽은 GHCR에 이미 올라간 커밋 중 하나를 고를 수만 있고, `/opt/aitube`에 임의 내용을 쓸 수 없습니다.
 - 서버 배포 스크립트(`server/aitube-deploy.sh`)의 서버 단계는 `infra/deploy.sh`와 같습니다: 이미지 확인(없으면 GHCR 공개 이미지를 받아 `aitube-<app>:<태그>` 이름만 남김) → (deploy만) 파일 묶음을 root 전용 준비 폴더에 꺼내 내용 덮어쓰기 → `AITUBE_IMAGE_TAG=` 한 줄 교체 → `up -d --wait` → `caddy reload` → 상시 서비스 healthy 확인 → 저장소별 3태그 정리(현재·직전 보존). 차이는 정리 시점 하나입니다. 공개 확인은 러너가 하므로, 정리가 공개 확인 전에 일어납니다(직전 태그는 항상 남아 되돌리기에는 지장이 없음).
 - 서버 배포 스크립트와 제한 셸은 배포가 바꾸지 않습니다. 고쳤으면 아래 ③을 다시 실행해 설치합니다.
 - **embedder 추가(S-1)로 서버 배포 스크립트의 이미지 목록이 바뀌었습니다.** 이 커밋을 처음 자동 배포하기 전에 ③(서버 준비)을 한 번 다시 실행하고, ⑤처럼 새 패키지 `aitube-embedder`를 공개로 바꿉니다. ③을 다시 하지 않으면 서버의 옛 스크립트가 embedder 이미지를 받지 않아, compose가 `aitube-embedder:<태그>`를 찾지 못하고 기동 단계에서 실패합니다.
@@ -588,7 +610,7 @@ DROP ROLE aitube_admin;
 
 ### 복구 순서
 
-새 서버: 1(AWS, 탄력적 IP를 옮겨 붙임) → 2(bootstrap·`tailscale up`) → 3(파일 3개와 init SQL) → 8(IAM 역할, 8.3 ①·②, 8.6: postgres만 기동·복원·행 수 확인·② 권한 블록) → 4(`infra/deploy.sh`: 이미지·파일·전체 기동 1회·확인. 자동 배포를 쓰면 대신 「자동 배포」 ③(서버 준비) 뒤 Actions에서 마지막 Deploy 실행을 다시 돌림) → 8.3 ③·④(수동 백업 확인 뒤 timer) → 6(`tailscale serve`) → 7(정책 확인, 보안 그룹 22 삭제) → 「운영 워커 연결」·「DB 직접 접속」(복원했으면 `aitube_admin` 역할·권한은 8.6에서 준비됐으니 `LOGIN`·비밀번호만 정함).
+새 서버: 1(AWS, 탄력적 IP를 옮겨 붙임) → 2(bootstrap·`tailscale up`) → 3(파일 3개와 init SQL·alloy 설정) → 8(IAM 역할, 8.3 ①·②, 8.6: postgres만 기동·복원·행 수 확인·② 권한 블록) → 4(`infra/deploy.sh`: 이미지·파일·전체 기동 1회·확인. 자동 배포를 쓰면 대신 「자동 배포」 ③(서버 준비) 뒤 Actions에서 마지막 Deploy 실행을 다시 돌림) → 8.3 ③·④(수동 백업 확인 뒤 timer) → 6(`tailscale serve`) → 7(정책 확인, 보안 그룹 22 삭제) → 「운영 워커 연결」·「DB 직접 접속」(복원했으면 `aitube_admin` 역할·권한은 8.6에서 준비됐으니 `LOGIN`·비밀번호만 정함).
 
 ## 확장(vector, pg_trgm)
 

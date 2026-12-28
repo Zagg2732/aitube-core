@@ -2,5 +2,5 @@
 # 서버 배포 스크립트(aitube-deploy.sh)가 꺼내 /opt/aitube에 덮어쓴다. 빌드 컨텍스트는 infra/ 폴더다.
 #   docker build -f infra/server/deploy-files.Dockerfile infra
 FROM scratch
-COPY compose.prod.yaml Caddyfile postgres/init/001-extensions.sql /files/
+COPY compose.prod.yaml Caddyfile postgres/init/001-extensions.sql alloy/config.alloy /files/
 COPY server/README.server.md /files/README.md

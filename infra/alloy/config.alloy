@@ -1,0 +1,227 @@
+// 운영 수집기(compose.prod.yaml의 alloy). 서버 컨테이너 로그 → Grafana Cloud Loki, 호스트·컨테이너 지표 → Grafana Cloud Prometheus.
+// docker.sock을 쓰지 않는다(root 동등 권한). alloy는 비root(473, root 그룹)라 /var/lib/docker/containers(0710)와 각 컨테이너 폴더(0710)의
+// 목록을 못 읽고, 정확한 경로의 json-file 로그(0640)만 연다. 같은 폴더의 config.v2.json·hostconfig.json(0600, 환경 변수 비밀)은 못 읽는다.
+// 컨테이너 ID와 서비스 이름은 compose의 cgroup_parent(aitube-<서비스>.slice) 아래 cgroup 경로에서 얻어 로그 경로를 만든다.
+// 지표는 컨테이너 자신의 /proc(호스트 meminfo·stat·loadavg가 그대로 보임)과 호스트 cgroup(cgroup: host)에서 읽고,
+// 컨테이너별 서비스 이름은 compose의 cgroup_parent(aitube-<서비스>.slice) 경로에서 얻는다.
+// 접속 값은 compose가 넘기는 GRAFANA_CLOUD_* 환경 변수로만 받는다(저장소에 값 없음, infra/README.md 8.8).
+
+// ---------- 로그 ----------
+
+// aitube 컨테이너의 cgroup(읽기 가능). systemd 드라이버(운영)와 cgroupfs 드라이버(로컬 Docker Desktop) 경로 둘 다
+local.file_match "container_cgroups" {
+	path_targets = [
+		{"__path__" = "/sys/fs/cgroup/aitube.slice/aitube-*.slice/docker-*.scope/cgroup.procs"},
+		{"__path__" = "/sys/fs/cgroup/aitube-*.slice/*/cgroup.procs"},
+	]
+}
+
+// cgroup 경로 → service 라벨, 그 컨테이너의 json-file 로그 경로. compose 밖 컨테이너는 aitube slice가 없어 대상이 아니다
+discovery.relabel "container_logs" {
+	targets = local.file_match.container_cgroups.targets
+
+	rule {
+		source_labels = ["__path__"]
+		regex         = ".*/aitube-([a-z]+)\\.slice/.*"
+		target_label  = "service"
+		replacement   = "$1"
+	}
+
+	rule {
+		source_labels = ["__path__"]
+		regex         = ".*/(?:docker-)?([0-9a-f]{64})(?:\\.scope)?/cgroup\\.procs"
+		target_label  = "__path__"
+		replacement   = "/var/lib/docker/containers/$1/$1-json.log"
+	}
+
+	rule {
+		source_labels = ["__path__"]
+		regex         = "/var/lib/docker/containers/.+"
+		action        = "keep"
+	}
+}
+
+loki.source.file "containers" {
+	targets    = discovery.relabel.container_logs.output
+	forward_to = [loki.process.containers.receiver]
+	// 처음 볼 때는 파일 끝부터 읽는다(기존 로그 최대 30MiB×컨테이너를 한꺼번에 보내지 않게). 그 뒤 위치는 저장 경로에 남는다
+	tail_from_end = true
+}
+
+loki.process "containers" {
+	forward_to = [loki.write.grafana_cloud.receiver]
+
+	// 라벨은 service 하나뿐(카디널리티). 파일 경로(컨테이너 ID)·stream은 라벨로 보내지 않는다
+	stage.docker { }
+
+	stage.label_drop {
+		values = ["filename", "stream"]
+	}
+
+	// Mongo: 헬스체크(10초마다 mongosh)와 앱 접속이 남기는 연결·인증 성공 정보 줄(mongo 8.0 실측 문구). 경고·오류와 인증 실패는 남긴다
+	stage.match {
+		selector = "{service=\"mongo\"}"
+
+		stage.json {
+			expressions = {mongo_msg = "msg"}
+		}
+
+		stage.drop {
+			source              = "mongo_msg"
+			expression          = "^(Connection accepted|Connection ended|Connection not authenticating|client metadata|Successfully authenticated|Auth metrics report|Received first command on ingress connection since session start or auth handshake)$"
+			drop_counter_reason = "mongo_connection"
+		}
+	}
+
+	// Caddy: 헬스체크(관리 API GET /config/) 요청 줄을 지우고, 주소에서 쿼리를 떼고(분류·커서·시각도 밖으로 보내지 않음) 요청 헤더를 비운다
+	stage.match {
+		selector = "{service=\"caddy\"}"
+
+		stage.json {
+			expressions = {caddy_logger = "logger", caddy_msg = "msg", caddy_uri = "uri"}
+		}
+
+		stage.drop {
+			source              = "caddy_logger,caddy_msg,caddy_uri"
+			separator           = ";"
+			expression          = "^admin\\.api;received request;/config/$"
+			drop_counter_reason = "caddy_healthcheck"
+		}
+
+		stage.replace {
+			expression = "\"uri\":\"[^\"?]*(\\?[^\"]*)\""
+			replace    = ""
+		}
+
+		// 요청 헤더 전체를 비운다. 접근 로그는 Caddy가 Referer를 지우지만 오류 로그(http.log.error)에는 Referer(검색 주소)·
+		// User-Agent 등이 그대로 있다. 형태는 {"이름":["값",…],…}(값은 JSON 문자열, 이스케이프 포함). 응답 헤더(resp_headers)는 남긴다
+		stage.replace {
+			expression = `("headers":\{(?:"(?:[^"\\]|\\.)*":\[(?:"(?:[^"\\]|\\.)*",?)*\],?)*\})`
+			replace    = "\"headers\":{}"
+		}
+	}
+
+	// api·embedder: 헬스체크 GET /health 접근 로그(api 30초, embedder 30초마다)
+	stage.match {
+		selector = "{service=~\"api|embedder\"}"
+
+		stage.json {
+			expressions = {url_path = "\"url.path\""}
+		}
+
+		stage.drop {
+			source              = "url_path"
+			value               = "/health"
+			drop_counter_reason = "healthcheck"
+		}
+	}
+}
+
+loki.write "grafana_cloud" {
+	endpoint {
+		url = sys.env("GRAFANA_CLOUD_LOKI_URL")
+
+		basic_auth {
+			username = sys.env("GRAFANA_CLOUD_LOKI_USER")
+			password = sys.env("GRAFANA_CLOUD_TOKEN")
+		}
+	}
+}
+
+// ---------- 지표(60초 간격, 아래 keep 목록만 보낸다. 무료 한도 10k 시리즈) ----------
+
+prometheus.exporter.unix "host" {
+	set_collectors = ["cpu", "loadavg", "meminfo", "filesystem"]
+
+	// 기본 제외 목록이 /var/lib/docker/ 아래를 빼므로, 루트 디스크를 재는 로그 폴더 마운트가 남게 좁힌다
+	filesystem {
+		mount_points_exclude = "^/(dev|proc|sys)($|/)"
+	}
+}
+
+prometheus.scrape "host" {
+	targets         = prometheus.exporter.unix.host.targets
+	scrape_interval = "60s"
+	forward_to      = [prometheus.relabel.host.receiver]
+}
+
+prometheus.relabel "host" {
+	forward_to = [prometheus.remote_write.grafana_cloud.receiver]
+
+	// 메모리 available·전체·swap, CPU, load, 디스크(루트 파일시스템: 로그 폴더 마운트로 잰다)만
+	rule {
+		source_labels = ["__name__", "mountpoint"]
+		separator     = ";"
+		regex         = "node_memory_(MemAvailable|MemTotal|SwapTotal|SwapFree)_bytes;|node_cpu_seconds_total;|node_load(1|5|15);|node_filesystem_(avail|size)_bytes;/var/lib/docker/containers"
+		action        = "keep"
+	}
+
+	// instance는 컨테이너 호스트 이름이라 재생성마다 바뀐다(시리즈가 끊김)
+	rule {
+		regex  = "instance"
+		action = "labeldrop"
+	}
+}
+
+prometheus.exporter.cadvisor "containers" {
+	// Docker 연결 없이 cgroup만 본다. aitube-<서비스>.slice 아래(compose cgroup_parent)만
+	docker_only                 = false
+	raw_cgroup_prefix_allowlist = ["/aitube"]
+	enabled_metrics             = ["cpu", "memory", "oom_event"]
+	store_container_labels      = false
+}
+
+prometheus.scrape "containers" {
+	targets         = prometheus.exporter.cadvisor.containers.targets
+	scrape_interval = "60s"
+	forward_to      = [prometheus.relabel.containers.receiver]
+}
+
+prometheus.relabel "containers" {
+	forward_to = [prometheus.remote_write.grafana_cloud.receiver]
+
+	// 메모리(working set·rss·swap·한도), CPU, OOM, 시작 시각(바뀌면 재시작)
+	rule {
+		source_labels = ["__name__"]
+		regex         = "container_(memory_(working_set_bytes|rss|swap)|spec_memory_limit_bytes|cpu_usage_seconds_total|oom_events_total|start_time_seconds)"
+		action        = "keep"
+	}
+
+	// cgroup 경로 → service·container(ID 앞 12자). systemd 드라이버 /aitube.slice/aitube-api.slice/docker-<id>.scope,
+	// cgroupfs 드라이버 /aitube-api.slice/<id> 둘 다. slice 자체(합계 중복)는 맞지 않아 아래에서 버린다
+	rule {
+		source_labels = ["id"]
+		regex         = ".*/aitube-([a-z]+)\\.slice/(?:docker-)?([0-9a-f]{12})[0-9a-f]*(?:\\.scope)?"
+		target_label  = "service"
+		replacement   = "$1"
+	}
+
+	rule {
+		source_labels = ["id"]
+		regex         = ".*/aitube-([a-z]+)\\.slice/(?:docker-)?([0-9a-f]{12})[0-9a-f]*(?:\\.scope)?"
+		target_label  = "container"
+		replacement   = "$2"
+	}
+
+	rule {
+		source_labels = ["service"]
+		regex         = ""
+		action        = "drop"
+	}
+
+	rule {
+		regex  = "id|instance"
+		action = "labeldrop"
+	}
+}
+
+prometheus.remote_write "grafana_cloud" {
+	endpoint {
+		url = sys.env("GRAFANA_CLOUD_PROM_URL")
+
+		basic_auth {
+			username = sys.env("GRAFANA_CLOUD_PROM_USER")
+			password = sys.env("GRAFANA_CLOUD_TOKEN")
+		}
+	}
+}

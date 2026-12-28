@@ -2,6 +2,7 @@
 # 서버 배포 스크립트(자동 배포·롤백 워크플로가 부른다). 서버 /usr/local/sbin/aitube-deploy(root 소유 0755)에 설치하고,
 # deploy 사용자는 sudoers로 이 스크립트 하나만 root로 실행할 수 있다(infra/server/setup-deploy-user.sh).
 #   aitube-deploy deploy <태그>     GHCR에서 이미지 4개(api·web·admin·embedder)와 서버 파일 묶음을 받아 파일 갱신 → 태그 교체 → 기동·확인 → 정리
+#   (수집기 alloy는 Docker Hub 고정 이미지이고 배포 성패에 넣지 않는다: 실패해도 경고만)
 #   aitube-deploy rollback <태그>   서버에 남은 이미지(없으면 GHCR)로 태그만 되돌린다. 서버 파일은 되돌리지 않는다
 # 서버 단계(태그 교체·up -d --wait·caddy reload·healthy 확인·3태그 정리)는 Mac 비상용 infra/deploy.sh와 같다.
 # 서버 파일은 호출자가 보내지 않고 같은 커밋으로 CI가 만든 GHCR 묶음 이미지(aitube-deploy-files:<태그>)에서 꺼낸다.
@@ -72,7 +73,7 @@ ensure_image() {
 # 실패 안내는 실제로 바뀐 것만 알린다. 임시 컨테이너·준비 폴더는 성공·실패 모두 지운다
 cid=""
 staging=""
-files_written=0 # 덮어쓰기를 마친 서버 파일 수(0~4)
+files_written=0 # 덮어쓰기를 마친 서버 파일 수(0~5)
 writing=""      # 덮어쓰는 중인 파일(실패하면 일부만 바뀌었을 수 있음)
 switched=0      # 태그 줄 교체가 성공했는지
 on_exit() {
@@ -89,7 +90,7 @@ on_exit() {
   local files_state="바뀌지 않음" tag_state="바뀌지 않음(현재 $prev)"
   local revert="- 태그는 그대로라 Rollback할 것이 없다. 서버 파일만 바뀌었으니(위 상태 참고) 같은 배포를 다시 실행하거나 고친 커밋을 배포한다."
   if [ "$files_written" -gt 0 ] || [ -n "$writing" ]; then
-    files_state="완료 $files_written/4($tag 커밋 것)"
+    files_state="완료 $files_written/5($tag 커밋 것)"
     [ -z "$writing" ] || files_state="$files_state, 쓰는 중 실패: $writing(일부 변경됐을 수 있음)"
   fi
   if [ "$switched" -eq 1 ] && [ "$prev" = "$tag" ]; then
@@ -128,7 +129,7 @@ stage_files() {
   docker rm "$cid" >/dev/null
   cid=""
   docker image rm "$remote" >/dev/null
-  for file in compose.prod.yaml Caddyfile 001-extensions.sql README.md; do
+  for file in compose.prod.yaml Caddyfile 001-extensions.sql config.alloy README.md; do
     [ -f "$staging/$file" ] || fail "서버 파일 묶음에 $file 이 없습니다."
   done
 }
@@ -137,15 +138,16 @@ step "이미지 확인(없으면 GHCR에서 받기)"
 for app in "${APPS[@]}"; do ensure_image "$app"; done
 
 if [ "$mode" = deploy ]; then
-  step "서버 파일 묶음 받기(compose·Caddyfile·init SQL·안내판)"
+  step "서버 파일 묶음 받기(compose·Caddyfile·init SQL·alloy 설정·안내판)"
   stage_files
 fi
 
 step "태그 교체 → up -d --wait → caddy reload → 상태 확인"
 if [ "$mode" = deploy ]; then
   # 내용만 덮어써 inode를 유지한다. Caddyfile은 파일 하나를 바인드 마운트하므로 실행 중인 caddy도 새 내용을 본다
+  mkdir -p alloy
   for pair in compose.prod.yaml:compose.prod.yaml Caddyfile:Caddyfile \
-    001-extensions.sql:postgres/init/001-extensions.sql README.md:README.md; do
+    001-extensions.sql:postgres/init/001-extensions.sql config.alloy:alloy/config.alloy README.md:README.md; do
     writing=${pair#*:}
     cat "$staging/${pair%%:*}" >"$writing"
     files_written=$((files_written + 1))
@@ -157,9 +159,15 @@ sed -i "s/^AITUBE_IMAGE_TAG=.*/AITUBE_IMAGE_TAG=$tag/" .env.prod
 switched=1
 echo "AITUBE_IMAGE_TAG=$tag"
 
+# 목록을 따로 받아 조회 실패·빈 목록을 실패로 잡는다(반복문 안에 두면 실패가 묻혀 확인 없이 통과한다)
+services=$(dc config --services)
+[ -n "$services" ] || fail "compose 서비스 목록이 비었습니다(상태를 확인하지 못함)."
+# 수집기(alloy)는 배포 성패에 넣지 않는다. 나머지만 healthy까지 기다리고 alloy는 아래에서 따로 띄운다
+core=()
+for svc in $services; do [ "$svc" = alloy ] || core+=("$svc"); done
 up_flags=(-d --wait)
 [ "$embedder_off" -eq 0 ] || up_flags+=(--scale embedder=0)
-dc up "${up_flags[@]}"
+dc up "${up_flags[@]}" "${core[@]}"
 # Caddyfile 적용은 비교로 건너뛰지 않고 매번 reload한다(무중단, 실패 뒤 재실행에도 같은 결과, 설정 오류면 비0).
 # 사람이 편집기로 파일을 새로 써 inode가 바뀌었으면 컨테이너가 옛 파일을 보므로 그때만 다시 만든다
 if ! dc exec -T caddy cat /etc/caddy/Caddyfile | cmp -s - Caddyfile; then
@@ -167,14 +175,16 @@ if ! dc exec -T caddy cat /etc/caddy/Caddyfile | cmp -s - Caddyfile; then
   dc up -d --wait --no-deps --force-recreate caddy
 fi
 dc exec -T caddy caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile
+# 설정 파일은 컨테이너가 다시 읽지 않으므로 매번 다시 만든다. 이미지 받기 실패·설정 오류여도 경고만 남긴다(로그·지표 전송만 멈춤)
+if ! dc up -d --wait --wait-timeout 90 --no-deps --force-recreate alloy; then
+  echo "경고: 수집기 alloy가 healthy가 되지 않았습니다. 배포는 계속합니다(확인: logs alloy)." >&2
+fi
 
 dc ps -a --format 'table {{.Service}}\t{{.Image}}\t{{.Status}}'
-# 목록을 따로 받아 조회 실패·빈 목록을 실패로 잡는다(반복문 안에 두면 실패가 묻혀 확인 없이 통과한다)
-services=$(dc config --services)
-[ -n "$services" ] || fail "compose 서비스 목록이 비었습니다(상태를 확인하지 못함)."
 unhealthy=0
 for svc in $services; do
   [ "$svc" = migrate ] && continue
+  [ "$svc" = alloy ] && continue
   [ "$svc" = embedder ] && [ "$embedder_off" -eq 1 ] && continue
   id=$(dc ps -q "$svc")
   state=$(docker inspect -f '{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{end}}' "$id")

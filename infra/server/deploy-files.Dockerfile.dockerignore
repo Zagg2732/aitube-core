@@ -1,6 +1,7 @@
-# 서버 파일 묶음에 넣을 4개만 빌드 컨텍스트(infra/)에 넘긴다(.env.prod 등 다른 파일은 넘기지 않는다)
+# 서버 파일 묶음에 넣을 5개만 빌드 컨텍스트(infra/)에 넘긴다(.env.prod 등 다른 파일은 넘기지 않는다)
 *
 !compose.prod.yaml
 !Caddyfile
 !postgres/init/001-extensions.sql
+!alloy/config.alloy
 !server/README.server.md

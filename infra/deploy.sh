@@ -66,7 +66,7 @@ on_exit() {
         (logs <서비스>로 로그 확인)
 - 되돌리기(migrate가 DB를 바꿨으면 이전 이미지가 새 스키마와 맞는지 먼저 확인):
   AITUBE_DEPLOY_HOST=$host AITUBE_DEPLOY_DOMAIN=$domain infra/deploy.sh rollback $prev
-  rollback은 이미지 태그만 되돌린다. 서버 파일(compose·Caddyfile·init SQL)은 되돌리지 않으니, 파일 변경이 원인이면 고친 커밋을 다시 배포한다.
+  rollback은 이미지 태그만 되돌린다. 서버 파일(compose·Caddyfile·init SQL·alloy 설정)은 되돌리지 않으니, 파일 변경이 원인이면 고친 커밋을 다시 배포한다.
   $prev 가 embedder 도입 전 릴리스면 rollback은 embedder를 끄고(띄우지 않고) 나머지 서비스만 확인한다.
 - 같은 배포를 다시 실행해도 된다(파일을 다시 올리고 caddy reload까지 다시 한다).
 EOF
@@ -85,11 +85,12 @@ if [ "$mode" = deploy ]; then
   docker save "aitube-api:$tag" "aitube-web:$tag" "aitube-admin:$tag" "aitube-embedder:$tag" | gzip |
     ssh "$host" "bash -o pipefail -c 'gunzip | sudo docker load'"
 
-  step "서버 파일 전송(compose·Caddyfile·init SQL·안내판)"
+  step "서버 파일 전송(compose·Caddyfile·init SQL·alloy 설정·안내판)"
   # 준비 폴더에 먼저 다 받은 뒤 서버 단계에서 제자리에 쓴다(전송이 끊겨도 쓰던 파일이 반쯤 바뀌지 않게)
   ssh "$host" 'sudo install -d -m 0700 -o root -g root /opt/aitube/.deploy'
   for pair in compose.prod.yaml:infra/compose.prod.yaml Caddyfile:infra/Caddyfile \
-    001-extensions.sql:infra/postgres/init/001-extensions.sql README.md:infra/server/README.server.md; do
+    001-extensions.sql:infra/postgres/init/001-extensions.sql config.alloy:infra/alloy/config.alloy \
+    README.md:infra/server/README.server.md; do
     ssh "$host" "sudo tee /opt/aitube/.deploy/${pair%%:*} >/dev/null" <"${pair#*:}"
   done
 fi
@@ -126,15 +127,22 @@ if [ "$mode" = deploy ]; then
   cat .deploy/compose.prod.yaml >compose.prod.yaml
   cat .deploy/Caddyfile >Caddyfile
   cat .deploy/001-extensions.sql >postgres/init/001-extensions.sql
+  mkdir -p alloy
+  cat .deploy/config.alloy >alloy/config.alloy
   cat .deploy/README.md >README.md
 fi
 
 sed -i "s/^AITUBE_IMAGE_TAG=.*/AITUBE_IMAGE_TAG=$tag/" .env.prod
 echo "AITUBE_IMAGE_TAG=$tag"
 
+services=$(dc config --services)
+[ -n "$services" ] || { echo "compose 서비스 목록이 비었습니다(상태를 확인하지 못함)." >&2; exit 1; }
+# 수집기(alloy)는 배포 성패에 넣지 않는다. 나머지만 healthy까지 기다리고 alloy는 아래에서 따로 띄운다(서버 배포 스크립트와 같은 규칙)
+core=()
+for svc in $services; do [ "$svc" = alloy ] || core+=("$svc"); done
 up_flags=(-d --wait)
 [ "$embedder_off" -eq 0 ] || up_flags+=(--scale embedder=0)
-dc up "${up_flags[@]}"
+dc up "${up_flags[@]}" "${core[@]}"
 # Caddyfile 적용은 비교로 건너뛰지 않고 매번 reload한다(무중단, 실패 뒤 재실행에도 같은 결과, 설정 오류면 비0).
 # 사람이 편집기로 파일을 새로 써 inode가 바뀌었으면 컨테이너가 옛 파일을 보므로 그때만 다시 만든다
 if ! dc exec -T caddy cat /etc/caddy/Caddyfile | cmp -s - Caddyfile; then
@@ -142,11 +150,16 @@ if ! dc exec -T caddy cat /etc/caddy/Caddyfile | cmp -s - Caddyfile; then
   dc up -d --wait --no-deps --force-recreate caddy
 fi
 dc exec -T caddy caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile
+# 설정 파일은 컨테이너가 다시 읽지 않으므로 매번 다시 만든다. 이미지 받기 실패·설정 오류여도 경고만 남긴다(로그·지표 전송만 멈춤)
+if ! dc up -d --wait --wait-timeout 90 --no-deps --force-recreate alloy; then
+  echo "경고: 수집기 alloy가 healthy가 되지 않았습니다. 배포는 계속합니다(확인: logs alloy)." >&2
+fi
 
 dc ps -a --format 'table {{.Service}}\t{{.Image}}\t{{.Status}}'
 unhealthy=0
-for svc in $(dc config --services); do
+for svc in $services; do
   [ "$svc" = migrate ] && continue
+  [ "$svc" = alloy ] && continue
   [ "$svc" = embedder ] && [ "$embedder_off" -eq 1 ] && continue
   id=$(dc ps -q "$svc")
   state=$(docker inspect -f '{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{end}}' "$id")

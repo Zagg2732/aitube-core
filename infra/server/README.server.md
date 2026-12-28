@@ -11,6 +11,7 @@
 | `/opt/aitube/compose.prod.yaml`                               | 운영 Compose(프로젝트 `aitube-prod`). 배포 때 덮어씀                                        |
 | `/opt/aitube/Caddyfile`                                       | 공개 HTTPS(caddy) 설정. 배포 때 덮어씀                                                      |
 | `/opt/aitube/postgres/init/001-extensions.sql`                | 새 Postgres 볼륨 최초 기동 때 확장(vector·pg_trgm) 생성. 배포 때 덮어씀                     |
+| `/opt/aitube/alloy/config.alloy`                              | 수집기 alloy 설정(로그·지표 → Grafana Cloud). 배포 때 덮어씀                                |
 | `/opt/aitube/.env.prod` (600)                                 | **비밀과 설정.** 배포는 `AITUBE_IMAGE_TAG=` 한 줄만 바꿉니다. 내용을 출력·복사하지 않습니다 |
 | `/opt/aitube/backup/`                                         | Postgres 백업·복원 점검 스크립트                                                            |
 | `/usr/local/sbin/aitube-deploy`·`aitube-deploy-shell`         | 서버 배포 스크립트·`deploy` 사용자 제한 셸(root 소유). 배포가 바꾸지 않음                   |
@@ -18,6 +19,7 @@
 | `/etc/systemd/system/aitube-pg-backup.{service,timer}`        | 매일 서울 03:30 기준 Postgres → S3 백업                                                     |
 | Docker 볼륨 `aitube-prod_pg-data`·`_redis-data`·`_mongo-data` | DB 데이터. **`down -v` 금지**                                                               |
 | Docker 볼륨 `aitube-prod_caddy-data`·`_caddy-config`          | 인증서·ACME 계정. 지우면 재발급(발급 한도 위험)                                             |
+| Docker 볼륨 `aitube-prod_alloy-data`                          | alloy가 읽은 로그 위치·지표 WAL. 지워도 되지만 그동안의 미전송분은 잃음                     |
 | Tailscale Serve `:8443`                                       | 관리자 화면(`127.0.0.1:<AITUBE_ADMIN_PORT>`)을 tailnet HTTPS로. 공개 아님                   |
 
 비밀은 서버 `.env.prod`와 운영자의 비밀번호 관리자에만 있습니다. 이 파일·저장소·셸 기록에 남기지 않습니다.
@@ -36,8 +38,10 @@
 ```sh
 dc() { sudo docker compose -p aitube-prod -f /opt/aitube/compose.prod.yaml --env-file /opt/aitube/.env.prod "$@"; }
 
-dc ps -a                                   # 상태(상시 9개 healthy, migrate는 Exited (0). embedder 도입 전 릴리스로 되돌린 동안은 embedder 없이 8개)
-dc logs --tail 100 -f api                  # 로그(api·jobs·web·admin·embedder·caddy·postgres·redis·mongo·migrate)
+dc ps -a                                   # 상태(상시 10개 healthy, migrate는 Exited (0). embedder 도입 전 릴리스로 되돌린 동안은 embedder 없이 9개)
+dc logs --tail 100 -f api                  # 로그(api·jobs·web·admin·embedder·caddy·postgres·redis·mongo·migrate·alloy)
+dc logs --tail 30 alloy                    # 수집기 전송 오류(401·403 등). 배포는 alloy 실패를 경고만 하고 넘어간다
+dc up -d --wait --no-deps --force-recreate alloy   # .env.prod의 GRAFANA_CLOUD_* 를 고친 뒤 수집기만 반영
 dc restart api                             # 한 서비스 재시작(설정 변경 반영은 restart가 아니라 dc up -d --wait)
 dc up -d --wait                            # 전체 기동(healthy까지 대기)
 sudo sed -n 's/^AITUBE_IMAGE_TAG=//p' /opt/aitube/.env.prod   # 현재 이미지 태그(이 줄만 본다)

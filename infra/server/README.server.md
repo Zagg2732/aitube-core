@@ -51,7 +51,7 @@ sudo ss -ltn | grep -E ':(6379|3001|5432) ' # 워커 포트가 tailnet 주소, 5
 
 ```sh
 systemctl list-timers aitube-pg-backup.timer            # 다음·마지막 실행
-systemctl status aitube-pg-backup.service               # 마지막 결과(failed면 실패, 알림 없음)
+systemctl status aitube-pg-backup.service               # 마지막 결과(failed면 실패. 누락·실패 경보는 외부 heartbeat, infra/README.md 8.7)
 journalctl -u aitube-pg-backup.service -n 30 --no-pager
 sudo systemctl start aitube-pg-backup.service           # 지금 1회(큰 DB 수정 전에도)
 sudo /opt/aitube/backup/aitube-pg-restore-check.sh      # S3 최신 백업을 임시 컨테이너에 복원해 행 수 확인

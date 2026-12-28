@@ -21,6 +21,9 @@ export const SYNTH_DOWNLOAD_SLOT = {
   gapMs: 300,
 } as const
 
+/** 시험용 생존 신호 설정: 꺼 둔다(외부로 보내지 않음) */
+export const SYNTH_LIVENESS_OFF = { url: null, intervalMs: 60_000, timeoutMs: 10_000 } as const
+
 /** 워커가 읽는 변수 전부 */
 const WORKER_ENV_NAMES = [
   'WORKER_ENV_FILE',
@@ -33,6 +36,7 @@ const WORKER_ENV_NAMES = [
   'WORKER_WHISPER_MODELS_DIR',
   'WORKER_AUDIO_CACHE_DIR',
   'WORKER_SUMMARY_CONTEXT_LENGTH',
+  'WORKER_HEARTBEAT_URL',
 ] as const
 
 /** 올바른 합성 설정(닿지 않는 루프백 주소만) */

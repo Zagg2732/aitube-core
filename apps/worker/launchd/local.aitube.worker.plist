@@ -3,7 +3,7 @@
 <!--
   aitube 워커 launchd 사용자 에이전트 예시. 설치 절차는 apps/worker/AGENTS.md "launchd 상시 실행"을 따른다.
   launchd는 ~와 환경 변수를 펼치지 않는다: /Users/YOU와 node 경로를 실제 절대 경로로 바꿔 쓴다.
-  비밀(WORKER_TOKEN·REDIS_URL)은 여기에 넣지 않는다. 워커가 기본 env 파일(~/.config/aitube-worker/env, 0600)에서 읽는다.
+  비밀(WORKER_TOKEN·REDIS_URL·WORKER_HEARTBEAT_URL)은 여기에 넣지 않는다. 워커가 기본 env 파일(~/.config/aitube-worker/env, 0600)에서 읽는다.
 -->
 <plist version="1.0">
 <dict>

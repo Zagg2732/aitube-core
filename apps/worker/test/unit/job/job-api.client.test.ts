@@ -19,6 +19,7 @@ import { JobModule } from '../../../src/modules/job/job.module.js'
 import {
   SYNTH_AUDIO_CACHE_DIR,
   SYNTH_DOWNLOAD_SLOT,
+  SYNTH_LIVENESS_OFF,
   SYNTH_SUMMARY_CONTEXT_LENGTH,
   SYNTH_TOKEN,
   SYNTH_WHISPER_MODELS_DIR,
@@ -443,6 +444,7 @@ function createConfig(overrides: Partial<WorkerConfig['api']> = {}): WorkerConfi
       env: {},
     },
     downloadSlot: SYNTH_DOWNLOAD_SLOT,
+    liveness: SYNTH_LIVENESS_OFF,
     scratchRoot: '/synth/aitube-worker/scratch',
   }
 }

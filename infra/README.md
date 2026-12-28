@@ -250,10 +250,11 @@ tailscale serve status
 
 ### 8. Postgres 백업 (S3)
 
-Postgres만 매일 S3에 올립니다. Mongo(YouTube 원본 응답 로그, 30일 TTL)와 Redis(큐, outbox에서 다시 발행)는 백업하지 않습니다. 상시 컨테이너를 늘리지 않고 서버의 systemd timer가 매일 서울 03:30을 기준으로 `aitube-pg-backup.sh`를 한 번 실행합니다. 실제 시작은 무작위 지연(`RandomizedDelaySec=10m`)만큼 늦어집니다. 서버가 꺼져 있거나 timer가 꺼져 있어 놓친 실행은 다시 켜진 뒤 한 번만 따라잡고(`Persistent=true`), 이때도 무작위 지연이 붙습니다. 실패 알림은 아직 없으니 아래 「최근 백업 확인」으로 봅니다.
+Postgres만 매일 S3에 올립니다. Mongo(YouTube 원본 응답 로그, 30일 TTL)와 Redis(큐, outbox에서 다시 발행)는 백업하지 않습니다. 상시 컨테이너를 늘리지 않고 서버의 systemd timer가 매일 서울 03:30을 기준으로 `aitube-pg-backup.sh`를 한 번 실행합니다. 실제 시작은 무작위 지연(`RandomizedDelaySec=10m`)만큼 늦어집니다. 서버가 꺼져 있거나 timer가 꺼져 있어 놓친 실행은 다시 켜진 뒤 한 번만 따라잡고(`Persistent=true`), 이때도 무작위 지연이 붙습니다. 실패·누락은 외부 감시 heartbeat(8.7)가 알립니다. 설정 전이거나 직접 볼 때는 아래 「최근 백업 확인」으로 봅니다.
 
 - 백업: `pg_dump -Fc`(운영 postgres 컨테이너 안) → 임시 파일 → `s3://<backup-bucket>/<prefix>/YYYY/MM/aitube-<UTC 시각>.dump` → 임시 파일 삭제. 업로드가 실패하면 서비스가 `failed`로 끝납니다.
 - AWS CLI는 서버에 설치하지 않고 고정 버전 `amazon/aws-cli` 컨테이너를 `--network host`로 실행합니다(IMDSv2 홉 제한 기본값 1에서도 역할 자격 증명을 받음). 버전을 올릴 때는 두 스크립트의 `aws_image`를 함께 바꿉니다.
+- 업로드까지 성공하면 `AITUBE_BACKUP_HEARTBEAT_URL`(선택)로 heartbeat를 한 번 부릅니다(8.7). 실패해도 백업 결과는 바뀌지 않습니다.
 - 인증은 EC2 인스턴스 프로파일(IAM 역할)입니다. 액세스 키를 만들지 않습니다. 서버 권한에는 삭제가 없어 서버가 털려도 기존 백업을 지울 수 없고, 같은 키로 덮어써도 버전 관리가 이전 버전을 남깁니다.
 
 #### 8.1 버킷 (AWS 콘솔, 1회)
@@ -311,7 +312,7 @@ done
 ssh <server> 'sudo systemctl daemon-reload'
 ```
 
-② 서버 `/opt/aitube/.env.prod`에 `AITUBE_BACKUP_S3_URI=s3://<backup-bucket>/<prefix>`를 넣습니다(끝 슬래시 없음). 서비스가 이 파일을 systemd `EnvironmentFile`로 읽으므로 값에 따옴표·공백을 넣지 않습니다.
+② 서버 `/opt/aitube/.env.prod`에 `AITUBE_BACKUP_S3_URI=s3://<backup-bucket>/<prefix>`를 넣습니다(끝 슬래시 없음). 선택으로 `AITUBE_BACKUP_HEARTBEAT_URL=<백업 heartbeat 주소>`(8.7)도 같은 파일에 넣습니다. 서비스가 이 파일을 systemd `EnvironmentFile`로 읽으므로 값에 따옴표·공백을 넣지 않습니다.
 
 ```sh
 # ③ 서버. 실패하면 0이 아닌 종료와 함께 멈추니, journal로 원인을 고친 뒤 다시 한다(8.4)
@@ -319,6 +320,8 @@ sudo systemctl start aitube-pg-backup.service && sudo systemctl enable --now ait
 ```
 
 새 서버 복구 때는 ①·②만 먼저 하고, ③·④는 8.6의 복원과 전체 기동이 끝난 뒤에 합니다.
+
+백업 스크립트·유닛은 **자동 배포가 바꾸지 않습니다**(배포는 compose·Caddyfile·이미지만 다룹니다). 저장소에서 `infra/server/backup/`을 고쳤으면 위 ①을 다시 실행해야 서버에 반영됩니다.
 
 #### 8.4 수동 실행·최근 백업 확인
 
@@ -370,6 +373,20 @@ echo '복원 성공: 위 행 수를 확인한 뒤에만 4단계 배포'
 2. DB 직접 접속이 필요하면 ①의 `ALTER ROLE aitube_admin LOGIN;`과 `\password aitube_admin`을 실행합니다.
 3. `rm /opt/aitube/backup/restore.dump` 뒤 서버 셸을 나와, Mac에서 4단계 `infra/deploy.sh`로 전체를 한 번 띄웁니다(migrate는 복원된 이력을 보고 이미 적용된 마이그레이션을 건너뜀).
 4. 그다음 8.3의 ③(수동 백업 1회)·④(timer 켜기)를 합니다.
+
+#### 8.7 외부 감시 heartbeat (Better Stack)
+
+서버 밖에서 "정해진 시간 안에 신호가 왔는가"를 봅니다. 신호가 끊기면 Better Stack이 경보를 보냅니다(Slack 연동). heartbeat 주소는 **비밀**입니다. 아는 사람이 정상 신호를 위조할 수 있으니 저장소·채팅·문서에 실제 값을 남기지 않고 아래 위치에만 직접 넣습니다.
+
+| heartbeat | Better Stack 설정(예) | 보내는 곳                                                                                      | 주소를 두는 곳                                                                      |
+| --------- | --------------------- | ---------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
+| 백업      | 주기 1일, 유예 2시간  | `aitube-pg-backup.sh`: S3 업로드 성공 뒤 1회(curl, 시간 상한 10초·재시도 2회, 최종 2xx만 성공) | 서버 `/opt/aitube/.env.prod`의 `AITUBE_BACKUP_HEARTBEAT_URL`                        |
+| Mac 워커  | 주기 5분, 유예 5분    | 워커 프로세스: 기동 직후, 그 뒤 60초마다                                                       | Mac 워커 env 파일의 `WORKER_HEARTBEAT_URL`(「[운영 워커 연결](#운영-워커-연결)」 2) |
+
+- 백업: 값이 없으면 `heartbeat: … 건너뜀` 한 줄만 남깁니다. 최종 HTTP 코드가 2xx일 때만 `heartbeat: 전송`이고, 3xx(리다이렉트를 따라가지 않음)·4xx·5xx·연결 실패는 경고 한 줄(HTTP 코드 또는 curl 종료 코드)만 남기며 서비스는 성공으로 끝납니다. 주소는 명령행 인자·로그에 남기지 않습니다(curl에 설정 입력으로 넘김). 서비스 환경에는 `.env.prod`의 다른 운영 비밀과 함께 있습니다(root만 읽음).
+- 백업 경보 시점: 다음 예정 신호(1일 주기)가 유예 2시간 안에 오지 않으면 경보가 납니다. 그래서 마지막 성공 직후 서버가 꺼지거나 백업이 실패하기 시작하면 경보까지 최대 약 26시간(주기 1일 + 유예 2시간) 걸립니다. timer의 무작위 지연(최대 10분)과 따라잡기 실행은 유예 안에 들어갑니다.
+- 워커: 신호는 **"워커 프로세스가 살아 있다"만** 뜻합니다. api·Redis에 닿지 못해도 프로세스가 살아 있으면 신호는 계속 갑니다(그 상태는 워커 로그와 api 잡 기록으로 봅니다). Mac이 잠들거나 꺼지거나 launchd가 워커를 멈추면 끊깁니다. 60초 간격이라 Better Stack 한 주기(5분)에 약 5번 보내 한두 번 실패해도 경보가 나지 않습니다.
+- 확인: 주소를 넣은 뒤 백업은 8.4의 수동 실행 1회, 워커는 launchd 재시작 뒤 Better Stack에서 heartbeat가 "Up"이 됐는지 봅니다.
 
 ### 배포·되돌리기
 
@@ -508,9 +525,10 @@ ssh <server> 'sudo bash ~/aitube-deploy-setup/setup-deploy-user.sh && rm -rf ~/a
    WORKER_SCRATCH_ROOT=<절대 경로>
    WORKER_WHISPER_MODELS_DIR=<ggml-large-v3.bin이 있는 절대 경로>
    WORKER_SUMMARY_CONTEXT_LENGTH=98304
+   WORKER_HEARTBEAT_URL=<Mac 워커 heartbeat 주소>
    ```
 
-   `<server-tailnet-ip>`는 서버의 `tailscale ip -4`(또는 MagicDNS 이름), `<redis-password>`는 서버 `.env.prod`의 `AITUBE_REDIS_PASSWORD`입니다. 개발 env는 같은 키에 로컬 값(`http://127.0.0.1:3001/`, `redis://127.0.0.1:6379`, 로컬 DB에서 등록한 토큰)을 둡니다.
+   `WORKER_HEARTBEAT_URL`은 선택입니다(8.7, 없으면 끔). `<server-tailnet-ip>`는 서버의 `tailscale ip -4`(또는 MagicDNS 이름), `<redis-password>`는 서버 `.env.prod`의 `AITUBE_REDIS_PASSWORD`입니다. 개발 env는 같은 키에 로컬 값(`http://127.0.0.1:3001/`, `redis://127.0.0.1:6379`, 로컬 DB에서 등록한 토큰)을 둡니다.
 3. **Mac 상시 실행(운영)**: launchd 설치·재시작·로그는 [`apps/worker/AGENTS.md`](../apps/worker/AGENTS.md) 「launchd 상시 실행」. env를 바꾸면 launchd 재시작을 합니다.
 4. **Mac 개발 실행**: 로컬 스택을 띄운 뒤 `WORKER_ENV_FILE="$HOME/.config/aitube-worker/env.dev" node apps/worker/dist/main.js`(저장소 루트, 수동). 운영 워커(launchd)와 동시에 돌면 같은 Mac의 CPU·GPU를 나눠 씁니다.
 5. **Windows PC(수동)**: [`apps/worker/AGENTS.md`](../apps/worker/AGENTS.md) 「Windows PC 수동 실행」의 1·2·5·6·7단계를 따르되, 등록은 위 1(서버)에서 PC용 ID로 하고 env의 주소는 Mac과 같은 **서버** tailnet 주소를 씁니다(그 문서 4단계의 Mac `tailscale serve --tcp` 전달은 로컬 개발 스택용).

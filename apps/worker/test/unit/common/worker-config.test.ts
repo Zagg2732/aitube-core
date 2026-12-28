@@ -67,6 +67,7 @@ describe('워커 설정 값(readWorkerConfig)', () => {
         retryMs: 1000,
         gapMs: 60_000,
       },
+      liveness: { url: null, intervalMs: 60_000, timeoutMs: 10_000 },
       scratchRoot: SCRATCH_ROOT,
     })
     expect(
@@ -105,6 +106,24 @@ describe('워커 설정 값(readWorkerConfig)', () => {
   ])('WORKER_TOKEN이 43자 base64url이 아니면(%j) 값 없이 거절한다', (token) => {
     expect(() => readWorkerConfig({ ...VALID, WORKER_TOKEN: token })).toThrow(
       new WorkerConfigError('WORKER_TOKEN은 43자 base64url이어야 합니다.'),
+    )
+  })
+
+  it('WORKER_HEARTBEAT_URL은 비면 끄고(null), https URL이면 그 주소다', () => {
+    expect(readWorkerConfig(VALID).liveness.url).toBeNull()
+    expect(
+      readWorkerConfig({ ...VALID, WORKER_HEARTBEAT_URL: ' https://hb.synth.example/ping/abc ' })
+        .liveness.url,
+    ).toBe('https://hb.synth.example/ping/abc')
+  })
+
+  it.each([
+    'http://hb.synth.example/ping/abc',
+    'https://user:pw@hb.synth.example/ping/abc',
+    'not a url',
+  ])('WORKER_HEARTBEAT_URL이 사용자 정보 없는 https URL이 아니면(%j) 값 없이 거절한다', (raw) => {
+    expect(() => readWorkerConfig({ ...VALID, WORKER_HEARTBEAT_URL: raw })).toThrow(
+      new WorkerConfigError('WORKER_HEARTBEAT_URL은 사용자 정보 없는 https:// URL이어야 합니다.'),
     )
   })
 

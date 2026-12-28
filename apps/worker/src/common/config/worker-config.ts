@@ -51,12 +51,22 @@ export interface WorkerDownloadSlotConfig {
   readonly gapMs: number
 }
 
+export interface WorkerLivenessConfig {
+  /** 외부 감시(Better Stack) heartbeat 주소. 아는 사람이 정상 신호를 위조할 수 있는 비밀이라 로그·오류에 싣지 않는다. null이면 보내지 않는다 */
+  readonly url: string | null
+  /** 호출 간격(ms): 앞 호출이 끝난 뒤부터 잰다(호출이 겹치지 않는다) */
+  readonly intervalMs: number
+  /** 호출 하나의 시간 상한(ms) */
+  readonly timeoutMs: number
+}
+
 export interface WorkerConfig {
   readonly api: WorkerApiConfig
   readonly redis: WorkerRedisConfig
   readonly queue: WorkerQueueConfig
   readonly child: WorkerChildConfig
   readonly downloadSlot: WorkerDownloadSlotConfig
+  readonly liveness: WorkerLivenessConfig
   /** 잡 작업 폴더의 루트(절대 경로). 없으면 기동 때 잡 실행기가 0700으로 만든다 */
   readonly scratchRoot: string
 }
@@ -97,6 +107,14 @@ const DOWNLOAD_SLOT_TTL_MS = 30_000
 const DOWNLOAD_SLOT_RETRY_MS = 1000
 /** 연속 다운로드 간격(ms): 한 회선에서 쉬지 않고 연달아 받지 않게(봇 판정 위험). env가 아니라 상수(기기 간 값 불일치 방지) */
 const DOWNLOAD_SLOT_GAP_MS = 60_000
+
+/**
+ * 생존 신호 간격(ms). 외부 감시 주기가 5분이라 한 주기에 5번 보내 한두 번 실패해도 경보가 나지 않고,
+ * 프로세스가 죽으면 마지막 신호에서 주기+유예 뒤 경보가 난다(간격을 줄여도 탐지는 빨라지지 않는다)
+ */
+const LIVENESS_INTERVAL_MS = 60_000
+/** 생존 신호 호출 하나의 시간 상한(ms): 간격보다 충분히 짧게 */
+const LIVENESS_TIMEOUT_MS = 10_000
 
 /** env 파일에 허용하지 않는 권한 비트: 소유자 실행과 그룹·기타 전부(0600보다 넓으면 거부) */
 const ENV_FILE_FORBIDDEN_MODE = 0o177
@@ -203,6 +221,11 @@ export function readWorkerConfig(
       retryMs: DOWNLOAD_SLOT_RETRY_MS,
       gapMs: DOWNLOAD_SLOT_GAP_MS,
     },
+    liveness: {
+      url: readHeartbeatUrl(env),
+      intervalMs: LIVENESS_INTERVAL_MS,
+      timeoutMs: LIVENESS_TIMEOUT_MS,
+    },
     scratchRoot,
   }
 }
@@ -236,6 +259,19 @@ function readApiUrl(env: Env): string {
   }
   if (url.username || url.password) {
     throw new WorkerConfigError('AITUBE_API_URL에는 사용자 정보를 넣지 않습니다.')
+  }
+  return url.href
+}
+
+/** WORKER_HEARTBEAT_URL(선택, 비면 끔): https URL, 사용자 정보 없음. 비밀이라 오류에 값을 싣지 않는다 */
+function readHeartbeatUrl(env: Env): string | null {
+  const raw = env.WORKER_HEARTBEAT_URL?.trim()
+  if (!raw) return null
+  const url = URL.parse(raw)
+  if (url?.protocol !== 'https:' || url.username || url.password) {
+    throw new WorkerConfigError(
+      'WORKER_HEARTBEAT_URL은 사용자 정보 없는 https:// URL이어야 합니다.',
+    )
   }
   return url.href
 }

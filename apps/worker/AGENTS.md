@@ -18,6 +18,7 @@ api와 다른 점은 정본 §12에 있다. 요약하면 다음과 같다.
 - 오디오 파일 캐시(`WORKER_AUDIO_CACHE_DIR`, 선택, 기본 macOS `~/Library/Caches/aitube-worker/audio`, Windows `%LOCALAPPDATA%\aitube-worker\audio`): 전사 잡에서 `yt-dlp`가 받은 원본 오디오 파일(확장자 그대로)과 영상 정보(`info.json`)를 `<WORKER_AUDIO_CACHE_DIR>/<videoId>/`에 로컬 보존한다(wav 변환본은 저장하지 않음). 캐시에 둘 다 있으면 `yt-dlp`를 부르지 않고 작업 폴더로 복사해 재전사·재시도 시 반복 다운로드를 막고 원본 확인에 쓴다. 절대 경로만 허용하며 `WORKER_SCRATCH_ROOT`와 같거나 그 안은 기동 정리에 지워지므로 거부한다. 자동 삭제·용량 상한은 없으므로 지우려면 캐시 폴더(또는 개별 `<videoId>` 폴더)를 직접 비운다.
 - 종료 신호(SIGTERM·SIGINT, Windows는 콘솔 Ctrl+C = SIGINT만)를 받으면 실행 중 자식 트리를 deadline과 같은 절차(유예 → 5초 → 강제)로 끝내고, complete 없이 잡을 미룬 뒤 코드 0으로 끝난다.
 - 자식은 yt2script로 실제 다운로드·전사(transcribe 잡, whisper `large-v3`만, `WORKER_WHISPER_MODELS_DIR` 필수: 절대 경로, `ggml-large-v3.bin`이 있는 폴더)와 요약(summarize 잡, claim 응답의 제목·전사 세그먼트로 yt2script `summarize`, 모델 = `params.summaryModel`, Ollama 기본 주소, `WORKER_SUMMARY_CONTEXT_LENGTH` 필수: 양의 정수, 형식 재요청 2회)를 실행한다. 분류(classify 잡)는 claim 응답의 실행 입력과 관리자 예시를 받아 같은 Ollama 주소에서 JSON 스키마 응답을 요청한다. 형식이 틀리면 최초 요청을 포함해 최대 3회 시도한다. 운영 코드에 가짜·합성 결과 실행기를 두지 않는다(시험은 fixture 자식으로 진입점을 바꾼다). 다른 whisper 모델은 `unsupported-job`(영구 실패), yt2script 실패는 그 `kind`로 비0 종료이고 실패 로그는 `kind`·`stage`만 싣는다(제목·전사 문장·프롬프트 없음). `tool-missing`(도구·모델 파일 없음)도 일반 실패라 미뤄지고 시도 상한에 포함된다. FAILED 잡을 다시 돌리려면 api CLI `jobs:retry <jobKey>`를 쓴다. 실행기는 Ollama 모델을 내리지 않는다(정본 §12).
+- 외부 감시 생존 신호(`WORKER_HEARTBEAT_URL`, 선택, 비면 끔): 사용자 정보 없는 `https://` 주소(Better Stack heartbeat, 비밀이라 env 파일에만 두고 로그에 싣지 않는다)로 기동 직후 한 번, 그 뒤 60초마다 GET한다. "워커 프로세스가 살아 있다"만 뜻하는 신호이고 api·Redis 연결이나 잡 진행과는 별개다. 실패는 잡에 영향이 없고 상태가 바뀔 때만 한 줄 남긴다(정본 §12 **생존 신호**).
 - yt2script 실행기는 자식 PATH에서 `yt-dlp`·`ffmpeg`·`whisper-cli`를 찾는다. launchd 예시 plist의 `PATH`에는 Homebrew 폴더(`/opt/homebrew/bin`)가 이미 있다. 다른 위치에 설치했으면 그 폴더를 더한다.
 
 ## 명령 (저장소 루트)
@@ -45,7 +46,7 @@ npm run -w @aitube/worker test:engine -- test/engine/yt2script-summary.engine.te
 예시 [`launchd/local.aitube.worker.plist`](launchd/local.aitube.worker.plist)를 쓴다. Agent는 `launchctl`을 실행하거나 `~/Library/LaunchAgents`에 접근하지 않고, 예시를 고치면 `plutil -lint`로 형식만 확인한다.
 
 1. 빌드: `npm run -w @aitube/worker build` (워커 코드를 바꾸면 다시 빌드하고 4의 재시작을 한다)
-2. env 파일: `~/.config/aitube-worker/env`에 `AITUBE_API_URL`·`WORKER_TOKEN`·`REDIS_URL`·`WORKER_SCRATCH_ROOT`·`WORKER_WHISPER_MODELS_DIR`·`WORKER_SUMMARY_CONTEXT_LENGTH`(예: 98304) 등을 두고 `chmod 600` (선택: `WORKER_AUDIO_CACHE_DIR`, 기본 `~/Library/Caches/aitube-worker/audio`)
+2. env 파일: `~/.config/aitube-worker/env`에 `AITUBE_API_URL`·`WORKER_TOKEN`·`REDIS_URL`·`WORKER_SCRATCH_ROOT`·`WORKER_WHISPER_MODELS_DIR`·`WORKER_SUMMARY_CONTEXT_LENGTH`(예: 98304) 등을 두고 `chmod 600` (선택: `WORKER_AUDIO_CACHE_DIR`, 기본 `~/Library/Caches/aitube-worker/audio`. `WORKER_HEARTBEAT_URL`, 외부 감시 heartbeat 주소)
 3. 설치: 예시를 `~/Library/LaunchAgents/local.aitube.worker.plist`로 복사하고 `/Users/YOU`·node 경로(`which node`)를 실제 절대 경로로 바꾼 뒤
 
    ```sh
@@ -106,6 +107,6 @@ npm run -w @aitube/worker test:engine -- test/engine/yt2script-summary.engine.te
 
    로컬 개발(4의 Mac 전달에 붙을 때)은 주소만 `http://<Mac의 tailnet 주소>:3001/`·`redis://<Mac의 tailnet 주소>:6379`(비밀번호 없음)로, 토큰은 로컬 DB에서 등록한 것으로 바꾼다. 두 용도를 한 PC에서 오가면 파일을 따로 두고 `WORKER_ENV_FILE`로 고른다(위 ACL 절차는 파일마다). Redis 비밀번호의 URL 예약 문자 인코딩은 [`infra/README.md`](../../infra/README.md) 「운영 워커 연결」 6단계.
 
-   선택: `WORKER_AUDIO_CACHE_DIR`(기본 `%LOCALAPPDATA%\aitube-worker\audio`).
+   선택: `WORKER_AUDIO_CACHE_DIR`(기본 `%LOCALAPPDATA%\aitube-worker\audio`), `WORKER_HEARTBEAT_URL`(외부 감시 heartbeat 주소. PC는 원할 때만 켜므로 상시 감시용 heartbeat를 Mac과 같이 쓰지 않는다).
 6. 실행(저장소 루트): `node apps\worker\dist\main.js`. `npm start`는 빌드를 다시 하고 Ctrl+C 때 npm이 "일괄 작업을 끝내시겠습니까" 확인을 끼워 넣으므로 쓰지 않는다. 로그는 이 콘솔에 나온다(파일로 남기려면 `node apps\worker\dist\main.js *> worker.log`).
 7. 종료: 콘솔에서 Ctrl+C(SIGINT). 실행 중 잡의 자식 트리를 `taskkill /T`(유예 5초 뒤 `/F`)로 끝내고 잡을 미룬 뒤 코드 0으로 끝난다. 콘솔 창을 바로 닫으면 이 정리를 거치지 않아 자식이 끝날 때까지 남을 수 있다(잡은 lease 만료 뒤 다른 워커가 다시 처리한다).

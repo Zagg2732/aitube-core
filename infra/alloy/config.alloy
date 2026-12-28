@@ -131,11 +131,16 @@ loki.write "grafana_cloud" {
 // ---------- 지표(60초 간격, 아래 keep 목록만 보낸다. 무료 한도 10k 시리즈) ----------
 
 prometheus.exporter.unix "host" {
-	set_collectors = ["cpu", "loadavg", "meminfo", "filesystem"]
+	set_collectors = ["cpu", "loadavg", "meminfo", "filesystem", "vmstat"]
 
 	// 기본 제외 목록이 /var/lib/docker/ 아래를 빼므로, 루트 디스크를 재는 로그 폴더 마운트가 남게 좁힌다
 	filesystem {
 		mount_points_exclude = "^/(dev|proc|sys)($|/)"
+	}
+
+	// /proc/vmstat은 네임스페이스가 없어 호스트 값이다. oom_kill(컨테이너 안 자식 프로세스 포함 OOM kill 누계)만
+	vmstat {
+		fields = "^oom_kill$"
 	}
 }
 
@@ -148,11 +153,11 @@ prometheus.scrape "host" {
 prometheus.relabel "host" {
 	forward_to = [prometheus.remote_write.grafana_cloud.receiver]
 
-	// 메모리 available·전체·swap, CPU, load, 디스크(루트 파일시스템: 로그 폴더 마운트로 잰다)만
+	// 메모리 available·전체·swap, CPU, load, 디스크(루트 파일시스템: 로그 폴더 마운트로 잰다), OOM kill 누계만
 	rule {
 		source_labels = ["__name__", "mountpoint"]
 		separator     = ";"
-		regex         = "node_memory_(MemAvailable|MemTotal|SwapTotal|SwapFree)_bytes;|node_cpu_seconds_total;|node_load(1|5|15);|node_filesystem_(avail|size)_bytes;/var/lib/docker/containers"
+		regex         = "node_memory_(MemAvailable|MemTotal|SwapTotal|SwapFree)_bytes;|node_cpu_seconds_total;|node_load(1|5|15);|node_filesystem_(avail|size)_bytes;/var/lib/docker/containers|node_vmstat_oom_kill;"
 		action        = "keep"
 	}
 

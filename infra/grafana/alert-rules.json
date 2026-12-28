@@ -1,0 +1,409 @@
+{
+  "title": "aitube-slo",
+  "interval": 60,
+  "rules": [
+    {
+      "uid": "aitube-api-5xx",
+      "title": "공개 api 5xx 비율 5% 초과",
+      "condition": "C",
+      "data": [
+        {
+          "refId": "A",
+          "datasourceUid": "__LOKI_UID__",
+          "relativeTimeRange": {
+            "from": 300,
+            "to": 0
+          },
+          "model": {
+            "refId": "A",
+            "expr": "sum(count_over_time({service=\"api\"} |= `http.response.status_code` | json | __error__=\"\" | url_path =~ \"(/public/videos(/[^/]+)?|/search)/?\" | http_response_status_code >= 500 | __error__=\"\" [5m]))",
+            "queryType": "instant"
+          }
+        },
+        {
+          "refId": "B",
+          "datasourceUid": "__LOKI_UID__",
+          "relativeTimeRange": {
+            "from": 300,
+            "to": 0
+          },
+          "model": {
+            "refId": "B",
+            "expr": "sum(count_over_time({service=\"api\"} |= `http.response.status_code` | json | __error__=\"\" | url_path =~ \"(/public/videos(/[^/]+)?|/search)/?\" | http_response_status_code != 429 | __error__=\"\" [5m]))",
+            "queryType": "instant"
+          }
+        },
+        {
+          "refId": "C",
+          "datasourceUid": "__expr__",
+          "model": {
+            "refId": "C",
+            "type": "math",
+            "expression": "$A / $B > 0.05 && $B >= 20"
+          }
+        }
+      ],
+      "for": "1m",
+      "noDataState": "OK",
+      "execErrState": "Error",
+      "labels": {
+        "project": "aitube",
+        "slo": "2 공개 api 오류율"
+      },
+      "annotations": {
+        "summary": "공개 api(/public/videos·/search) 5xx 비율이 5분 동안 5%를 넘었습니다",
+        "description": "5분 5xx {{ $values.A.Value }}건 / 공개 요청(429 제외) {{ $values.B.Value }}건. 공개 요청 20건 미만이면 판정하지 않습니다",
+        "runbook": "infra/README.md 8.9"
+      },
+      "notification_settings": {
+        "receiver": "aitube-slack",
+        "group_by": ["grafana_folder", "alertname"],
+        "group_wait": "30s",
+        "group_interval": "5m",
+        "repeat_interval": "4h"
+      }
+    },
+    {
+      "uid": "aitube-host-memory",
+      "title": "서버 사용 가능 메모리 200MiB 미만",
+      "condition": "C",
+      "data": [
+        {
+          "refId": "A",
+          "datasourceUid": "__PROM_UID__",
+          "relativeTimeRange": {
+            "from": 600,
+            "to": 0
+          },
+          "model": {
+            "refId": "A",
+            "expr": "min(node_memory_MemAvailable_bytes)",
+            "instant": true,
+            "range": false
+          }
+        },
+        {
+          "refId": "C",
+          "datasourceUid": "__expr__",
+          "model": {
+            "refId": "C",
+            "type": "math",
+            "expression": "$A < 209715200"
+          }
+        }
+      ],
+      "for": "10m",
+      "noDataState": "OK",
+      "execErrState": "Error",
+      "labels": {
+        "project": "aitube",
+        "slo": "메모리(인스턴스 상향 기준)"
+      },
+      "annotations": {
+        "summary": "서버 사용 가능 메모리가 10분째 200MiB 미만입니다",
+        "description": "available {{ $values.A.Value | humanize1024 }}B. infra/README.md 「메모리 한도」의 상향 기준을 봅니다",
+        "runbook": "infra/README.md 8.9"
+      },
+      "notification_settings": {
+        "receiver": "aitube-slack",
+        "group_by": ["grafana_folder", "alertname"],
+        "group_wait": "30s",
+        "group_interval": "5m",
+        "repeat_interval": "4h"
+      }
+    },
+    {
+      "uid": "aitube-host-swap",
+      "title": "서버 swap 사용 1GiB 초과",
+      "condition": "C",
+      "data": [
+        {
+          "refId": "A",
+          "datasourceUid": "__PROM_UID__",
+          "relativeTimeRange": {
+            "from": 600,
+            "to": 0
+          },
+          "model": {
+            "refId": "A",
+            "expr": "max(node_memory_SwapTotal_bytes - node_memory_SwapFree_bytes)",
+            "instant": true,
+            "range": false
+          }
+        },
+        {
+          "refId": "C",
+          "datasourceUid": "__expr__",
+          "model": {
+            "refId": "C",
+            "type": "math",
+            "expression": "$A > 1073741824"
+          }
+        }
+      ],
+      "for": "5m",
+      "noDataState": "OK",
+      "execErrState": "Error",
+      "labels": {
+        "project": "aitube",
+        "slo": "메모리(인스턴스 상향 기준)"
+      },
+      "annotations": {
+        "summary": "서버 swap 사용이 1GiB를 넘었습니다",
+        "description": "swap {{ $values.A.Value | humanize1024 }}B",
+        "runbook": "infra/README.md 8.9"
+      },
+      "notification_settings": {
+        "receiver": "aitube-slack",
+        "group_by": ["grafana_folder", "alertname"],
+        "group_wait": "30s",
+        "group_interval": "5m",
+        "repeat_interval": "4h"
+      }
+    },
+    {
+      "uid": "aitube-host-disk",
+      "title": "서버 루트 디스크 85% 이상",
+      "condition": "C",
+      "data": [
+        {
+          "refId": "A",
+          "datasourceUid": "__PROM_UID__",
+          "relativeTimeRange": {
+            "from": 600,
+            "to": 0
+          },
+          "model": {
+            "refId": "A",
+            "expr": "max(1 - node_filesystem_avail_bytes{mountpoint=\"/var/lib/docker/containers\"} / node_filesystem_size_bytes{mountpoint=\"/var/lib/docker/containers\"})",
+            "instant": true,
+            "range": false
+          }
+        },
+        {
+          "refId": "C",
+          "datasourceUid": "__expr__",
+          "model": {
+            "refId": "C",
+            "type": "math",
+            "expression": "$A >= 0.85"
+          }
+        }
+      ],
+      "for": "10m",
+      "noDataState": "OK",
+      "execErrState": "Error",
+      "labels": {
+        "project": "aitube",
+        "slo": "디스크"
+      },
+      "annotations": {
+        "summary": "서버 루트 디스크 사용률이 85% 이상입니다",
+        "description": "사용률 {{ $values.A.Value | humanizePercentage }}",
+        "runbook": "infra/README.md 8.9"
+      },
+      "notification_settings": {
+        "receiver": "aitube-slack",
+        "group_by": ["grafana_folder", "alertname"],
+        "group_wait": "30s",
+        "group_interval": "5m",
+        "repeat_interval": "4h"
+      }
+    },
+    {
+      "uid": "aitube-host-oom",
+      "title": "서버 OOM kill",
+      "condition": "C",
+      "data": [
+        {
+          "refId": "A",
+          "datasourceUid": "__PROM_UID__",
+          "relativeTimeRange": {
+            "from": 600,
+            "to": 0
+          },
+          "model": {
+            "refId": "A",
+            "expr": "sum(increase(node_vmstat_oom_kill[10m]))",
+            "instant": true,
+            "range": false
+          }
+        },
+        {
+          "refId": "C",
+          "datasourceUid": "__expr__",
+          "model": {
+            "refId": "C",
+            "type": "math",
+            "expression": "$A > 0"
+          }
+        }
+      ],
+      "for": "0s",
+      "noDataState": "OK",
+      "execErrState": "Error",
+      "labels": {
+        "project": "aitube",
+        "slo": "메모리(인스턴스 상향 기준)"
+      },
+      "annotations": {
+        "summary": "서버에서 OOM kill이 났습니다(컨테이너 안 자식 프로세스 포함)",
+        "description": "최근 10분 약 {{ $values.A.Value }}회. 호스트 전체 횟수라 어느 컨테이너인지는 모릅니다. 재시작 경보·대시보드 컨테이너 메모리와 서버 dmesg로 봅니다",
+        "runbook": "infra/README.md 8.9"
+      },
+      "notification_settings": {
+        "receiver": "aitube-slack",
+        "group_by": ["grafana_folder", "alertname"],
+        "group_wait": "30s",
+        "group_interval": "5m",
+        "repeat_interval": "4h"
+      }
+    },
+    {
+      "uid": "aitube-container-restart",
+      "title": "컨테이너 재시작(OOM kill 포함, 배포 제외)",
+      "condition": "C",
+      "data": [
+        {
+          "refId": "A",
+          "datasourceUid": "__PROM_UID__",
+          "relativeTimeRange": {
+            "from": 600,
+            "to": 0
+          },
+          "model": {
+            "refId": "A",
+            "expr": "sum by (service) (changes(container_start_time_seconds[10m]))",
+            "instant": true,
+            "range": false
+          }
+        },
+        {
+          "refId": "C",
+          "datasourceUid": "__expr__",
+          "model": {
+            "refId": "C",
+            "type": "math",
+            "expression": "$A > 0"
+          }
+        }
+      ],
+      "for": "0s",
+      "noDataState": "OK",
+      "execErrState": "Error",
+      "labels": {
+        "project": "aitube",
+        "slo": "메모리(인스턴스 상향 기준)"
+      },
+      "annotations": {
+        "summary": "{{ $labels.service }} 컨테이너가 다시 시작됐습니다(OOM kill·비정상 종료·서버 재부팅)",
+        "description": "최근 10분 {{ $values.A.Value }}회. 서버에서 dc ps -a와 docker inspect의 State.OOMKilled·RestartCount로 원인을 봅니다",
+        "runbook": "infra/README.md 8.9"
+      },
+      "notification_settings": {
+        "receiver": "aitube-slack",
+        "group_by": ["grafana_folder", "alertname"],
+        "group_wait": "30s",
+        "group_interval": "5m",
+        "repeat_interval": "4h"
+      }
+    },
+    {
+      "uid": "aitube-alloy-down",
+      "title": "수집 끊김(alloy 지표 없음)",
+      "condition": "C",
+      "data": [
+        {
+          "refId": "A",
+          "datasourceUid": "__PROM_UID__",
+          "relativeTimeRange": {
+            "from": 600,
+            "to": 0
+          },
+          "model": {
+            "refId": "A",
+            "expr": "count(node_memory_MemAvailable_bytes) or vector(0)",
+            "instant": true,
+            "range": false
+          }
+        },
+        {
+          "refId": "C",
+          "datasourceUid": "__expr__",
+          "model": {
+            "refId": "C",
+            "type": "math",
+            "expression": "$A < 1"
+          }
+        }
+      ],
+      "for": "10m",
+      "noDataState": "Alerting",
+      "execErrState": "Error",
+      "labels": {
+        "project": "aitube",
+        "slo": "수집(모든 즉시 경보의 전제)"
+      },
+      "annotations": {
+        "summary": "Grafana Cloud에 서버 지표가 10분째 들어오지 않습니다",
+        "description": "alloy 정지·전송 오류·서버 정지 중 하나입니다. 서버에서 dc ps alloy, dc logs --tail 30 alloy를 봅니다",
+        "runbook": "infra/README.md 8.9"
+      },
+      "notification_settings": {
+        "receiver": "aitube-slack",
+        "group_by": ["grafana_folder", "alertname"],
+        "group_wait": "30s",
+        "group_interval": "5m",
+        "repeat_interval": "4h"
+      }
+    },
+    {
+      "uid": "aitube-logs-down",
+      "title": "로그 수집 끊김(Loki 새 줄 없음)",
+      "condition": "C",
+      "data": [
+        {
+          "refId": "A",
+          "datasourceUid": "__LOKI_UID__",
+          "relativeTimeRange": {
+            "from": 600,
+            "to": 0
+          },
+          "model": {
+            "refId": "A",
+            "expr": "sum(count_over_time({service=~\".+\"}[10m]))",
+            "queryType": "instant"
+          }
+        },
+        {
+          "refId": "C",
+          "datasourceUid": "__expr__",
+          "model": {
+            "refId": "C",
+            "type": "math",
+            "expression": "$A < 1"
+          }
+        }
+      ],
+      "for": "5m",
+      "noDataState": "Alerting",
+      "execErrState": "Error",
+      "labels": {
+        "project": "aitube",
+        "slo": "수집(5xx 경보의 전제)"
+      },
+      "annotations": {
+        "summary": "Grafana Cloud Loki에 서버 로그가 약 15분째 들어오지 않습니다(10분 창 0줄이 5분 이어짐)",
+        "description": "mongo는 1분마다 체크포인트 로그를 남기므로 정상이면 0이 될 수 없습니다. 서버에서 dc logs --tail 30 alloy로 Loki 전송 오류를 봅니다",
+        "runbook": "infra/README.md 8.9"
+      },
+      "notification_settings": {
+        "receiver": "aitube-slack",
+        "group_by": ["grafana_folder", "alertname"],
+        "group_wait": "30s",
+        "group_interval": "5m",
+        "repeat_interval": "4h"
+      }
+    }
+  ]
+}

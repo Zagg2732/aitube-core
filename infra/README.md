@@ -392,12 +392,12 @@ echo '복원 성공: 위 행 수를 확인한 뒤에만 4단계 배포'
 
 #### 8.8 로그·지표 수집 (Grafana Cloud, alloy)
 
-수집기 `alloy`(`grafana/alloy`, 태그와 digest 고정)가 서버 컨테이너 로그를 Grafana Cloud Loki로, 호스트·컨테이너 지표를 Grafana Cloud Prometheus로 보냅니다. 설정은 `infra/alloy/config.alloy`이고 배포가 서버 `/opt/aitube/alloy/`로 옮깁니다. 목표(SLO)와 경보 기준은 [`slo.md`](slo.md)에 있습니다(경보 규칙·대시보드는 MON-2b).
+수집기 `alloy`(`grafana/alloy`, 태그와 digest 고정)가 서버 컨테이너 로그를 Grafana Cloud Loki로, 호스트·컨테이너 지표를 Grafana Cloud Prometheus로 보냅니다. 설정은 `infra/alloy/config.alloy`이고 배포가 서버 `/opt/aitube/alloy/`로 옮깁니다. 목표(SLO)와 경보 기준은 [`slo.md`](slo.md), 경보 규칙·대시보드는 8.9입니다.
 
 - **docker.sock 없음**: 소켓은 root와 같은 권한이라 마운트하지 않습니다. alloy는 비root(이미지의 `alloy` 사용자 473, root 그룹)로 돌고 권한을 모두 버립니다(`cap_drop: ALL`). 컨테이너는 서비스마다 둔 `cgroup_parent: aitube-<서비스>.slice` 아래 cgroup 경로(호스트 cgroup, `cgroup: host`, 읽기)에서 찾고, 그 경로의 컨테이너 ID로 json-file 로그 경로(`/var/lib/docker/containers/<id>/<id>-json.log`, 읽기 전용 마운트)를 직접 만들어 엽니다. Docker 권한 모드상 이 계정은 로그 파일(0640 root:root)만 그룹 권한으로 읽고, 폴더 목록(0710)과 같은 폴더의 `config.v2.json`·`hostconfig.json`(0600, 서비스 환경 변수의 비밀 포함)은 읽지 못합니다. 호스트 지표는 컨테이너 자신의 `/proc`(호스트 메모리·CPU·load가 그대로 보임), 컨테이너 지표는 같은 cgroup 경로에서 읽습니다. 루트 파일시스템은 읽기 전용, 호스트 포트는 없습니다. 내부 네트워크(`internal`)에도 붙지 않습니다.
 - **로그**: 라벨은 `service` 하나입니다. compose 밖 컨테이너(백업의 임시 aws-cli 등)는 aitube slice가 없어 대상이 아닙니다. 처음 보는 파일은 끝부터 읽습니다(그 뒤 읽은 위치는 `alloy-data` 볼륨). 그래서 새 컨테이너 기동 직후 로그와 몇 초 만에 끝나는 `migrate` 로그는 Loki에 없을 수 있습니다(컨테이너 발견은 약 10초 주기). 그때는 서버에서 `dc logs <서비스>`로 봅니다. 반복 소음은 보내기 전에 지웁니다: Mongo 연결·인증 성공 정보 줄(헬스체크 10초마다와 앱 접속. 경고·오류·인증 실패는 남김), Caddy 헬스체크(관리 API `GET /config/`), api·embedder `/health` 접근 로그.
 - **개인정보·비밀**: 앱 로그는 원래 쿼리·헤더·본문을 싣지 않습니다. Caddy 접근 로그는 서버에서는 `q`만 지우지만, 밖으로 보낼 때는 `uri`의 쿼리 전체를 뗍니다. Caddy 줄의 요청 헤더(`request.headers`)는 통째로 비워 보냅니다. 오류 로그(`http.log.error`)에는 검색 주소가 실린 Referer와 User-Agent가 남기 때문입니다(서버 로컬 Caddy 오류 로그의 Referer는 그대로 남음). `Cookie`·`Authorization`은 원래도 Caddy가 가립니다(`REDACTED`).
-- **지표(60초 간격)**: 호스트는 메모리 available·전체·swap, CPU, load(1·5·15분), 루트 디스크(남은 용량·크기)만, 컨테이너는 서비스별 working set·rss·swap·한도, CPU, OOM 횟수, 시작 시각(바뀌면 재시작)만 보냅니다. 예상 활성 시리즈는 약 100개(호스트 약 25: 2 vCPU×8 모드 CPU 16, 메모리 4, load 3, 디스크 2 / 컨테이너 상시 10개×7)로 무료 한도(10k)보다 훨씬 작습니다(배포로 컨테이너가 바뀌면 그 컨테이너 시리즈가 새로 생기고 옛 것은 끊김).
+- **지표(60초 간격)**: 호스트는 메모리 available·전체·swap, CPU, load(1·5·15분), 루트 디스크(남은 용량·크기), OOM kill 누계(`node_vmstat_oom_kill`, 서버 전체)만, 컨테이너는 서비스별 working set·rss·swap·한도, CPU, OOM 횟수, 시작 시각(바뀌면 재시작)만 보냅니다. 예상 활성 시리즈는 약 100개(호스트 약 26: 2 vCPU×8 모드 CPU 16, 메모리 4, load 3, 디스크 2, OOM 1 / 컨테이너 상시 10개×7)로 무료 한도(10k)보다 훨씬 작습니다(배포로 컨테이너가 바뀌면 그 컨테이너 시리즈가 새로 생기고 옛 것은 끊김).
 - **배포와의 관계**: 배포는 alloy를 뺀 서비스만 healthy까지 기다리고, alloy는 그 뒤 매번 다시 만듭니다(설정 반영). alloy가 뜨지 않아도 경고 한 줄만 남고 배포는 성공합니다. `GRAFANA_CLOUD_*` 다섯 값 중 하나라도 비면 alloy는 수집기를 띄우지 않고 대기만 합니다(healthy, 전송 없음).
 - **첫 배포**: `cgroup_parent`가 모든 서비스에 새로 붙어 postgres·redis·mongo·caddy를 포함한 전 서비스가 한 번 다시 만들어집니다(짧은 중단, 데이터는 볼륨에 그대로).
 
@@ -409,6 +409,56 @@ echo '복원 성공: 위 행 수를 확인한 뒤에만 4단계 배포'
 4. 서버 `/opt/aitube/.env.prod`에 `GRAFANA_CLOUD_LOKI_URL`·`GRAFANA_CLOUD_LOKI_USER`·`GRAFANA_CLOUD_PROM_URL`·`GRAFANA_CLOUD_PROM_USER`·`GRAFANA_CLOUD_TOKEN`을 넣습니다(따옴표 없이). 토큰은 비밀이라 저장소·채팅에 남기지 않습니다.
 5. 다음 배포를 기다리거나 서버에서 `dc up -d --wait --no-deps --force-recreate alloy`로 바로 반영합니다.
 6. 확인: `dc logs --tail 30 alloy`에 전송 오류(401·403·404)가 없고, Grafana Explore에서 Loki `{service="api"}`, Prometheus `node_memory_MemAvailable_bytes`와 `container_memory_working_set_bytes`(라벨 `service`)가 보이면 정상입니다.
+
+#### 8.9 경보·대시보드 (Grafana Cloud, 코드로 관리)
+
+경보 규칙과 운영 대시보드는 `infra/grafana/` 파일이 원본입니다. Mac에서 `infra/grafana/apply.sh`가 Grafana HTTP API로 올립니다. 여러 번 실행해도 결과가 같습니다(uid·이름 고정, 덮어쓰기). 기준은 [`slo.md`](slo.md)의 「경보」입니다.
+
+| 파일               | 내용                                                                                                    |
+| ------------------ | ------------------------------------------------------------------------------------------------------- |
+| `alert-rules.json` | 규칙 그룹 `aitube-slo`(폴더 `aitube`, 60초마다 평가). 규칙마다 contact point `aitube-slack`을 직접 지정 |
+| `dashboard.json`   | 대시보드 「aitube 운영」(uid `aitube-ops`, 폴더 `aitube`): 호스트·컨테이너(`service`)·api 접근 로그     |
+| `apply.sh`         | contact point 확인 → 데이터 소스 uid 조회 → 폴더(없으면 생성) → 규칙 → 대시보드                         |
+
+**경보 (Slack `#aitube-alerts`)**
+
+| 규칙 uid                   | 조건                                                                                                        | 지속 | SLO·근거                             |
+| -------------------------- | ----------------------------------------------------------------------------------------------------------- | ---- | ------------------------------------ |
+| `aitube-api-5xx`           | 공개 api(`/public/videos`, `/public/videos/<id>`, `/search`) 5분: 5xx / 요청(429 제외) > 5%, 요청 20건 이상 | 1분  | SLO 2 공개 api 오류율(즉시 경보 5%)  |
+| `aitube-host-memory`       | `min(node_memory_MemAvailable_bytes)` < 200MiB                                                              | 10분 | 즉시 경보, 「메모리 한도」 상향 기준 |
+| `aitube-host-swap`         | swap 사용(`SwapTotal - SwapFree`) > 1GiB                                                                    | 5분  | 즉시 경보, 「메모리 한도」 상향 기준 |
+| `aitube-host-disk`         | 루트 디스크 사용률 ≥ 85%                                                                                    | 10분 | 즉시 경보                            |
+| `aitube-host-oom`          | `increase(node_vmstat_oom_kill[10m])` > 0(서버 전체 OOM kill)                                               | 즉시 | 「메모리 한도」 상향 기준(OOM kill)  |
+| `aitube-container-restart` | 서비스별 `changes(container_start_time_seconds[10m])` > 0                                                   | 즉시 | 보조: 어느 서비스가 다시 시작했는지  |
+| `aitube-alloy-down`        | 서버 지표 시리즈 수(`count(node_memory_MemAvailable_bytes) or vector(0)`) < 1                               | 10분 | 지표 경보의 전제(수집 끊김)          |
+| `aitube-logs-down`         | 10분 동안 Loki 새 로그 0줄(모든 서비스)                                                                     | 5분  | 5xx 경보의 전제(로그 전송만 끊김)    |
+
+"즉시"는 지표가 조건을 넘은 첫 평가(60초 주기, 지표도 60초 간격)에서 울린다는 뜻입니다. 지속 시간이 있는 규칙은 그 시간만큼 조건이 이어져야 울립니다.
+
+- **5xx**: SLO 2는 공개 사이트가 부르는 api만 봅니다. 그래서 분자·분모 모두 공개 경로만 셉니다. 관리자(`/admin/…`)·워커(`/internal/…`)·`/health`·없는 경로(404 스캔)는 넣지 않습니다. 공개 경로는 api의 공개 컨트롤러(`public/videos`, `search`)입니다. 공개 api를 새로 만들면 `alert-rules.json`과 대시보드의 `url_path` 정규식에 더합니다. 5분 공개 요청 20건 미만이면 1~2건으로 비율이 튀지 않게 판정하지 않습니다. 429(검색 IP 제한)는 분모에서 뺍니다. 5xx가 0건이면 질의 결과가 없어 정상으로 봅니다.
+- **OOM**: 커널의 OOM kill 누계(`/proc/vmstat`의 `oom_kill`, 서버 전체)가 늘면 경보합니다. 컨테이너가 살아 있는 채 자식 프로세스만 죽는 경우(예: postgres 백엔드)도 잡지만, 어느 컨테이너인지는 알려 주지 않습니다. 함께 온 재시작 경보, 대시보드의 컨테이너 메모리, 서버 `dmesg`·`docker inspect`(`State.OOMKilled`)로 찾습니다. cAdvisor의 `container_oom_events_total`은 커널 로그(`/dev/kmsg`)를 읽어 세는데 alloy는 그 권한이 없어 늘 0입니다(실측). 그래서 쓰지 않습니다.
+- **재시작**: 같은 컨테이너의 시작 시각이 바뀌면 경보합니다. 주 프로세스가 OOM kill되거나 비정상 종료돼 `restart: unless-stopped`로 다시 시작된 경우이고, 운영자의 `dc restart`와 서버 재부팅 때도 서비스마다 납니다. 배포는 새 컨테이너(새 시계열)라 세지 않습니다. 재시작이 표본 간격(60초)보다 짧게 두 번 이어지면 한 번으로 보입니다.
+- **데이터 없음(no data)**: 수집이 끊기면 모든 지표·로그 경보가 동시에 "데이터 없음"이 됩니다. 그래서 개별 규칙은 데이터 없음을 정상으로 두고, 끊김은 지표용 `aitube-alloy-down`과 로그용 `aitube-logs-down`으로만 알립니다(이 둘은 데이터 없음도 경보). alloy가 통째로 멈추면 둘 다 옵니다. 로그 끊김의 근거: mongo는 1분마다 체크포인트 로그(`WTCHKPT`, 소음 필터에서 남김)를 내므로 트래픽이 없는 밤에도 10분 0줄은 정상이 아닙니다(실측 60초 간격). 질의 자체가 실패하면(Grafana Cloud 쪽 오류) 기본 동작대로 `DatasourceError` 경보가 갑니다(규칙의 contact point로).
+- **알림**: 규칙마다 contact point `aitube-slack`을 직접 지정합니다(Grafana의 규칙별 contact point 선택, 알림 정책 트리를 쓰지 않음). 그래서 이 스택의 알림 정책 트리와 다른 규칙의 경로는 건드리지 않습니다. 같은 경보는 `alertname`으로 묶고, 첫 알림까지 30초, 묶음 갱신 5분, 계속 울리는 중이면 4시간마다 다시 보냅니다. 복구되면 복구(Resolved) 알림을 보냅니다(contact point의 「Disable resolved message」를 끈 채로 둡니다).
+- **대시보드만**: p95 지연(검색 `/search`, 피드·상세 `/public/videos`), 요청 수, 컨테이너 메모리(한도 대비)·시작 시각은 경보 없이 봅니다(`slo.md`). 처리 신선도는 DB 값이라 관리자 상태 페이지(MON-4)에서 봅니다.
+- **UI 편집**: API로 올린 규칙은 Grafana UI에서 "Provisioned"로 잠깁니다. 저장소와 어긋나지 않게 하려는 것이라, 바꿀 때는 파일을 고치고 다시 실행합니다. 대시보드는 UI에서 고칠 수 있지만 다음 실행 때 파일 내용으로 덮어씁니다. 경보를 잠시 끄려면 UI의 Silence를 씁니다(잠기지 않음).
+- **감시 공백**: 컨테이너 지표가 아예 비면(운영 cgroup 경로가 예상과 다를 때) 재시작 경보는 조용하고, 지표 끊김 경보는 호스트 지표 기준이라 울리지 않습니다. 첫 반영 뒤 대시보드 컨테이너 패널에 서비스 10개가 보이는지 확인합니다. OOM 경보는 서버 단위라 컨테이너를 가리키지 않습니다.
+
+**반영 (운영자, 파일을 고칠 때마다)**
+
+1. Slack contact point(한 번): Slack 앱의 Incoming Webhook을 `#aitube-alerts`에 만들고, Grafana 「Alerting → Contact points → Add contact point」에서 이름 `aitube-slack`, Integration Slack, Webhook URL에 그 주소를 넣습니다. 웹훅 주소는 비밀이라 저장소·채팅에 남기지 않습니다. 「Test」는 contact point(웹훅)만 시험합니다. 규칙에서 Slack까지 전체 경로는 4의 재시작 시험으로 확인합니다.
+2. 토큰: 「Administration → Users and access → Service accounts」에서 service account를 만들고 토큰을 발급합니다(만료를 짧게, 예: 1일). 역할은 basic role `None`에 fixed role `fixed:folders:writer`(폴더와 그 안 대시보드 쓰기 포함)·`fixed:alerting.provisioning:writer`·`fixed:datasources:reader`만 줍니다. 스택에서 fixed role을 고를 수 없으면 basic role `Admin`으로 짧은 만료 토큰을 만들고 실행 직후 지웁니다(조직 전체 권한이라 최소 권한이 아님). 수집용 Access Policy 토큰(8.8)과는 다른 토큰입니다.
+3. 실행(Mac, 저장소 루트, `curl`·`jq` 필요). 주소는 `https://`만 받습니다. 토큰은 셸 환경 변수로 넘기고, 스크립트는 curl 명령행 인자가 아니라 설정 입력으로 넘깁니다(환경 변수는 같은 사용자의 자식 프로세스 환경에는 보입니다). 명령 기록에 남지 않게 `read -s`로 넣습니다.
+
+   ```bash
+   read -rs GRAFANA_TOKEN && export GRAFANA_TOKEN
+   GRAFANA_URL=https://<stack>.grafana.net infra/grafana/apply.sh
+   unset GRAFANA_TOKEN
+   ```
+
+   성공하면 `폴더`·`경보 규칙: 반영 (aitube-slo, 8개 → aitube-slack)`·`대시보드: 반영`이 나옵니다. 실패하면 단계 이름과 실패 종류(HTTP 코드로 거절됨, 또는 응답 없음으로 결과 미확인), 거절이면 Grafana 응답 앞부분(토큰 없음)을 출력하고 멈춥니다. 경보 규칙 상태도 함께 나옵니다: 「이번 실행으로 반영 안 됨」·「거절됨」·「결과 미확인」(Grafana 「Alert rules」에서 확인) 또는 「API가 받아들임」. 받아들임은 Grafana가 규칙을 저장했다는 뜻이고 Slack 전달은 4로 확인합니다. 규칙과 Slack 경로는 한 요청이라 함께 반영되거나 함께 실패합니다. 고친 뒤 다시 실행하면 됩니다.
+4. 경보 시험: 서버에서 `dc restart admin`(관리자 앱만 1~2초 중단)을 실행합니다. 평가 주기·표본 간격·첫 알림 대기에 따라 대략 2~3분 안에 `aitube-container-restart` 경보가 Slack에 오고, 10분 창이 지나면 복구 알림이 옵니다. 다른 경보는 「Alerting → Alert rules」에서 규칙의 현재 값과 상태(Normal·Pending·Firing)로 확인합니다.
+5. 첫 반영 확인: Explore(Prometheus)에서 `node_vmstat_oom_kill` 표본이 있는지(OOM 경보의 전제, alloy가 이 지표를 보내는 배포 뒤), 대시보드 컨테이너 패널에 서비스 10개가 보이는지 봅니다.
 
 ### 배포·되돌리기
 

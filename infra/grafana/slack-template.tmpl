@@ -1,0 +1,61 @@
+{{- /*
+  aitube Slack 알림 서식(Grafana 알림 템플릿, Go text/template). sync-grafana.sh가 템플릿 그룹 aitube-slack으로 올린다.
+  contact point aitube-slack의 Title·Text body에서 부른다(infra/README.md 8.9):
+    {{ template "aitube.slack.title" . }}   {{ template "aitube.slack.text" . }}
+  한 알림은 같은 규칙(alertname)의 경보 묶음이다(규칙의 group_by). 제목의 건수는 울리는 중이면 경보 건수, 모두 복구면 복구 건수다. 쿼리 값·라벨 목록은 싣지 않는다:
+  값은 description 문구에 이미 들어 있고, 규칙 이름·서비스는 제목에 있다.
+  평가 오류(DatasourceError)·데이터 없음(DatasourceNoData)은 Grafana가 alertname을 바꾸고 원래 이름을 rulename에 두며
+  원래 규칙의 annotations를 그대로 싣는다. 그래서 요약(임계 위반 문구) 대신 평가 오류로 표시하고 오류 원문(Error)은 싣지 않는다.
+  summary가 없는 알림(contact point Test 등)은 규칙 이름으로 대신하고, 빈 설명·대응 줄은 내지 않는다.
+*/ -}}
+
+{{ define "aitube.slack.title" -}}
+{{ $count := len .Alerts.Resolved -}}
+{{ if eq .Status "firing" }}{{ $count = len .Alerts.Firing }}{{ end -}}
+{{ $alertname := .CommonLabels.alertname -}}
+{{ if or (eq $alertname "DatasourceError") (eq $alertname "DatasourceNoData") -}}
+{{ $name := $alertname }}{{ if .CommonLabels.rulename }}{{ $name = .CommonLabels.rulename }}{{ end -}}
+{{ if eq .Status "firing" }}⚠️ [평가 오류]{{ else }}✅ [평가 정상화]{{ end }} {{ $name }}
+{{- else -}}
+{{ if eq .Status "firing" }}🔴 [경보]{{ else }}✅ [복구]{{ end }} {{ $alertname }}
+{{- if .CommonLabels.service }} — {{ .CommonLabels.service }}{{ end }}
+{{- end }}
+{{- if gt $count 1 }} ({{ $count }}건){{ end }}
+{{- end }}
+
+{{ define "aitube.slack.text" -}}
+{{ range $i, $alert := .Alerts.Firing }}{{ if $i }}
+
+{{ end }}{{ template "aitube.slack.firing" $alert }}{{ end }}
+{{- if and .Alerts.Firing .Alerts.Resolved }}
+
+{{ end }}
+{{- range $i, $alert := .Alerts.Resolved }}{{ if $i }}
+{{ end }}{{ template "aitube.slack.resolved" $alert }}{{ end }}
+{{- end }}
+
+{{- /* 경보 한 건. 평가 오류면 규칙 이름과 의미만, 아니면 요약(없으면 규칙 이름)·설명·대응 */ -}}
+{{ define "aitube.slack.firing" -}}
+{{ $name := .Labels.alertname }}{{ if .Labels.rulename }}{{ $name = .Labels.rulename }}{{ end -}}
+{{ if eq .Labels.alertname "DatasourceError" -}}
+⚠️ 평가 오류: {{ $name }} — 데이터 소스 조회 실패, Grafana에서 확인
+{{- else if eq .Labels.alertname "DatasourceNoData" -}}
+⚠️ 평가 오류: {{ $name }} — 데이터 없음, Grafana에서 확인
+{{- else -}}
+*{{ if .Annotations.summary }}{{ .Annotations.summary }}{{ else }}{{ $name }}{{ end }}*
+{{- if .Annotations.description }}
+{{ .Annotations.description }}{{ end }}
+{{- if .Annotations.runbook }}
+대응: {{ .Annotations.runbook }}{{ end }}
+{{- end }}
+{{- end }}
+
+{{- /* 복구 한 건(한 줄) */ -}}
+{{ define "aitube.slack.resolved" -}}
+{{ $name := .Labels.alertname }}{{ if .Labels.rulename }}{{ $name = .Labels.rulename }}{{ end -}}
+{{ if or (eq .Labels.alertname "DatasourceError") (eq .Labels.alertname "DatasourceNoData") -}}
+✅ 평가 정상화: {{ $name }}
+{{- else -}}
+✅ 복구: {{ if .Annotations.summary }}{{ .Annotations.summary }}{{ else }}{{ $name }}{{ end }}
+{{- end }}
+{{- end }}

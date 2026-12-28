@@ -1,5 +1,22 @@
 # infra — 로컬 Postgres·Redis·MongoDB
 
+## 스크립트 목록
+
+저장소의 셸 스크립트 8개입니다. 경로는 저장소 루트 기준이고, 자세한 순서는 「참고」 절에 있습니다. 서버 스크립트는 서버에 설치되는 이름(`/usr/local/sbin/aitube-deploy` 등)이 정해져 있어 이름을 바꾸지 않습니다.
+
+| 스크립트                                         | 하는 일                                                                                    | 언제                                    | 어디서·누가                                    | 실행 예                                                                                       | 참고                          |
+| ------------------------------------------------ | ------------------------------------------------------------------------------------------ | --------------------------------------- | ---------------------------------------------- | --------------------------------------------------------------------------------------------- | ----------------------------- |
+| `infra/server/bootstrap.sh`                      | 서버 1회 준비: Docker·Tailscale·스왑·자동 보안 업데이트·`/opt/aitube`                      | 1회(새 서버). 다시 실행해도 안전        | 서버, 운영자(root)                             | `scp infra/server/bootstrap.sh <server>:` → `ssh <server> 'sudo bash bootstrap.sh'`           | 「2. 서버 준비」              |
+| `infra/server/setup-deploy-user.sh`              | 자동 배포용 준비: 서버 배포 스크립트·제한 셸 설치, `deploy` 사용자, sudoers 한 줄          | 1회 + 서버 배포 스크립트를 고칠 때마다  | 서버, 운영자(root)                             | 「자동 배포」 ③의 `ssh <server> 'sudo bash ~/aitube-deploy-setup/setup-deploy-user.sh'`       | 「자동 배포」 ③               |
+| `infra/server/aitube-deploy.sh`                  | 서버 배포·롤백: GHCR 이미지·서버 파일 받기 → 태그 교체 → 기동·확인 → 정리                  | 자동(master push 배포·롤백 워크플로)    | 서버 `/usr/local/sbin/aitube-deploy`, 워크플로 | 직접 부르지 않음(워크플로가 `deploy <태그>`·`rollback <태그>`)                                | 「자동 배포」                 |
+| `infra/server/aitube-deploy-shell.sh`            | `deploy` 사용자의 로그인 셸: `deploy <태그>`·`rollback <태그>`만 서버 배포 스크립트로 넘김 | 자동(워크플로의 SSH 접속마다)           | 서버 `/usr/local/sbin/aitube-deploy-shell`     | 직접 부르지 않음                                                                              | 「자동 배포」                 |
+| `infra/deploy.sh`                                | 비상용 수동 배포·롤백: Mac에서 이미지 빌드·전송 → 서버 파일 갱신 → 태그 교체·기동·확인     | 필요할 때(자동 배포를 못 쓸 때)         | Mac 저장소 루트, 운영자                        | `AITUBE_DEPLOY_HOST=<server> AITUBE_DEPLOY_DOMAIN=<domain> infra/deploy.sh [rollback <태그>]` | 「4. 배포」·「배포·되돌리기」 |
+| `infra/server/backup/aitube-pg-backup.sh`        | Postgres `pg_dump` → S3 업로드, 성공하면 백업 heartbeat                                    | 자동(systemd timer 매일). 수동 1회 가능 | 서버, systemd(root)                            | `sudo systemctl start aitube-pg-backup.service`                                               | 「8. Postgres 백업」          |
+| `infra/server/backup/aitube-pg-restore-check.sh` | 백업 덤프를 임시 Postgres에 복원해 테이블별 행 수 출력(운영 DB는 건드리지 않음)            | 필요할 때(복원 점검)                    | 서버, 운영자(root)                             | `sudo /opt/aitube/backup/aitube-pg-restore-check.sh`                                          | 「8. Postgres 백업」          |
+| `infra/grafana/sync-grafana.sh`                  | Grafana Cloud에 Slack 알림 템플릿·경보 규칙·운영 대시보드 반영(여러 번 실행해도 같은 결과) | `infra/grafana/` 파일을 고칠 때마다     | Mac 저장소 루트, 운영자(토큰 필요)             | `GRAFANA_URL=https://<stack>.grafana.net infra/grafana/sync-grafana.sh`                       | 8.9                           |
+
+## 로컬 Postgres·Redis·MongoDB
+
 `compose.yaml`은 Compose 프로젝트 `aitube`로 아래 세 서비스를 띄웁니다. 포트는 모두 `127.0.0.1`에만 열립니다.
 
 | 서비스                                        | 이미지                         | 접속                                                                    | 볼륨                       |
@@ -412,13 +429,14 @@ echo '복원 성공: 위 행 수를 확인한 뒤에만 4단계 배포'
 
 #### 8.9 경보·대시보드 (Grafana Cloud, 코드로 관리)
 
-경보 규칙과 운영 대시보드는 `infra/grafana/` 파일이 원본입니다. Mac에서 `infra/grafana/apply.sh`가 Grafana HTTP API로 올립니다. 여러 번 실행해도 결과가 같습니다(uid·이름 고정, 덮어쓰기). 기준은 [`slo.md`](slo.md)의 「경보」입니다.
+경보 규칙과 운영 대시보드는 `infra/grafana/` 파일이 원본입니다. Mac에서 `infra/grafana/sync-grafana.sh`가 Grafana HTTP API로 올립니다. 여러 번 실행해도 결과가 같습니다(uid·이름 고정, 덮어쓰기). 기준은 [`slo.md`](slo.md)의 「경보」입니다.
 
-| 파일               | 내용                                                                                                    |
-| ------------------ | ------------------------------------------------------------------------------------------------------- |
-| `alert-rules.json` | 규칙 그룹 `aitube-slo`(폴더 `aitube`, 60초마다 평가). 규칙마다 contact point `aitube-slack`을 직접 지정 |
-| `dashboard.json`   | 대시보드 「aitube 운영」(uid `aitube-ops`, 폴더 `aitube`): 호스트·컨테이너(`service`)·api 접근 로그     |
-| `apply.sh`         | contact point 확인 → 데이터 소스 uid 조회 → 폴더(없으면 생성) → 규칙 → 대시보드                         |
+| 파일                  | 내용                                                                                                    |
+| --------------------- | ------------------------------------------------------------------------------------------------------- |
+| `alert-rules.json`    | 규칙 그룹 `aitube-slo`(폴더 `aitube`, 60초마다 평가). 규칙마다 contact point `aitube-slack`을 직접 지정 |
+| `dashboard.json`      | 대시보드 「aitube 운영」(uid `aitube-ops`, 폴더 `aitube`): 호스트·컨테이너(`service`)·api 접근 로그     |
+| `slack-template.tmpl` | Slack 알림 서식(템플릿 그룹 `aitube-slack`): 제목 `aitube.slack.title`, 본문 `aitube.slack.text`        |
+| `sync-grafana.sh`     | contact point 확인 → 알림 템플릿 → 데이터 소스 uid 조회 → 폴더(없으면 생성) → 규칙 → 대시보드           |
 
 **경보 (Slack `#aitube-alerts`)**
 
@@ -441,23 +459,33 @@ echo '복원 성공: 위 행 수를 확인한 뒤에만 4단계 배포'
 - **데이터 없음(no data)**: 수집이 끊기면 모든 지표·로그 경보가 동시에 "데이터 없음"이 됩니다. 그래서 개별 규칙은 데이터 없음을 정상으로 두고, 끊김은 지표용 `aitube-alloy-down`과 로그용 `aitube-logs-down`으로만 알립니다(이 둘은 데이터 없음도 경보). alloy가 통째로 멈추면 둘 다 옵니다. 로그 끊김의 근거: mongo는 1분마다 체크포인트 로그(`WTCHKPT`, 소음 필터에서 남김)를 내므로 트래픽이 없는 밤에도 10분 0줄은 정상이 아닙니다(실측 60초 간격). 질의 자체가 실패하면(Grafana Cloud 쪽 오류) 기본 동작대로 `DatasourceError` 경보가 갑니다(규칙의 contact point로).
 - **알림**: 규칙마다 contact point `aitube-slack`을 직접 지정합니다(Grafana의 규칙별 contact point 선택, 알림 정책 트리를 쓰지 않음). 그래서 이 스택의 알림 정책 트리와 다른 규칙의 경로는 건드리지 않습니다. 같은 경보는 `alertname`으로 묶고, 첫 알림까지 30초, 묶음 갱신 5분, 계속 울리는 중이면 4시간마다 다시 보냅니다. 복구되면 복구(Resolved) 알림을 보냅니다(contact point의 「Disable resolved message」를 끈 채로 둡니다).
 - **대시보드만**: p95 지연(검색 `/search`, 피드·상세 `/public/videos`), 요청 수, 컨테이너 메모리(한도 대비)·시작 시각은 경보 없이 봅니다(`slo.md`). 처리 신선도는 DB 값이라 관리자 상태 페이지(MON-4)에서 봅니다.
-- **UI 편집**: API로 올린 규칙은 Grafana UI에서 "Provisioned"로 잠깁니다. 저장소와 어긋나지 않게 하려는 것이라, 바꿀 때는 파일을 고치고 다시 실행합니다. 대시보드는 UI에서 고칠 수 있지만 다음 실행 때 파일 내용으로 덮어씁니다. 경보를 잠시 끄려면 UI의 Silence를 씁니다(잠기지 않음).
+- **Slack 서식**: 기본 서식은 제목에 그룹 라벨을 이어 붙이고 본문에 쿼리 값(`Value: A=1, C=1`)·라벨 목록을 보여 요약·대응이 가려집니다. 그래서 `slack-template.tmpl`로 바꿉니다. 제목은 `🔴 [경보]`/`✅ [복구]` + 규칙 제목, 서비스 라벨이 하나로 같으면 ` — <service>`, 여러 건이면 `(N건)`(울리는 중이면 경보 건수, 모두 복구면 복구 건수)입니다. 본문은 경보 건마다 요약(굵게)·설명·`대응: <runbook>`, 복구 건은 `✅ 복구: <요약>` 한 줄입니다. 쿼리 값은 설명 문구에 이미 들어 있어 따로 싣지 않습니다. 평가 오류(`DatasourceError`, 데이터 없음 `DatasourceNoData`)는 Grafana가 원래 규칙의 요약을 그대로 실어 보내 임계 위반처럼 읽히므로, 제목 `⚠️ [평가 오류] <규칙 제목>`, 본문 `⚠️ 평가 오류: <규칙 제목> — 데이터 소스 조회 실패, Grafana에서 확인`으로 바꿉니다(오류 원문은 싣지 않음, 복구는 `✅ 평가 정상화: <규칙 제목>`). 요약이 없는 알림(contact point 「Test」 등)은 규칙 이름을 굵게 한 줄로 보냅니다.
+  예(admin 재시작): 제목 `🔴 [경보] 컨테이너 재시작(OOM kill 포함, 배포 제외) — admin`, 본문 `*admin 컨테이너가 다시 시작됐습니다(…)*` / `최근 10분 1회. 서버에서 dc ps -a와 …` / `대응: infra/README.md 8.9`. 복구는 제목 `✅ [복구] … — admin`, 본문 `✅ 복구: admin 컨테이너가 다시 시작됐습니다(…)`.
+- **UI 편집**: API로 올린 규칙과 알림 템플릿은 Grafana UI에서 "Provisioned"로 잠깁니다. 저장소와 어긋나지 않게 하려는 것이라, 바꿀 때는 파일을 고치고 다시 실행합니다. 대시보드는 UI에서 고칠 수 있지만 다음 실행 때 파일 내용으로 덮어씁니다. 경보를 잠시 끄려면 UI의 Silence를 씁니다(잠기지 않음).
 - **감시 공백**: 컨테이너 지표가 아예 비면(운영 cgroup 경로가 예상과 다를 때) 재시작 경보는 조용하고, 지표 끊김 경보는 호스트 지표 기준이라 울리지 않습니다. 첫 반영 뒤 대시보드 컨테이너 패널에 서비스 10개가 보이는지 확인합니다. OOM 경보는 서버 단위라 컨테이너를 가리키지 않습니다.
 
 **반영 (운영자, 파일을 고칠 때마다)**
 
-1. Slack contact point(한 번): Slack 앱의 Incoming Webhook을 `#aitube-alerts`에 만들고, Grafana 「Alerting → Contact points → Add contact point」에서 이름 `aitube-slack`, Integration Slack, Webhook URL에 그 주소를 넣습니다. 웹훅 주소는 비밀이라 저장소·채팅에 남기지 않습니다. 「Test」는 contact point(웹훅)만 시험합니다. 규칙에서 Slack까지 전체 경로는 4의 재시작 시험으로 확인합니다.
-2. 토큰: 「Administration → Users and access → Service accounts」에서 service account를 만들고 토큰을 발급합니다(만료를 짧게, 예: 1일). 역할은 basic role `None`에 fixed role `fixed:folders:writer`(폴더와 그 안 대시보드 쓰기 포함)·`fixed:alerting.provisioning:writer`·`fixed:datasources:reader`만 줍니다. 스택에서 fixed role을 고를 수 없으면 basic role `Admin`으로 짧은 만료 토큰을 만들고 실행 직후 지웁니다(조직 전체 권한이라 최소 권한이 아님). 수집용 Access Policy 토큰(8.8)과는 다른 토큰입니다.
+1. Slack contact point(한 번): Slack 앱의 Incoming Webhook을 `#aitube-alerts`에 만들고, Grafana 「Alerting → Contact points → Add contact point」에서 이름 `aitube-slack`, Integration Slack, Webhook URL에 그 주소를 넣습니다. 웹훅 주소는 비밀이라 저장소·채팅에 남기지 않습니다. 3을 한 번 실행해 템플릿이 올라간 뒤 이 contact point를 다시 열어(「Edit」) 「Optional Slack settings」의 「Title」에 `{{ template "aitube.slack.title" . }}`, 「Text body」에 `{{ template "aitube.slack.text" . }}`를 넣고 저장합니다(한 번만, 템플릿 내용을 고칠 때는 3만 다시 실행). 스크립트는 contact point를 바꾸지 않습니다. 「Test」는 contact point(웹훅)만 시험합니다. 규칙에서 Slack까지 전체 경로는 4의 재시작 시험으로 확인합니다.
+2. 토큰: 「Administration → Users and access → Service accounts」에서 service account를 만들고 토큰을 발급합니다(만료를 짧게, 예: 1일). 역할은 basic role `None`에 아래 fixed role 3개만 줍니다. 역할 선택 화면은 묶음 이름과 표시 이름으로 보여 줍니다.
+
+   | 화면 표시 (묶음: 이름)                   | 역할 id                              | 쓰는 단계                                  |
+   | ---------------------------------------- | ------------------------------------ | ------------------------------------------ |
+   | 「Alerting: Write via Provisioning API」 | `fixed:alerting.provisioning:writer` | contact point 확인, 알림 템플릿, 경보 규칙 |
+   | 「Folders: Writer」                      | `fixed:folders:writer`               | 폴더, 그 안 대시보드(대시보드 쓰기 포함)   |
+   | 「Data sources: Reader」                 | `fixed:datasources:reader`           | 데이터 소스 uid 조회                       |
+
+   스택에서 fixed role을 고를 수 없으면 basic role `Admin`으로 짧은 만료 토큰을 만들고 실행 직후 지웁니다(조직 전체 권한이라 최소 권한이 아님). 수집용 Access Policy 토큰(8.8)과는 다른 토큰입니다.
 3. 실행(Mac, 저장소 루트, `curl`·`jq` 필요). 주소는 `https://`만 받습니다. 토큰은 셸 환경 변수로 넘기고, 스크립트는 curl 명령행 인자가 아니라 설정 입력으로 넘깁니다(환경 변수는 같은 사용자의 자식 프로세스 환경에는 보입니다). 명령 기록에 남지 않게 `read -s`로 넣습니다.
 
    ```bash
    read -rs GRAFANA_TOKEN && export GRAFANA_TOKEN
-   GRAFANA_URL=https://<stack>.grafana.net infra/grafana/apply.sh
+   GRAFANA_URL=https://<stack>.grafana.net infra/grafana/sync-grafana.sh
    unset GRAFANA_TOKEN
    ```
 
-   성공하면 `폴더`·`경보 규칙: 반영 (aitube-slo, 8개 → aitube-slack)`·`대시보드: 반영`이 나옵니다. 실패하면 단계 이름과 실패 종류(HTTP 코드로 거절됨, 또는 응답 없음으로 결과 미확인), 거절이면 Grafana 응답 앞부분(토큰 없음)을 출력하고 멈춥니다. 경보 규칙 상태도 함께 나옵니다: 「이번 실행으로 반영 안 됨」·「거절됨」·「결과 미확인」(Grafana 「Alert rules」에서 확인) 또는 「API가 받아들임」. 받아들임은 Grafana가 규칙을 저장했다는 뜻이고 Slack 전달은 4로 확인합니다. 규칙과 Slack 경로는 한 요청이라 함께 반영되거나 함께 실패합니다. 고친 뒤 다시 실행하면 됩니다.
-4. 경보 시험: 서버에서 `dc restart admin`(관리자 앱만 1~2초 중단)을 실행합니다. 평가 주기·표본 간격·첫 알림 대기에 따라 대략 2~3분 안에 `aitube-container-restart` 경보가 Slack에 오고, 10분 창이 지나면 복구 알림이 옵니다. 다른 경보는 「Alerting → Alert rules」에서 규칙의 현재 값과 상태(Normal·Pending·Firing)로 확인합니다.
+   성공하면 `알림 템플릿: 반영 (aitube-slack)`·`폴더`·`경보 규칙: 반영 (aitube-slo, 8개 → aitube-slack)`·`대시보드: 반영`이 나옵니다. 실패하면 단계 이름과 실패 종류(HTTP 코드로 거절됨, 또는 응답 없음으로 결과 미확인), 거절이면 Grafana 응답 앞부분(토큰 없음)을 출력하고 멈춥니다. 경보 규칙 상태도 함께 나옵니다: 「이번 실행으로 반영 안 됨」·「거절됨」·「결과 미확인」(Grafana 「Alert rules」에서 확인) 또는 「API가 받아들임」. 받아들임은 Grafana가 규칙을 저장했다는 뜻이고 Slack 전달은 4로 확인합니다. 규칙과 Slack 경로는 한 요청이라 함께 반영되거나 함께 실패합니다. 고친 뒤 다시 실행하면 됩니다.
+4. 경보 시험: 서버에서 `dc restart admin`(관리자 앱만 1~2초 중단)을 실행합니다. 평가 주기·표본 간격·첫 알림 대기에 따라 대략 2~3분 안에 `aitube-container-restart` 경보가 Slack에 오고, 10분 창이 지나면 복구 알림이 옵니다. 메시지가 「Slack 서식」의 예처럼 `🔴 [경보] 컨테이너 재시작(…) — admin`과 요약·설명·대응으로 오고, 복구는 `✅ [복구] … — admin`인지 봅니다. `[FIRING:1]`과 `Value:`·라벨 목록이 보이면 1의 Title·Text body 설정이 빠진 것입니다. 다른 경보는 「Alerting → Alert rules」에서 규칙의 현재 값과 상태(Normal·Pending·Firing)로 확인합니다.
 5. 첫 반영 확인: Explore(Prometheus)에서 `node_vmstat_oom_kill` 표본이 있는지(OOM 경보의 전제, alloy가 이 지표를 보내는 배포 뒤), 대시보드 컨테이너 패널에 서비스 10개가 보이는지 봅니다.
 
 ### 배포·되돌리기

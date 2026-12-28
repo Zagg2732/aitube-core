@@ -9,7 +9,7 @@
     "from": "now-24h",
     "to": "now"
   },
-  "description": "infra/grafana/dashboard.json에서 apply.sh로 올린다. UI에서 고친 내용은 다음 실행 때 덮어쓴다",
+  "description": "infra/grafana/dashboard.json에서 sync-grafana.sh로 올린다. UI에서 고친 내용은 다음 실행 때 덮어쓴다",
   "templating": {
     "list": [
       {

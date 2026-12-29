@@ -1,0 +1,62 @@
+{
+  "connections": {
+    "1분마다": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Better Stack heartbeat",
+            "type": "main"
+          }
+        ]
+      ]
+    }
+  },
+  "name": "aitube-n8n-heartbeat",
+  "nodes": [
+    {
+      "id": "6f1d2a40-0000-4000-8000-000000000301",
+      "name": "1분마다",
+      "parameters": {
+        "misfirePolicy": "skip",
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 1
+            }
+          ]
+        }
+      },
+      "position": [
+        0,
+        0
+      ],
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.4
+    },
+    {
+      "id": "6f1d2a40-0000-4000-8000-000000000302",
+      "name": "Better Stack heartbeat",
+      "parameters": {
+        "options": {
+          "timeout": 10000
+        },
+        "url": "={{ $env.AITUBE_N8N_HEARTBEAT_URL }}"
+      },
+      "position": [
+        240,
+        0
+      ],
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2
+    }
+  ],
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "none",
+    "saveManualExecutions": false,
+    "timezone": "Asia/Seoul"
+  }
+}

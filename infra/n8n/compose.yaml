@@ -1,0 +1,44 @@
+# Mac 로컬 n8n(늦어도 되는 보고·전달 전용). 사용법·이유는 infra/n8n/README.md.
+# 저장소에는 설정만 둔다. 데이터·비밀은 저장소 밖 AITUBE_N8N_HOME(기본 ~/aitube-n8n)에 둔다.
+#   docker compose -f infra/n8n/compose.yaml up -d
+name: aitube-n8n
+
+services:
+  n8n:
+    # 버전 고정. 받은 뒤 digest를 붙인다(README 「설치」 2): n8nio/n8n:3.7.6@sha256:<digest>
+    image: n8nio/n8n:3.7.6
+    container_name: aitube-n8n
+    # Docker Desktop이 로그인 때 시작되면 컨테이너도 다시 뜬다(launchd 불필요, README 「자동 시작」)
+    restart: unless-stopped
+    ports:
+      # UI는 이 Mac에서만. 외부·tailnet에 열지 않는다
+      - "127.0.0.1:5678:5678"
+    env_file:
+      # 사용자가 만드는 파일: Slack webhook·heartbeat 주소(비밀). 예시는 infra/n8n/n8n.env.example
+      - path: ${AITUBE_N8N_HOME:-${HOME}/aitube-n8n}/n8n.env
+        required: true
+    environment:
+      GENERIC_TIMEZONE: Asia/Seoul
+      TZ: Asia/Seoul
+      # 진단·텔레메트리·외부 호출 끄기(n8n 개인정보 문서의 opt-out 3개 + 설문·채용 배너)
+      N8N_DIAGNOSTICS_ENABLED: "false"
+      N8N_VERSION_NOTIFICATIONS_ENABLED: "false"
+      N8N_TEMPLATES_ENABLED: "false"
+      N8N_PERSONALIZATION_ENABLED: "false"
+      N8N_HIRING_BANNER_ENABLED: "false"
+      N8N_PUBLIC_API_DISABLED: "true"
+      # 실행 기록 자동 정리: 7일(시간 단위) 또는 2,000건을 넘으면 지운다
+      EXECUTIONS_DATA_PRUNE: "true"
+      EXECUTIONS_DATA_MAX_AGE: "168"
+      EXECUTIONS_DATA_PRUNE_MAX_COUNT: "2000"
+      # 암호화 키는 환경 변수가 아니라 파일로 넘긴다(_FILE). 아래 $env 허용과 함께 쓰기 때문
+      N8N_ENCRYPTION_KEY_FILE: /run/secrets/n8n-encryption-key
+      N8N_ENFORCE_SETTINGS_FILE_PERMISSIONS: "true"
+      # Community 판에는 변수($vars)가 없어 webhook·heartbeat 주소를 $env로 읽는다(README 「비밀 두는 곳」)
+      N8N_BLOCK_ENV_ACCESS_IN_NODE: "false"
+      N8N_BLOCK_FILE_ACCESS_TO_N8N_FILES: "true"
+      # 셸·파일·SSH·Git 노드 끄기(기본 2개 + 파일 읽기/쓰기·SSH·Git)
+      NODES_EXCLUDE: '["n8n-nodes-base.executeCommand","n8n-nodes-base.localFileTrigger","n8n-nodes-base.readWriteFile","n8n-nodes-base.ssh","n8n-nodes-base.git"]'
+    volumes:
+      - ${AITUBE_N8N_HOME:-${HOME}/aitube-n8n}/data:/home/node/.n8n
+      - ${AITUBE_N8N_HOME:-${HOME}/aitube-n8n}/encryption-key:/run/secrets/n8n-encryption-key:ro

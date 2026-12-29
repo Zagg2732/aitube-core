@@ -2,7 +2,7 @@
 
 ## 스크립트 목록
 
-저장소의 운영 스크립트 10개입니다(셸 8개, k6 부하 시험 2개). 경로는 저장소 루트 기준이고, 자세한 순서는 「참고」 절에 있습니다. 서버 스크립트는 서버에 설치되는 이름(`/usr/local/sbin/aitube-deploy` 등)이 정해져 있어 이름을 바꾸지 않습니다.
+저장소의 운영 스크립트 11개입니다(셸 9개, k6 부하 시험 2개). 경로는 저장소 루트 기준이고, 자세한 순서는 「참고」 절에 있습니다. 서버 스크립트는 서버에 설치되는 이름(`/usr/local/sbin/aitube-deploy` 등)이 정해져 있어 이름을 바꾸지 않습니다.
 
 | 스크립트                                         | 하는 일                                                                                    | 언제                                    | 어디서·누가                                    | 실행 예                                                                                       | 참고                          |
 | ------------------------------------------------ | ------------------------------------------------------------------------------------------ | --------------------------------------- | ---------------------------------------------- | --------------------------------------------------------------------------------------------- | ----------------------------- |
@@ -14,6 +14,7 @@
 | `infra/server/backup/aitube-pg-backup.sh`        | Postgres `pg_dump` → S3 업로드, 성공하면 백업 heartbeat                                    | 자동(systemd timer 매일). 수동 1회 가능 | 서버, systemd(root)                            | `sudo systemctl start aitube-pg-backup.service`                                               | 「8. Postgres 백업」          |
 | `infra/server/backup/aitube-pg-restore-check.sh` | 백업 덤프를 임시 Postgres에 복원해 테이블별 행 수 출력(운영 DB는 건드리지 않음)            | 필요할 때(복원 점검)                    | 서버, 운영자(root)                             | `sudo /opt/aitube/backup/aitube-pg-restore-check.sh`                                          | 「8. Postgres 백업」          |
 | `infra/grafana/sync-grafana.sh`                  | Grafana Cloud에 Slack 알림 템플릿·경보 규칙·운영 대시보드 반영(여러 번 실행해도 같은 결과) | `infra/grafana/` 파일을 고칠 때마다     | Mac 저장소 루트, 운영자(토큰 필요)             | `GRAFANA_URL=https://<stack>.grafana.net infra/grafana/sync-grafana.sh`                       | 8.9                           |
+| `infra/n8n/export-n8n-workflows.sh`              | Mac 로컬 n8n 워크플로 내보내기 → `infra/n8n/workflows/`에 정리, 주소·토큰 모양이 있으면 실패 | n8n에서 워크플로를 고친 뒤              | Mac 저장소 루트, 운영자                        | `infra/n8n/export-n8n-workflows.sh`                                                           | `infra/n8n/README.md`         |
 | `infra/load/public-feed-load.js`                 | 공개 사이트 부하 시험(k6): 메인 피드 → 분류 탭 → 상세를 단계별 동시 사용자로               | 필요할 때(트래픽 적은 때)               | Mac 저장소 루트, 운영자(`brew install k6`)     | `k6 run -e BASE_URL=https://<도메인> infra/load/public-feed-load.js`                          | 「부하 시험」                 |
 | `infra/load/search-load.js`                      | 공개 검색 api 부하 시험(k6): 서버 내부망에서 api `/search` 직접                            | 필요할 때(트래픽 적은 때)               | 서버, 운영자(`docker run --rm` k6 이미지)      | 「부하 시험」의 `ssh -t <server> 'sudo docker run …'`                                         | 「부하 시험」                 |
 

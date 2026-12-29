@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest'
-import { buildExcerpt } from '../../../src/modules/search/domain/search-result.js'
+import {
+  buildExcerpt,
+  filterKeywordCandidates,
+  type KeywordCandidate,
+  type SearchCandidate,
+} from '../../../src/modules/search/domain/search-result.js'
 
 const LEAD = '가'.repeat(200)
 const TAIL = '나'.repeat(200)
@@ -17,3 +22,36 @@ describe('검색 구간 발췌', () => {
     expect(buildExcerpt(TEXT, '김치찌개', false)).toBe(`${TEXT.slice(0, 150)}…`)
   })
 })
+
+describe('무관 질의 컷오프(글자 후보 커버리지)', () => {
+  const keyword = [0.2, 0.3, 0.5, 0.8].map((coverage, index) => toCandidate(index + 1, coverage))
+
+  it('벡터 후보가 있으면 글자 후보를 그대로 쓴다', () => {
+    const vector: SearchCandidate[] = [toCandidate(99, 0)]
+    expect(coverages(filterKeywordCandidates(keyword, vector))).toEqual([0.2, 0.3, 0.5, 0.8])
+  })
+
+  it('벡터 후보가 하나도 없으면 커버리지 0.5 이상만 남긴다', () => {
+    expect(coverages(filterKeywordCandidates(keyword, []))).toEqual([0.5, 0.8])
+  })
+
+  it('글자만 모드(embedder 실패)는 커버리지 0.3 이상만 남긴다', () => {
+    expect(coverages(filterKeywordCandidates(keyword, null))).toEqual([0.3, 0.5, 0.8])
+  })
+})
+
+function coverages(list: readonly KeywordCandidate[]): number[] {
+  return list.map(({ coverage }) => coverage)
+}
+
+function toCandidate(chunkId: number, coverage: number): KeywordCandidate {
+  return {
+    chunkId,
+    videoId: 'Synth_vid-1',
+    kind: 'transcript',
+    chunkIndex: chunkId,
+    startMs: 0,
+    text: '합성 글',
+    coverage,
+  }
+}

@@ -1,4 +1,4 @@
-// api 운영 명령 CLI 진입점(main.ts의 HTTP 서버와 나란히): db:migrate·discovery:*·worker:register·worker:revoke·settings:summary-model·jobs:failed·jobs:retry·jobs:rerun·search:reindex·search:reindex-video. 명령마다 필요한 모듈만 Nest 애플리케이션 컨텍스트로 띄운다.
+// api 운영 명령 CLI 진입점(main.ts의 HTTP 서버와 나란히): db:migrate·discovery:*·worker:register·worker:revoke·settings:summary-model·jobs:failed·jobs:retry·jobs:rerun·search:reindex·search:reindex-video·search:backfill-terms. 명령마다 필요한 모듈만 Nest 애플리케이션 컨텍스트로 띄운다.
 // 실행: 루트에서 `npm run db:migrate` 등(api 빌드 후 node apps/api/dist/cli.js <명령>)
 import 'reflect-metadata'
 import { type INestApplicationContext, Module, type ModuleMetadata } from '@nestjs/common'
@@ -19,8 +19,8 @@ import {
   PipelineSettingsService,
   PipelineWorkerService,
 } from './modules/pipeline/pipeline.service.js'
-import { SearchIndexModule } from './modules/search/search.module.js'
-import { SearchIndexService } from './modules/search/search.service.js'
+import { SearchIndexModule, SearchTermsBackfillModule } from './modules/search/search.module.js'
+import { SearchIndexService, SearchTermsBackfillService } from './modules/search/search.service.js'
 
 /** 출력 대상(테스트에서 바꾼다) */
 export interface CliOutput {
@@ -52,6 +52,8 @@ const SETTINGS_IMPORTS = [DatabaseModule, PipelineSettingsModule]
 const JOBS_IMPORTS = [DatabaseModule, PipelineFailureModule]
 // 검색 강제 재색인: DB와 embedder(EMBEDDER_URL)만
 const SEARCH_IMPORTS = [DatabaseModule, SearchIndexModule]
+// 글자 검색 낱말 백필: DB만(embedder를 부르지 않는다)
+const SEARCH_TERMS_IMPORTS = [DatabaseModule, SearchTermsBackfillModule]
 
 /** 명령 이름 → 필요한 모듈 + 실행 함수. 반환값은 종료 코드. */
 export const COMMANDS: Record<string, Command> = {
@@ -195,6 +197,14 @@ export const COMMANDS: Record<string, Command> = {
         return 1
       }
       out.log(`영상 ${videoId} 검색 재색인 완료`)
+      return 0
+    },
+  },
+  'search:backfill-terms': {
+    imports: SEARCH_TERMS_IMPORTS,
+    async run(app, out) {
+      const written = await app.get(SearchTermsBackfillService).backfillChunkTerms()
+      out.log(`글자 검색 낱말 ${written}개 청크 완료`)
       return 0
     },
   },

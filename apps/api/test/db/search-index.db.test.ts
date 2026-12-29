@@ -1,6 +1,6 @@
 // 검색 색인 대조·교체 DB 통합 테스트(실제 PG + 가짜 embedder HTTP 서버). npm run verify:db가 임시 Postgres에 마이그레이션을 적용한 뒤
 // 실행한다. 잡·리비전 행은 세대를 정해 두려고 SQL로 넣는다(모두 정상 흐름으로 생기는 상태: 재전사 뒤 새 세대 전사, 반복 전사, 요약 재생성).
-// 청킹 규칙은 test/unit/search/search-chunk.test.ts. 합성 영상 ID·워커·전사·요약만 쓴다.
+// 청킹 규칙은 test/unit/search/search-chunk.test.ts, 낱말 규칙은 search-terms.test.ts. 합성 영상 ID·워커·전사·요약만 쓴다.
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import type { INestApplicationContext } from '@nestjs/common'
@@ -12,8 +12,14 @@ import { PipelineSearchSourceService } from '../../src/modules/pipeline/pipeline
 import { EmbedderClient } from '../../src/modules/search/client/embedder.client.js'
 import { SearchIndexRepository } from '../../src/modules/search/repository/search-index.repository.js'
 import { EMBEDDING_DIMENSIONS } from '../../src/modules/search/schema/search.schema.js'
-import { SearchIndexModule } from '../../src/modules/search/search.module.js'
-import { SearchIndexService } from '../../src/modules/search/search.service.js'
+import {
+  SearchIndexModule,
+  SearchTermsBackfillModule,
+} from '../../src/modules/search/search.module.js'
+import {
+  SearchIndexService,
+  SearchTermsBackfillService,
+} from '../../src/modules/search/search.service.js'
 
 interface FakeEmbedder {
   model: string
@@ -67,7 +73,7 @@ beforeAll(async () => {
   vi.stubEnv('EMBEDDER_URL', `http://127.0.0.1:${port}`)
   try {
     const moduleRef = await Test.createTestingModule({
-      imports: [DatabaseModule, SearchIndexModule],
+      imports: [DatabaseModule, SearchIndexModule, SearchTermsBackfillModule],
     }).compile()
     context = await moduleRef.init()
   } finally {
@@ -105,6 +111,41 @@ afterAll(async () => {
 })
 
 describe('검색 색인 대조', () => {
+  it('색인 교체는 청크마다 글자 검색 낱말을 함께 쓰고, 다시 색인하면 옛 청크의 낱말이 남지 않는다', async () => {
+    await service.indexStaleVideos()
+    const first = (await readChunkRows(videoId)) as { id: string; terms: string | null }[]
+    expect(first).toHaveLength(2)
+    for (const row of first) {
+      expect(row).toMatchObject({ terms_video_id: videoId })
+      expect(row.terms).not.toBeNull()
+    }
+    expect(first.find(({ terms }) => terms?.includes("'합성'"))).toBeDefined()
+
+    await insertSummaryRevision(videoId, 2)
+    expect(await service.indexStaleVideos()).toBe(1)
+
+    const second = (await readChunkRows(videoId)) as { id: string; terms: string | null }[]
+    expect(second.every(({ terms }) => terms !== null)).toBe(true)
+    expect(second.some(({ id }) => first.some((old) => old.id === id))).toBe(false)
+    expect(await countChunkTerms()).toBe(second.length)
+  })
+
+  it('낱말 백필은 저장된 청크 글로 낱말을 채우고, 다시 실행해도 결과가 같다(embedder 호출 없음)', async () => {
+    await service.indexStaleVideos()
+    const indexed = await readChunkRows(videoId)
+    // 낱말 표 도입 전에 색인된 청크(chunk_terms 없음)
+    await pool.query('TRUNCATE search.chunk_terms')
+    const backfill = context.get(SearchTermsBackfillService)
+    const callsBefore = fake.embedCalls
+
+    expect(await backfill.backfillChunkTerms()).toBe(2)
+    expect(await readChunkRows(videoId)).toEqual(indexed)
+    expect(await backfill.backfillChunkTerms()).toBe(2)
+    expect(await readChunkRows(videoId)).toEqual(indexed)
+    expect(await countChunkTerms()).toBe(2)
+    expect(fake.embedCalls).toBe(callsBefore)
+  })
+
   it('요약이 있는 영상을 원천 리비전·모델과 함께 색인하고, 바뀐 것이 없으면 다음 주기는 건너뛴다', async () => {
     expect(await service.indexStaleVideos()).toBe(1)
 
@@ -363,12 +404,21 @@ async function readChunkKinds(id: string): Promise<[string, number | null, numbe
   return rows.map((row) => [row.kind, row.start_ms, row.end_ms])
 }
 
+/** 청크와 그 글자 검색 낱말(없으면 terms NULL) */
 async function readChunkRows(id: string): Promise<unknown[]> {
   const { rows } = await pool.query(
-    'SELECT id, kind, chunk_index, text, token_count, model_id FROM search.chunks WHERE video_id = $1 ORDER BY id',
+    `SELECT chunk.id, chunk.kind, chunk.chunk_index, chunk.text, chunk.token_count, chunk.model_id,
+       term.video_id AS terms_video_id, term.terms::TEXT AS terms
+     FROM search.chunks chunk LEFT JOIN search.chunk_terms term ON term.chunk_id = chunk.id
+     WHERE chunk.video_id = $1 ORDER BY chunk.id`,
     [id],
   )
   return rows
+}
+
+async function countChunkTerms(): Promise<number> {
+  const { rows } = await pool.query<{ count: string }>('SELECT COUNT(*) FROM search.chunk_terms')
+  return Number(rows[0].count)
 }
 
 function transcribeKey(id: string): string {

@@ -31,8 +31,14 @@ import {
   WorkerRegistrationError,
 } from '../../src/modules/pipeline/pipeline.service.js'
 import type { PipelineSettingsRepository } from '../../src/modules/pipeline/repository/pipeline-settings.repository.js'
-import { SearchIndexModule } from '../../src/modules/search/search.module.js'
-import { SearchIndexService } from '../../src/modules/search/search.service.js'
+import {
+  SearchIndexModule,
+  SearchTermsBackfillModule,
+} from '../../src/modules/search/search.module.js'
+import {
+  SearchIndexService,
+  SearchTermsBackfillService,
+} from '../../src/modules/search/search.service.js'
 
 /** 종료 실패 출력에 실리면 안 되는 비밀·원인 */
 const CLOSE_SECRET_PATTERN = /synthClosePw|synth-close-cause|mongodb:/
@@ -68,7 +74,7 @@ describe('CLI 명령 분기', () => {
     },
   )
 
-  it('열두 명령을 인식하고 명령별 모듈 구성만으로 실제 배선이 완성된다(db:migrate는 DB만·HTTP·Mongo·YouTube 설정 불필요, discovery는 DB·Mongo·DiscoveryService)', async () => {
+  it('열세 명령을 인식하고 명령별 모듈 구성만으로 실제 배선이 완성된다(db:migrate는 DB만·HTTP·Mongo·YouTube 설정 불필요, discovery는 DB·Mongo·DiscoveryService)', async () => {
     expect(new Set(Object.keys(COMMANDS))).toEqual(
       new Set([
         'db:migrate',
@@ -83,6 +89,7 @@ describe('CLI 명령 분기', () => {
         'jobs:rerun',
         'search:reindex',
         'search:reindex-video',
+        'search:backfill-terms',
       ]),
     )
     expect(USAGE).toContain('worker:register <워커ID>')
@@ -144,6 +151,25 @@ describe('CLI 검색 재색인 명령(search:reindex·search:reindex-video)', ()
       }
     } finally {
       await search?.close()
+      vi.unstubAllEnvs()
+    }
+  })
+})
+
+describe('CLI 글자 검색 낱말 백필(search:backfill-terms)', () => {
+  it('DB와 백필 모듈만 쓰고 EMBEDDER_URL 없이 실제 배선이 완성된다', async () => {
+    expect(new Set(COMMANDS['search:backfill-terms'].imports)).toEqual(
+      new Set([DatabaseModule, SearchTermsBackfillModule]),
+    )
+    vi.stubEnv('EMBEDDER_URL', '')
+    let backfill: TestingModule | undefined
+    try {
+      backfill = await Test.createTestingModule({
+        imports: COMMANDS['search:backfill-terms'].imports,
+      }).compile()
+      expect(backfill.get(SearchTermsBackfillService)).toBeInstanceOf(SearchTermsBackfillService)
+    } finally {
+      await backfill?.close()
       vi.unstubAllEnvs()
     }
   })

@@ -35,4 +35,5 @@ node apps/api/dist/cli.js jobs:retry <jobKey>     # FAILED·CANCELLED 잡을 새
 node apps/api/dist/cli.js jobs:rerun <jobKey>     # 끝난(COMPLETED·FAILED·CANCELLED) 전사 잡을 새 세대로 재전사(이전 리비전 유지, 완료되면 요약도 새 세대)
 node apps/api/dist/cli.js search:reindex           # 원천(요약 리비전)이 있는 모든 영상을 강제 재색인(EMBEDDER_URL 필요)
 node apps/api/dist/cli.js search:reindex-video <videoId>  # 영상 하나 강제 재색인
+node apps/api/dist/cli.js search:backfill-terms   # 저장된 청크 글로 글자 검색 낱말(search.chunk_terms)만 다시 씀(embedder 불필요, 여러 번 실행해도 같음)
 ```

@@ -772,9 +772,10 @@ DROP ROLE aitube_admin;
 공개 검색(S-3)이 읽는 색인입니다. ROLE=jobs의 검색 색인 실행기가 1분마다 "원천(대표 요약 잡의 최신 세대 요약 리비전, 대표 전사 잡의 반복이 아닌 최신 세대 전사 리비전)이나 임베딩 모델이 `search.video_index`와 다른 영상"을 최대 5편 골라 다시 색인합니다. 지난 주기에 고른 영상 뒤에서 이어 고르고 끝에 닿으면 처음부터 돌므로, 계속 실패하는 영상이 있어도 나머지 영상은 진행합니다(실패는 jobs 로그 `검색 색인 실패(<videoId>): …`). 처음 배포하면 같은 경로로 기존 영상을 채웁니다(백필, 영상당 수 초). 요약이 없는 영상은 공개되지 않으므로 색인하지 않고, 공개 범위(승인 채널) 필터는 검색 조회 때 겁니다.
 
 - 청크: 전사 세그먼트를 passage 토큰 320 안에서 최대로 묶고 인접 청크와 1세그먼트 겹칩니다(상한 480, 넘는 세그먼트는 문자 기준으로 나눔, 원본 시각 보존). 영상 제목·요약은 `meta` 청크(시각 없음)입니다. 규칙은 `apps/api/src/modules/search/domain/search-chunk.ts`.
-- 교체: 영상의 임베딩을 전부 받은 뒤 한 트랜잭션에서 그 영상 청크를 지우고 다시 넣습니다. embedder 장애·응답 오류면 아무것도 쓰지 않고 다음 주기에 다시 고릅니다(jobs 로그 `검색 색인 주기 실패: …`).
-- 설정: api(공개 검색)·jobs·검색 CLI는 `EMBEDDER_URL`이 필수입니다(없으면 기동 실패. 운영 compose는 `http://embedder:3300` 고정, 비밀 아님). 실행 중 embedder 장애는 api가 글자 검색만으로 답하고(응답 `mode: "keyword"`, api 로그 `검색 질의 임베딩 실패, 글자 검색만 사용: …`) jobs는 그 주기를 건너뜁니다.
+- 교체: 영상의 임베딩을 전부 받은 뒤 한 트랜잭션에서 그 영상 청크와 글자 검색 낱말(`search.chunk_terms`)을 지우고 다시 넣습니다. embedder 장애·응답 오류면 아무것도 쓰지 않고 다음 주기에 다시 고릅니다(jobs 로그 `검색 색인 주기 실패: …`).
+- 설정: api(공개 검색)·jobs·검색 CLI(`search:backfill-terms`는 예외, embedder를 부르지 않음)는 `EMBEDDER_URL`이 필수입니다(없으면 기동 실패. 운영 compose는 `http://embedder:3300` 고정, 비밀 아님). 실행 중 embedder 장애는 api가 글자 검색만으로 답하고(응답 `mode: "keyword"`, api 로그 `검색 질의 임베딩 실패, 글자 검색만 사용: …`) jobs는 그 주기를 건너뜁니다.
 - 강제 재색인(모델 교체 확인·문제 영상 재처리): 서버에서 `sudo docker compose -p aitube-prod -f /opt/aitube/compose.prod.yaml --env-file /opt/aitube/.env.prod exec jobs node dist/cli.js search:reindex`(전체) 또는 `… search:reindex-video <videoId>`. 모델을 바꾸면 응답 `model`이 달라져 대조 주기가 자동으로 모두 다시 색인하므로 보통은 필요 없습니다.
+- 글자 검색 낱말 백필(마이그레이션 0023을 처음 배포한 직후 한 번): `… exec jobs node dist/cli.js search:backfill-terms`. 저장된 청크 글로 `search.chunk_terms`만 다시 쓰고 embedder를 부르지 않습니다(수천 청크에 수 초, 여러 번 실행해도 결과가 같음). 실행 전에는 기존 청크의 글자 후보가 없어 검색이 벡터 후보로만 나옵니다. 확인: `SELECT (SELECT count(*) FROM search.chunks) AS chunks, (SELECT count(*) FROM search.chunk_terms) AS terms;`가 같은 수.
 - 확인 SQL: `SELECT count(*), max(indexed_at) FROM search.video_index;`, `SELECT kind, count(*), avg(token_count) FROM search.chunks GROUP BY kind;`
 - 조회(`GET /search?q=`, api 내부 전용. 브라우저는 web의 `/search?q=` 화면으로 검색하고 web 서버가 api를 부른다): 공개 피드에 보이는 영상만, 결과 최대 20편·영상당 구간 2개. 요청 속도 제한은 클라이언트 IP(web이 Caddy가 설정한 `X-Forwarded-For`의 첫 값을 `x-aitube-client-ip`로 넣음. Caddy는 외부에서 온 `X-Forwarded-For`를 믿지 않고 접속 주소로 덮는다(`trusted_proxies` 미설정). 없으면 소켓 IP)당 분당 30회(넘으면 429 + `Retry-After`)이고 api 프로세스 메모리에만 있어 재시작하면 비워집니다. 규칙은 `docs/standards/backend-structure.md` §7.3.
 

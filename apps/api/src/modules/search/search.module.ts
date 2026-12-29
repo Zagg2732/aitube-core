@@ -6,7 +6,12 @@ import { EmbedderClient } from './client/embedder.client.js'
 import { SearchRepository } from './repository/search.repository.js'
 import { SearchIndexRepository } from './repository/search-index.repository.js'
 import { SearchController } from './search.controller.js'
-import { SearchIndexSchedulerService, SearchIndexService, SearchService } from './search.service.js'
+import {
+  SearchIndexSchedulerService,
+  SearchIndexService,
+  SearchService,
+  SearchTermsBackfillService,
+} from './search.service.js'
 
 /**
  * ROLE=api: 공개 검색 GET /search. embedder 설정은 이 모듈이 만들어질 때 읽는다(EMBEDDER_URL이 없으면 기동 실패,
@@ -37,3 +42,10 @@ export class SearchIndexModule {}
   providers: [SearchIndexSchedulerService],
 })
 export class SearchIndexSchedulerModule {}
+
+/** CLI search:backfill-terms: 저장된 청크 글로 글자 검색 낱말을 채운다(DB만, embedder 설정 불필요) */
+@Module({
+  providers: [SearchTermsBackfillService, SearchIndexRepository],
+  exports: [SearchTermsBackfillService],
+})
+export class SearchTermsBackfillModule {}

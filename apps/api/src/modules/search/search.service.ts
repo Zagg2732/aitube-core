@@ -21,7 +21,12 @@ import {
   type CountPassageTokens,
   type SearchChunkDraft,
 } from './domain/search-chunk.js'
-import { rankSearchResults, toSearchResultItems } from './domain/search-result.js'
+import {
+  filterKeywordCandidates,
+  rankSearchResults,
+  toSearchResultItems,
+} from './domain/search-result.js'
+import { buildQueryTerms } from './domain/search-terms.js'
 import { SearchRepository } from './repository/search.repository.js'
 import { type IndexedChunk, SearchIndexRepository } from './repository/search-index.repository.js'
 
@@ -42,6 +47,8 @@ const SEARCH_INDEX_INTERVAL_MS = 60_000
 const EMBED_BATCH_SIZE = 8
 /** 현재 모델 식별자를 /embed 응답으로 알아내려고 넣는 짧은 문서(색인하지 않는다) */
 const MODEL_PROBE_TEXT = 'aitube'
+/** 백필 한 트랜잭션의 청크 수 */
+const TERMS_BACKFILL_BATCH_SIZE = 500
 
 /**
  * 검색 색인: 영상의 현재 원천(전사·요약 리비전, 제목)으로 청크를 만들고 임베딩을 전부 받은 뒤 한 트랜잭션에서 교체한다.
@@ -179,8 +186,33 @@ export class SearchIndexService {
 }
 
 /**
- * 공개 하이브리드 검색(ROLE=api): 질의 벡터 정확 cosine Top-N과 pg_trgm Top-N을 RRF로 합쳐 영상 단위로 답한다.
- * 공개 피드에 보이는 영상만 후보가 된다. embedder가 실패하거나 시간 안에 답하지 않으면 글자 검색만으로 답한다(mode keyword)
+ * 글자 검색 낱말 백필(CLI search:backfill-terms): 저장된 청크 글로 chunk_terms를 채운다. embedder를 부르지 않고, 이미 있는 낱말은
+ * 덮어써 다시 실행해도 결과가 같다. 새 색인은 교체 트랜잭션이 낱말을 함께 쓰므로 이 명령은 도입 전 청크용이다
+ */
+@Injectable()
+export class SearchTermsBackfillService {
+  constructor(private readonly repository: SearchIndexRepository) {}
+
+  /** 낱말을 쓴 청크 수 */
+  async backfillChunkTerms(): Promise<number> {
+    let written = 0
+    let afterChunkId = 0
+    for (;;) {
+      const batch = await this.repository.rewriteChunkTermsAfter(
+        afterChunkId,
+        TERMS_BACKFILL_BATCH_SIZE,
+      )
+      if (batch === null) return written
+      written += batch.written
+      afterChunkId = batch.lastChunkId
+    }
+  }
+}
+
+/**
+ * 공개 하이브리드 검색(ROLE=api): 질의 벡터 Top-N과 2-gram 글자 Top-N을 RRF로 합쳐 영상 단위로 답한다.
+ * 공개 피드에 보이는 영상만 후보가 된다. embedder가 실패하거나 시간 안에 답하지 않으면 글자 검색만으로 답한다(mode keyword).
+ * 벡터 후보가 없으면 주제 밖 질의로 보고 글자 후보도 커버리지 컷오프로 거른다(filterKeywordCandidates)
  */
 @Injectable()
 export class SearchService {
@@ -195,14 +227,18 @@ export class SearchService {
   async getSearchResultList(query: string): Promise<SearchResponse> {
     // 글자 후보 조회는 질의 임베딩을 기다리지 않는다(둘을 함께 시작해 한쪽 실패가 처리되지 않은 채 남지 않게 Promise.all)
     const [keywordCandidates, queryEmbedding] = await Promise.all([
-      this.repository.findKeywordCandidates(query),
+      this.repository.findKeywordCandidates(query, buildQueryTerms(query)),
       this.#embedQuery(query),
     ])
     const vectorCandidates =
       queryEmbedding === null
-        ? []
+        ? null
         : await this.repository.findVectorCandidates(queryEmbedding.embedding, queryEmbedding.model)
-    const ranked = rankSearchResults(query, vectorCandidates, keywordCandidates)
+    const ranked = rankSearchResults(
+      query,
+      vectorCandidates ?? [],
+      filterKeywordCandidates(keywordCandidates, vectorCandidates),
+    )
     const videos = await this.summaries.findCollectedVideos(ranked.map(({ videoId }) => videoId))
     return {
       query,

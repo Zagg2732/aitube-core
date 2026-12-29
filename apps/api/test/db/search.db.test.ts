@@ -1,4 +1,4 @@
-// 공개 하이브리드 검색 DB 통합 테스트(실제 PG: 정확 cosine·pg_trgm·공개 필터·RRF 합치기). npm run verify:db가 임시 Postgres에
+// 공개 하이브리드 검색 DB 통합 테스트(실제 PG: 벡터 Top-N·2-gram 낱말 표·컷오프·공개 필터·RRF 합치기). npm run verify:db가 임시 Postgres에
 // 마이그레이션을 적용한 뒤 실행한다. 질의 임베딩은 가짜 EmbedderClient가 정해 둔 벡터를 준다(실패·시간 초과 매핑은 test/http).
 // 색인(search.*)과 잡·리비전 행은 점수를 정해 두려고 SQL로 넣는다(모두 정상 흐름으로 생기는 상태). 관리자 채널 판정은
 // DiscoveryService로 저장한다. 합성 영상 ID·채널·글만 쓴다.
@@ -14,6 +14,9 @@ import {
   EmbedderClient,
   EmbedderRequestError,
 } from '../../src/modules/search/client/embedder.client.js'
+import { buildQueryTerms } from '../../src/modules/search/domain/search-terms.js'
+import { SearchRepository } from '../../src/modules/search/repository/search.repository.js'
+import { toChunkTermsValue } from '../../src/modules/search/repository/search-terms.mapper.js'
 import { EMBEDDING_DIMENSIONS } from '../../src/modules/search/schema/search.schema.js'
 import { SearchService } from '../../src/modules/search/search.service.js'
 
@@ -43,10 +46,15 @@ const heldChannel = 'UCsearch_synthetic_00002'
 const UNRELATED_TEXT = 'synthetic unrelated words only'
 /** 질의 벡터: 첫 축의 단위 벡터. 청크는 첫 축 성분이 곧 cosine 유사도다 */
 const QUERY_VECTOR = unitVector(1)
+/** 공개되지 않은 채움 영상의 청크 수: 낱말 문서 빈도 비율(흔한 낱말 20%·기능어 10%)이 실제 말뭉치처럼 작아지게 한다 */
+const FILLER_CHUNK_COUNT = 40
+/** 벡터 하한 미만(벡터 후보가 되지 않는 청크) */
+const BELOW_VECTOR_MIN = 0.5
 
 const fetchQueryEmbedding = vi.fn<EmbedderClient['fetchQueryEmbedding']>()
 let app: INestApplication
 let service: SearchService
+let repository: SearchRepository
 let discoveryService: DiscoveryService
 
 beforeAll(async () => {
@@ -62,6 +70,7 @@ beforeAll(async () => {
   }
   await app.init()
   service = app.get(SearchService)
+  repository = app.get(SearchRepository)
   discoveryService = app.get(DiscoveryService)
 })
 
@@ -78,6 +87,10 @@ beforeEach(async () => {
   for (const channel of [approvedChannel, heldChannel]) await insertChannel(channel)
   await review(approvedChannel, 'approved')
   await review(heldChannel, 'on_hold')
+  await insertIndexedChunks(
+    'Fill_vid-01',
+    Array.from({ length: FILLER_CHUNK_COUNT }, (_, chunkIndex) => ({ chunkIndex, similarity: 0 })),
+  )
 })
 
 afterAll(async () => {
@@ -196,6 +209,59 @@ describe('공개 검색(하이브리드)', () => {
   })
 })
 
+describe('글자 후보(2-gram 낱말 표)와 무관 질의 컷오프', () => {
+  it('붙여 쓴 질의(클로드코드로)가 띄어 쓴 자막을 찾고, 벡터 후보가 없어도 질의 낱말을 모두 맞혀 컷오프를 통과한다', async () => {
+    await insertPublicVideo('Join_vid-01')
+    await insertIndexedChunks('Join_vid-01', [
+      { chunkIndex: 0, similarity: BELOW_VECTOR_MIN, text: '오늘은 클로드 코드 설정을 봅니다' },
+    ])
+
+    const { mode, results } = await service.getSearchResultList('클로드코드로')
+
+    expect(mode).toBe('hybrid')
+    expect(results.map(({ videoId }) => videoId)).toEqual(['Join_vid-01'])
+  })
+
+  it('흔한 낱말(기능어)만 맞는 무관 질의는 글자 후보가 있어도 커버리지 0이라 벡터 후보가 없으면 결과가 없다', async () => {
+    const videoIds = Array.from({ length: 6 }, (_, index) => `Comm_vid-0${index}`)
+    for (const videoId of videoIds) {
+      await insertPublicVideo(videoId)
+      await insertIndexedChunks(videoId, [
+        { chunkIndex: 0, similarity: BELOW_VECTOR_MIN, text: '이번 영상에서 다룰 내용' },
+      ])
+    }
+
+    const candidates = await repository.findKeywordCandidates(
+      '감자탕 이번',
+      buildQueryTerms('감자탕 이번'),
+    )
+    expect(candidates).toHaveLength(videoIds.length)
+    expect(candidates.every(({ coverage }) => coverage === 0)).toBe(true)
+    expect((await service.getSearchResultList('감자탕 이번')).results).toEqual([])
+  })
+})
+
+describe('벡터 후보(거리 Top-N 뒤 하한)', () => {
+  it('공개 영상 청크 중 하한 이상을 가까운 순으로 최대 30개, 정확 계산과 같게 고른다', async () => {
+    await insertPublicVideo('Vect_vid-01')
+    // 하한 이상 38개(상한 30을 넘김)와 하한 미만 2개, 유사도가 모두 다르다
+    const similarities = Array.from({ length: 40 }, (_, index) => 0.999 - index * 0.004)
+    await insertIndexedChunks(
+      'Vect_vid-01',
+      similarities.map((similarity, chunkIndex) => ({ chunkIndex, similarity })),
+    )
+    const expected = similarities
+      .map((similarity, chunkIndex) => ({ similarity, chunkIndex }))
+      .filter(({ similarity }) => similarity >= 0.85)
+      .slice(0, 30)
+      .map(({ chunkIndex }) => chunkIndex)
+
+    const candidates = await repository.findVectorCandidates(QUERY_VECTOR, MODEL)
+
+    expect(candidates.map(({ chunkIndex }) => chunkIndex)).toEqual(expected)
+  })
+})
+
 /** 첫 축 성분이 similarity인 단위 벡터(질의 벡터와의 cosine = similarity) */
 function unitVector(similarity: number): number[] {
   const vector = new Array<number>(EMBEDDING_DIMENSIONS).fill(0)
@@ -208,7 +274,7 @@ function startMsOf(chunkIndex: number): number {
   return chunkIndex * 10_000
 }
 
-/** 영상 하나의 색인 기록과 청크(전사 청크 시각은 순번에서 정한다) */
+/** 영상 하나의 색인 기록과 청크·글자 검색 낱말(전사 청크 시각은 순번에서 정한다, 색인 교체와 같은 모양) */
 async function insertIndexedChunks(videoId: string, inputs: readonly ChunkInput[]): Promise<void> {
   await pool.query(
     `INSERT INTO search.video_index (video_id, transcript_revision_id, summary_revision_id, model_id, chunk_count, indexed_at)
@@ -217,19 +283,24 @@ async function insertIndexedChunks(videoId: string, inputs: readonly ChunkInput[
   )
   for (const { kind = 'transcript', chunkIndex, similarity, text, modelId = MODEL } of inputs) {
     const startMs = kind === 'transcript' ? startMsOf(chunkIndex) : null
-    await pool.query(
+    const chunkText = text ?? UNRELATED_TEXT
+    const { rows } = await pool.query<{ id: string }>(
       `INSERT INTO search.chunks (video_id, kind, chunk_index, start_ms, end_ms, text, token_count, embedding, model_id)
-       VALUES ($1, $2, $3, $4, $5, $6, 10, $7, $8)`,
+       VALUES ($1, $2, $3, $4, $5, $6, 10, $7, $8) RETURNING id`,
       [
         videoId,
         kind,
         chunkIndex,
         startMs,
         startMs === null ? null : startMs + 10_000,
-        text ?? UNRELATED_TEXT,
+        chunkText,
         JSON.stringify(unitVector(similarity)),
         modelId,
       ],
+    )
+    await pool.query(
+      'INSERT INTO search.chunk_terms (chunk_id, video_id, terms) VALUES ($1, $2, $3)',
+      [rows[0].id, videoId, toChunkTermsValue(chunkText)],
     )
   }
 }

@@ -78,7 +78,14 @@ describe('GET /search', () => {
     }
     findVectorCandidates.mockResolvedValue([{ ...candidate, chunkId: 7, text: '벡터 구간 글' }])
     findKeywordCandidates.mockResolvedValue([
-      { ...candidate, chunkId: 9, chunkIndex: 5, startMs: 125_000, text: '클로드 코드 사용법' },
+      {
+        ...candidate,
+        chunkId: 9,
+        chunkIndex: 5,
+        startMs: 125_000,
+        text: '클로드 코드 사용법',
+        coverage: 1,
+      },
     ])
     findCollectedVideos.mockResolvedValue(
       new Map([
@@ -115,7 +122,7 @@ describe('GET /search', () => {
       ],
     } satisfies SearchResponse)
     expect(embedderRequests).toEqual([{ kind: 'query', texts: ['클로드 코드'] }])
-    expect(findKeywordCandidates).toHaveBeenCalledWith('클로드 코드')
+    expect(findKeywordCandidates).toHaveBeenCalledWith('클로드 코드', expect.any(Array))
     expect(findVectorCandidates).toHaveBeenCalledWith(QUERY_EMBEDDING, MODEL)
   })
 
@@ -140,7 +147,7 @@ describe('GET /search', () => {
     const response = await requestSearch('클로드')
     expect(response.status).toBe(200)
     expect(await response.json()).toMatchObject({ mode: 'keyword', results: [] })
-    expect(findKeywordCandidates).toHaveBeenCalledWith('클로드')
+    expect(findKeywordCandidates).toHaveBeenCalledWith('클로드', expect.any(Array))
     expect(findVectorCandidates).not.toHaveBeenCalled()
   })
 

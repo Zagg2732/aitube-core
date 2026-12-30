@@ -6,6 +6,7 @@ import {
   type OnApplicationBootstrap,
 } from '@nestjs/common'
 import { DbWriteError } from '../../common/database/db-write.js'
+import { CatalogPublicVideoService } from '../catalog/catalog.service.js'
 import {
   PipelineSearchSourceService,
   PipelineSummaryService,
@@ -23,6 +24,7 @@ import {
 } from './domain/search-chunk.js'
 import {
   filterKeywordCandidates,
+  type KeywordCandidate,
   rankSearchResults,
   toSearchResultItems,
 } from './domain/search-result.js'
@@ -211,7 +213,8 @@ export class SearchTermsBackfillService {
 
 /**
  * 공개 하이브리드 검색(ROLE=api): 질의 벡터 Top-N과 2-gram 글자 Top-N을 RRF로 합쳐 영상 단위로 답한다.
- * 공개 피드에 보이는 영상만 후보가 된다. embedder가 실패하거나 시간 안에 답하지 않으면 글자 검색만으로 답한다(mode keyword).
+ * 공개 피드에 보이는 영상만 후보가 된다(공개 영상 ID를 요청마다 한 번 읽어 두 후보 조회에 넘긴다, 0개면 조회 없이 빈 결과).
+ * embedder가 실패하거나 시간 안에 답하지 않으면 글자 검색만으로 답한다(mode keyword).
  * 벡터 후보가 없으면 주제 밖 질의로 보고 글자 후보도 커버리지 컷오프로 거른다(filterKeywordCandidates)
  */
 @Injectable()
@@ -222,29 +225,45 @@ export class SearchService {
     private readonly repository: SearchRepository,
     private readonly embedder: EmbedderClient,
     private readonly summaries: PipelineSummaryService,
+    private readonly publicVideos: CatalogPublicVideoService,
   ) {}
 
   async getSearchResultList(query: string): Promise<SearchResponse> {
-    // 글자 후보 조회는 질의 임베딩을 기다리지 않는다(둘을 함께 시작해 한쪽 실패가 처리되지 않은 채 남지 않게 Promise.all)
-    const [keywordCandidates, queryEmbedding] = await Promise.all([
-      this.repository.findKeywordCandidates(query, buildQueryTerms(query)),
+    // 공개 영상 ID 읽기와 글자 후보 조회는 질의 임베딩을 기다리지 않는다(함께 시작해 한쪽 실패가 처리되지 않은 채 남지 않게 Promise.all).
+    // 공개 여부는 요청 시작 때 읽은 이 목록 기준이고, 요청 도중의 공개 해제는 다음 요청부터 반영된다
+    const [{ publicVideoIds, keywordCandidates }, queryEmbedding] = await Promise.all([
+      this.#findPublicKeywordCandidates(query),
       this.#embedQuery(query),
     ])
+    const mode = queryEmbedding === null ? 'keyword' : 'hybrid'
+    if (publicVideoIds.length === 0) return { query, mode, results: [] }
     const vectorCandidates =
       queryEmbedding === null
         ? null
-        : await this.repository.findVectorCandidates(queryEmbedding.embedding, queryEmbedding.model)
+        : await this.repository.findVectorCandidates(
+            queryEmbedding.embedding,
+            queryEmbedding.model,
+            publicVideoIds,
+          )
     const ranked = rankSearchResults(
       query,
       vectorCandidates ?? [],
       filterKeywordCandidates(keywordCandidates, vectorCandidates),
     )
     const videos = await this.summaries.findCollectedVideos(ranked.map(({ videoId }) => videoId))
-    return {
-      query,
-      mode: queryEmbedding === null ? 'keyword' : 'hybrid',
-      results: toSearchResultItems(ranked, videos),
-    }
+    return { query, mode, results: toSearchResultItems(ranked, videos) }
+  }
+
+  /** 공개 영상 ID를 읽고 그 영상들의 글자 후보를 고른다. 공개 영상이 없으면 글자 후보를 조회하지 않는다 */
+  async #findPublicKeywordCandidates(
+    query: string,
+  ): Promise<{ publicVideoIds: string[]; keywordCandidates: KeywordCandidate[] }> {
+    const publicVideoIds = await this.publicVideos.findPublicVideoIds()
+    const keywordCandidates =
+      publicVideoIds.length === 0
+        ? []
+        : await this.repository.findKeywordCandidates(query, buildQueryTerms(query), publicVideoIds)
+    return { publicVideoIds, keywordCandidates }
   }
 
   async #embedQuery(query: string): Promise<QueryEmbedding | null> {

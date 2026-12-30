@@ -56,7 +56,7 @@ export class CatalogModule {}
 })
 export class CatalogStatsSchedulerModule {}
 
-/** 공개 노출 조건(공개 영상 ID 서브쿼리). 검색(search)이 import한다 */
+/** 공개 노출 조건(공개 영상 ID 목록). 검색(search)이 import한다 */
 @Module({
   imports: [PipelineSummaryModule],
   providers: [CatalogPublicVideoService, PublicVideoIdsRepository],

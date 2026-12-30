@@ -258,14 +258,15 @@ export interface AdminJobListRequest {
  */
 /**
  * 공개 노출 조건(검색이 CatalogPublicVideoModule로 받는다). 공개 피드·상세와 같은 규칙(현재 승인 채널·대표 요약·공개 분류)의
- * 공개 영상 ID 서브쿼리를 내준다: 검색이 후보를 고르는 같은 SQL에 걸어 Top-N 전에 거른다
+ * 공개 영상 ID 목록을 실행해 내준다: 검색이 요청마다 한 번 읽어 두 후보 SQL에 배열 파라미터로 걸고 Top-N 전에 거른다
  */
 @Injectable()
 export class CatalogPublicVideoService {
   constructor(private readonly repository: PublicVideoIdsRepository) {}
 
-  buildPublicVideoIds() {
-    return this.repository.buildPublicVideoIds()
+  /** 지금 공개된 영상 ID(검색이 요청마다 한 번 읽어 후보 조회에 넘긴다) */
+  findPublicVideoIds(): Promise<string[]> {
+    return this.repository.findPublicVideoIds()
   }
 }
 

@@ -9,6 +9,7 @@ import { Test } from '@nestjs/testing'
 import pg from 'pg'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { AppModule } from '../../src/app.module.js'
+import { CatalogPublicVideoService } from '../../src/modules/catalog/catalog.service.js'
 import { DiscoveryService } from '../../src/modules/discovery/discovery.service.js'
 import {
   EmbedderClient,
@@ -55,6 +56,7 @@ const fetchQueryEmbedding = vi.fn<EmbedderClient['fetchQueryEmbedding']>()
 let app: INestApplication
 let service: SearchService
 let repository: SearchRepository
+let publicVideos: CatalogPublicVideoService
 let discoveryService: DiscoveryService
 
 beforeAll(async () => {
@@ -71,6 +73,7 @@ beforeAll(async () => {
   await app.init()
   service = app.get(SearchService)
   repository = app.get(SearchRepository)
+  publicVideos = app.get(CatalogPublicVideoService)
   discoveryService = app.get(DiscoveryService)
 })
 
@@ -234,6 +237,7 @@ describe('글자 후보(2-gram 낱말 표)와 무관 질의 컷오프', () => {
     const candidates = await repository.findKeywordCandidates(
       '감자탕 이번',
       buildQueryTerms('감자탕 이번'),
+      await publicVideos.findPublicVideoIds(),
     )
     expect(candidates).toHaveLength(videoIds.length)
     expect(candidates.every(({ coverage }) => coverage === 0)).toBe(true)
@@ -256,7 +260,11 @@ describe('벡터 후보(거리 Top-N 뒤 하한)', () => {
       .slice(0, 30)
       .map(({ chunkIndex }) => chunkIndex)
 
-    const candidates = await repository.findVectorCandidates(QUERY_VECTOR, MODEL)
+    const candidates = await repository.findVectorCandidates(
+      QUERY_VECTOR,
+      MODEL,
+      await publicVideos.findPublicVideoIds(),
+    )
 
     expect(candidates.map(({ chunkIndex }) => chunkIndex)).toEqual(expected)
   })

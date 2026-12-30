@@ -131,7 +131,7 @@ const CLASS_INJECTIONS: readonly ClassInjection[] = [
   [SearchService, 0, SearchRepository],
   [SearchService, 1, EmbedderClient],
   [SearchService, 2, PipelineSummaryService],
-  [SearchRepository, 1, CatalogPublicVideoService],
+  [SearchService, 3, CatalogPublicVideoService],
   [CatalogPublicVideoService, 0, PublicVideoIdsRepository],
   [PublicVideoIdsRepository, 1, PipelineSummaryService],
 ]

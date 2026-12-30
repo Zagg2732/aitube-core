@@ -1,10 +1,18 @@
 // 검색 후보 조회: 벡터(거리 Top-N을 HNSW로 고른 뒤 하한)와 글자(좁은 낱말 표 2-gram AND → idf 점수 → word_similarity 재정렬).
-// 공개 영상 조건을 같은 SQL에 걸어 Top-N 전에 거른다.
+// 공개 영상 ID 목록(요청마다 서비스가 한 번 읽는다)을 배열 파라미터 하나로 걸어 Top-N 전에 거른다.
 import { Inject, Injectable } from '@nestjs/common'
-import { and, asc, cosineDistance, eq, getTableName, inArray, sql } from 'drizzle-orm'
+import {
+  type AnyColumn,
+  and,
+  asc,
+  cosineDistance,
+  eq,
+  getTableName,
+  type SQL,
+  sql,
+} from 'drizzle-orm'
 import { type Database, DB } from '../../../common/database/database.module.js'
 import { dbWrite } from '../../../common/database/db-write.js'
-import { CatalogPublicVideoService } from '../../catalog/catalog.service.js'
 import {
   KEYWORD_COMMON_TERM_RATIO,
   KEYWORD_COVERAGE_STOP_RATIO,
@@ -45,17 +53,18 @@ const candidateFields = {
 
 @Injectable()
 export class SearchRepository {
-  constructor(
-    @Inject(DB) private readonly db: Database,
-    private readonly publicVideos: CatalogPublicVideoService,
-  ) {}
+  constructor(@Inject(DB) private readonly db: Database) {}
 
   /**
    * 질의 벡터와 cosine 유사도가 VECTOR_MIN_SIMILARITY 이상인 공개 영상 청크(가까운 순). 질의와 같은 모델로 만든 청크만 비교한다
    * (모델 교체 뒤 재색인이 끝나기 전의 옛 청크는 벡터 공간이 달라 글자 검색으로만 나온다).
    * 안쪽은 거리만으로 Top-N을 골라 HNSW 인덱스를 탈 수 있게 하고(하한·id 정렬을 안쪽에 두면 순차 스캔만 가능), 하한은 바깥에서 거른다
    */
-  findVectorCandidates(embedding: number[], modelId: string): Promise<SearchCandidate[]> {
+  findVectorCandidates(
+    embedding: number[],
+    modelId: string,
+    publicVideoIds: readonly string[],
+  ): Promise<SearchCandidate[]> {
     const distance = cosineDistance(chunks.embedding, embedding)
     return dbWrite(getTableName(chunks), '검색 벡터 후보 조회', () =>
       this.db.transaction(async (transaction) => {
@@ -65,12 +74,7 @@ export class SearchRepository {
         const nearest = transaction
           .select({ ...candidateFields, distance: sql<number>`${distance}`.as('distance') })
           .from(chunks)
-          .where(
-            and(
-              eq(chunks.modelId, modelId),
-              inArray(chunks.videoId, this.publicVideos.buildPublicVideoIds()),
-            ),
-          )
+          .where(and(eq(chunks.modelId, modelId), equalsAny(chunks.videoId, publicVideoIds)))
           .orderBy(distance)
           .limit(SEARCH_CANDIDATE_LIMIT)
           .as('nearest')
@@ -101,6 +105,7 @@ export class SearchRepository {
   async findKeywordCandidates(
     query: string,
     terms: readonly QueryTerm[],
+    publicVideoIds: readonly string[],
   ): Promise<KeywordCandidate[]> {
     const termRows = JSON.stringify(
       terms.map(({ lexemes, isPair }, index) => ({
@@ -151,7 +156,7 @@ export class SearchRepository {
           FROM covering
           JOIN ${chunkTerms} ON ${chunkTerms.terms} @@ covering.tsq
           WHERE covering.df > 0
-            AND ${inArray(chunkTerms.videoId, this.publicVideos.buildPublicVideoIds())}
+            AND ${equalsAny(chunkTerms.videoId, publicVideoIds)}
           GROUP BY ${chunkTerms.chunkId}
         ),
         top_hits AS (
@@ -180,4 +185,12 @@ export class SearchRepository {
       coverage: row.coverage,
     }))
   }
+}
+
+/**
+ * 컬럼 = ANY(배열 파라미터 하나). drizzle의 inArray는 값마다 바인드 파라미터를 하나씩 써서 공개 영상이 늘면 상한(65,535)에 닿는다.
+ * 값 목록이라 플래너가 행 수를 알고 인덱스(chunk_terms GIN, HNSW)를 고른다
+ */
+function equalsAny(column: AnyColumn, values: readonly string[]): SQL {
+  return sql`${column} = ANY(${sql.param(values)}::TEXT[])`
 }

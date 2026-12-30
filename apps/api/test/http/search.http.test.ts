@@ -1,5 +1,6 @@
 // GET /search 배선: q 검증 400, 요청 속도 제한(429 + Retry-After, 클라이언트 IP 헤더별 창), 임베딩 서비스 실패·시간 초과의
-// 글자 검색 대체(200 mode keyword), 정상 응답 계약. embedder는 가짜 HTTP 서버, 후보 조회는 가짜 저장소다(순위·공개 필터는 test/db).
+// 글자 검색 대체(200 mode keyword), 정상 응답 계약, 공개 영상 0개 빈 결과. embedder는 가짜 HTTP 서버, 후보 조회·공개 영상 ID는 가짜다
+// (순위·공개 필터는 test/db).
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import type { SearchResponse } from '@aitube/contracts'
@@ -7,6 +8,7 @@ import type { INestApplication } from '@nestjs/common'
 import { Test } from '@nestjs/testing'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { AppModule } from '../../src/app.module.js'
+import { CatalogPublicVideoService } from '../../src/modules/catalog/catalog.service.js'
 import { PipelineSummaryService } from '../../src/modules/pipeline/pipeline.service.js'
 import { SearchRepository } from '../../src/modules/search/repository/search.repository.js'
 import { EMBEDDING_DIMENSIONS } from '../../src/modules/search/schema/search.schema.js'
@@ -14,12 +16,14 @@ import { EMBEDDING_DIMENSIONS } from '../../src/modules/search/schema/search.sch
 type EmbedderMode = 'ok' | 'unavailable' | 'hang'
 
 const MODEL = 'synthetic/e5@aaaa:q8'
+const PUBLIC_VIDEO_IDS = ['Search_v-01', 'Search_v-02']
 const QUERY_EMBEDDING = Array.from({ length: EMBEDDING_DIMENSIONS }, (_, index) =>
   index === 0 ? 1 : 0,
 )
 const findVectorCandidates = vi.fn<SearchRepository['findVectorCandidates']>()
 const findKeywordCandidates = vi.fn<SearchRepository['findKeywordCandidates']>()
 const findCollectedVideos = vi.fn<PipelineSummaryService['findCollectedVideos']>()
+const findPublicVideoIds = vi.fn<CatalogPublicVideoService['findPublicVideoIds']>()
 
 let embedderMode: EmbedderMode = 'ok'
 let embedderRequests: unknown[] = []
@@ -43,6 +47,8 @@ beforeAll(async () => {
       .useValue({ findVectorCandidates, findKeywordCandidates })
       .overrideProvider(PipelineSummaryService)
       .useValue({ findCollectedVideos })
+      .overrideProvider(CatalogPublicVideoService)
+      .useValue({ findPublicVideoIds })
       .compile()
     app = moduleRef.createNestApplication({ logger: false })
   } finally {
@@ -60,6 +66,7 @@ beforeEach(() => {
   findVectorCandidates.mockReset().mockResolvedValue([])
   findKeywordCandidates.mockReset().mockResolvedValue([])
   findCollectedVideos.mockReset().mockResolvedValue(new Map())
+  findPublicVideoIds.mockReset().mockResolvedValue(PUBLIC_VIDEO_IDS)
 })
 
 afterAll(async () => {
@@ -122,8 +129,24 @@ describe('GET /search', () => {
       ],
     } satisfies SearchResponse)
     expect(embedderRequests).toEqual([{ kind: 'query', texts: ['클로드 코드'] }])
-    expect(findKeywordCandidates).toHaveBeenCalledWith('클로드 코드', expect.any(Array))
-    expect(findVectorCandidates).toHaveBeenCalledWith(QUERY_EMBEDDING, MODEL)
+    expect(findPublicVideoIds).toHaveBeenCalledTimes(1)
+    expect(findKeywordCandidates).toHaveBeenCalledWith(
+      '클로드 코드',
+      expect.any(Array),
+      PUBLIC_VIDEO_IDS,
+    )
+    expect(findVectorCandidates).toHaveBeenCalledWith(QUERY_EMBEDDING, MODEL, PUBLIC_VIDEO_IDS)
+  })
+
+  it('공개 영상이 없으면 후보를 조회하지 않고 빈 결과다', async () => {
+    findPublicVideoIds.mockResolvedValue([])
+
+    const response = await requestSearch('클로드')
+
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual({ query: '클로드', mode: 'hybrid', results: [] })
+    expect(findKeywordCandidates).not.toHaveBeenCalled()
+    expect(findVectorCandidates).not.toHaveBeenCalled()
   })
 
   it.each([
@@ -147,7 +170,11 @@ describe('GET /search', () => {
     const response = await requestSearch('클로드')
     expect(response.status).toBe(200)
     expect(await response.json()).toMatchObject({ mode: 'keyword', results: [] })
-    expect(findKeywordCandidates).toHaveBeenCalledWith('클로드', expect.any(Array))
+    expect(findKeywordCandidates).toHaveBeenCalledWith(
+      '클로드',
+      expect.any(Array),
+      PUBLIC_VIDEO_IDS,
+    )
     expect(findVectorCandidates).not.toHaveBeenCalled()
   })
 

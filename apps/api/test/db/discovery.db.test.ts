@@ -23,7 +23,7 @@ afterAll(async () => {
 })
 
 describe('discovery 스키마', () => {
-  it('discovery 스키마에 여덟 테이블(후보·영상·실행 기록·관리자 판정·채널 수집·수집 예약·수집 영상·정기 수집 회차)과 최근 영상 인덱스가 있다', async () => {
+  it('discovery 스키마에 아홉 테이블(후보·영상·실행 기록·관리자 판정·채널 수집·수집 예약·수집 영상·정기 수집 회차·옛 정기 수집 마지막 회차)과 최근 영상 인덱스가 있다', async () => {
     const tables = await pool.query(
       "SELECT table_name FROM information_schema.tables WHERE table_schema = 'discovery' ORDER BY table_name",
     )
@@ -34,6 +34,7 @@ describe('discovery 스키마', () => {
       'collected_videos',
       'collection_schedules',
       'human_labels',
+      'periodic_collection_rounds',
       'periodic_collection_schedule',
       'runs',
     ])
@@ -71,6 +72,17 @@ describe('discovery 스키마', () => {
     const input = { ...candidate('UC_fake_bad_decision'), decision: 'maybe' as 'pass' }
     await expect(db.insert(channelCandidates).values(input)).rejects.toMatchObject({
       cause: { code: '23514', constraint: 'channel_candidates_decision_check' },
+    })
+  })
+  it('정기 수집 회차는 상태별 칸을 지켜야 한다: missed 행에 결과 값 하나(quota_units)만 있어도 CHECK 위반으로 거절된다', async () => {
+    await expect(
+      pool.query(
+        `INSERT INTO discovery.periodic_collection_rounds (slot_at, state, quota_units)
+         VALUES ('2026-12-23T03:00:00Z', 'missed', 0)`,
+      ),
+    ).rejects.toMatchObject({
+      code: '23514',
+      constraint: 'periodic_collection_rounds_state_fields_check',
     })
   })
 })

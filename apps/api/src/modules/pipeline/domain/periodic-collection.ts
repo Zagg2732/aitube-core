@@ -44,6 +44,15 @@ export function findNextPeriodicSlot(now: Date): Date {
   return fromWallClock({ ...wall, day: wall.day + 1, hour: PERIODIC_COLLECTION_HOURS[0] })
 }
 
+/** after보다 늦고 before보다 이른 예정 시각(둘 다 제외), 이른 것부터. jobs가 꺼져 돌지 않고 지나간 회차를 찾는다 */
+export function listPeriodicSlotsBetween(after: Date, before: Date): Date[] {
+  const slots: Date[] = []
+  for (let slot = findNextPeriodicSlot(after); slot < before; slot = findNextPeriodicSlot(slot)) {
+    slots.push(slot)
+  }
+  return slots
+}
+
 function toWallClock(at: Date): WallClock {
   const { year, month, day, hour } = readWallParts(at)
   return { year, month, day, hour }

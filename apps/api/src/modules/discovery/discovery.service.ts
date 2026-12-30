@@ -81,6 +81,7 @@ import {
   type CollectionStart,
   type CollectionStartRejection,
   type FiredSchedule,
+  type PeriodicRoundResult,
   type RevokedCollection,
   type StartedCollection,
 } from './repository/channel-collection.repository.js'
@@ -103,6 +104,7 @@ export type {
   CollectionStart,
   CollectionStartRejection,
   FiredSchedule,
+  PeriodicRoundResult,
   RevokedCollection,
   StartedCollection,
 }
@@ -589,15 +591,16 @@ export class DiscoveryCollectionService {
   ) {}
 
   /**
-   * 채널 수집을 시작한다: 최신 판정이 승인이고 같은 채널 수집이 진행 중이 아닐 때만 running 행을 넣는다.
+   * 채널 수집을 시작한다: 최신 판정이 승인이고 같은 채널 수집이 진행 중이 아닐 때만 running 행을 넣는다(정기 수집은 회차 roundId를 잇는다).
    * 그 채널에서 COLLECTION_STALE_RUNNING_MS 넘게 끝나지 않은 수집은 먼저 interrupted로 끝낸다
    */
   startCollection(
     channelId: string,
     reason: ChannelCollectionReason,
+    roundId: number | null,
     now: Date,
   ): Promise<CollectionStart> {
-    return this.collections.startCollection(channelId, reason, now, staleBefore(now))
+    return this.collections.startCollection(channelId, reason, roundId, now, staleBefore(now))
   }
 
   /**
@@ -670,9 +673,23 @@ export class DiscoveryCollectionService {
     return this.collections.fireDueSchedule(now)
   }
 
-  /** 정기 수집 회차 slot을 맡는다(같은 예정 시각은 한 번만 true) */
-  claimPeriodicCollectionSlot(slot: Date): Promise<boolean> {
-    return this.collections.claimPeriodicCollectionSlot(slot)
+  /** 기록된 정기 수집 회차 중 가장 늦은 예정 시각(없으면 null: 첫 배포) */
+  findLatestPeriodicRoundSlot(): Promise<Date | null> {
+    return this.collections.findLatestPeriodicRoundSlot()
+  }
+
+  /** 정기 수집 회차 slot을 맡고(같은 예정 시각은 한 번만) 회차 ID, 이미 맡았으면 null. 놓친 예정 시각은 같은 트랜잭션에서 missed로 남긴다 */
+  claimPeriodicRound(
+    slot: Date,
+    missedSlots: readonly Date[],
+    plannedChannelCount: number,
+    now: Date,
+  ): Promise<number | null> {
+    return this.collections.claimPeriodicRound(slot, missedSlots, plannedChannelCount, now)
+  }
+
+  finishPeriodicRound(roundId: number, result: PeriodicRoundResult, now: Date): Promise<void> {
+    return this.collections.finishPeriodicRound(roundId, result, now)
   }
 
   /** 집은 예약이 시작한 수집(시작하지 않았으면 null → 건너뜀)을 기록한다 */

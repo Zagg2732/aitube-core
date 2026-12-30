@@ -9,6 +9,7 @@ import { drizzle } from 'drizzle-orm/node-postgres'
 import pg from 'pg'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { AppModule } from '../../src/app.module.js'
+import { YouTubeQuotaExceededError } from '../../src/common/youtube/youtube-list.client.js'
 import { YOUTUBE_CLIENT_FACTORY } from '../../src/modules/discovery/client/youtube-discovery.client.js'
 import {
   COLLECTION_SLEEP,
@@ -136,7 +137,9 @@ beforeEach(async () => {
   youtube.getVideos.mockClear()
   sleep.mockClear()
   await pool.query('TRUNCATE pipeline.dispatch_outbox, pipeline.jobs, pipeline.workers CASCADE')
-  await pool.query('TRUNCATE discovery.channel_candidates CASCADE')
+  await pool.query(
+    'TRUNCATE discovery.channel_candidates, discovery.periodic_collection_rounds CASCADE',
+  )
   await db.insert(channelCandidates).values(candidate())
 })
 
@@ -331,13 +334,8 @@ describe('채널 수집 기능(collectChannel, 수동 수집 진입점)', () => 
 })
 
 describe('정기 수집 회차(PipelinePeriodicCollectionService)', () => {
-  it('여러 회차를 놓쳤어도 가장 최근 예정 시각 한 회차만 돌고(동시에 불러도 한 번), 이미 돈 예정 시각은 다시 돌지 않는다', async () => {
+  it('첫 배포(회차 행 없음)는 놓친 회차를 채우지 않고, 가장 최근 예정 시각을 동시에 불러도 한 번만 맡아 결과를 기록하고 채널 수집을 회차에 잇는다', async () => {
     await review('approved')
-    const { rowCount } = await pool.query(
-      'UPDATE discovery.periodic_collection_schedule SET last_slot_at = $1',
-      [new Date(nowMs - 3 * 24 * 60 * 60_000)],
-    )
-    expect(rowCount).toBe(1)
 
     const rounds = await Promise.all([
       periodic.runDuePeriodicRound(),
@@ -348,12 +346,69 @@ describe('정기 수집 회차(PipelinePeriodicCollectionService)', () => {
     ])
     expect(await periodic.runDuePeriodicRound()).toBeNull()
 
-    const { rows } = await pool.query(
-      'SELECT last_slot_at FROM discovery.periodic_collection_schedule',
-    )
-    expect(rows).toEqual([{ last_slot_at: findLatestPeriodicSlot(clock.now()) }])
-    expect(await collectionRow()).toMatchObject({ reason: 'scheduled', state: 'collected' })
+    const [round, ...others] = await roundRows()
+    expect(others).toEqual([])
+    expect(round).toMatchObject({
+      slot_at: findLatestPeriodicSlot(clock.now()),
+      state: 'finished',
+      claimed_at: clock.now(),
+      finished_at: clock.now(),
+      planned_channel_count: 1,
+      stop_reason: 'completed',
+      collected_channel_count: 1,
+      failed_channel_count: 0,
+      skipped_channel_count: 0,
+      created_job_count: 3,
+      requeued_job_count: 0,
+      quota_units: 2,
+    })
+    expect(await collectionRow()).toMatchObject({
+      reason: 'scheduled',
+      state: 'collected',
+      round_id: round.id,
+    })
     expect(youtube.listUploadsPage).toHaveBeenCalledOnce()
+  })
+
+  it('마지막 회차 행과 이번 회차 사이의 예정 시각을 missed로 채우고, 맡은 뒤 끝나지 않은 앞 회차는 claimed로 남는다', async () => {
+    await review('approved')
+    const slot = findLatestPeriodicSlot(clock.now())
+    const dayBefore = new Date(slot.getTime() - 24 * 60 * 60_000)
+    await pool.query(
+      `INSERT INTO discovery.periodic_collection_rounds (slot_at, state, claimed_at, planned_channel_count)
+       VALUES ($1, 'claimed', $1, 1)`,
+      [dayBefore],
+    )
+
+    await periodic.runDuePeriodicRound()
+
+    const rows = await roundRows()
+    expect(rows.map((row) => row.state)).toEqual([
+      'claimed',
+      ...Array(5).fill('missed'),
+      'finished',
+    ])
+    expect(rows.at(-1)?.slot_at).toEqual(slot)
+    expect(rows.slice(1, -1)).toEqual(
+      Array(5).fill(expect.objectContaining({ claimed_at: null, planned_channel_count: null })),
+    )
+  })
+
+  it('YouTube 할당량 초과로 멈춘 회차는 종료 사유 quota_exceeded로 끝난다', async () => {
+    await review('approved')
+    youtube.failWith = new YouTubeQuotaExceededError('합성 할당량 초과')
+
+    expect(await periodic.runDuePeriodicRound()).toMatchObject({ isStoppedByQuota: true })
+
+    expect(await roundRows()).toEqual([
+      expect.objectContaining({
+        state: 'finished',
+        stop_reason: 'quota_exceeded',
+        collected_channel_count: 0,
+        failed_channel_count: 1,
+        quota_units: 0,
+      }),
+    ])
   })
 })
 
@@ -502,6 +557,14 @@ async function scheduleRow() {
     'SELECT * FROM discovery.collection_schedules ORDER BY id DESC LIMIT 1',
   )
   return rows[0]
+}
+
+/** 정기 수집 회차 행(예정 시각 순) */
+async function roundRows() {
+  const { rows } = await pool.query(
+    'SELECT * FROM discovery.periodic_collection_rounds ORDER BY slot_at',
+  )
+  return rows
 }
 
 async function collectionRow() {

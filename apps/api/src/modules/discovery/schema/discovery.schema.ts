@@ -31,6 +31,10 @@ import {
   COLLECTION_SCHEDULE_STATES,
   type CollectionRunState,
   type CollectionScheduleState,
+  PERIODIC_ROUND_STATES,
+  PERIODIC_ROUND_STOP_REASONS,
+  type PeriodicRoundState,
+  type PeriodicRoundStopReason,
 } from '../domain/channel-collection.js'
 import {
   HUMAN_REVIEW_REASON_CODES,
@@ -312,9 +316,12 @@ export const channelCollections = discoverySchema.table(
     quotaUnits: integer('quota_units'),
     revokedAt: timestamptz('revoked_at'),
     revocationHandledAt: timestamptz('revocation_handled_at'),
+    /** 정기 수집 회차(reason scheduled만). 이 열이 생기기 전의 정기 수집 행은 NULL */
+    roundId: bigint('round_id', { mode: 'number' }).references(() => periodicCollectionRounds.id),
   },
   (table) => [
     index('channel_collections_channel_idx').on(table.channelId),
+    index('channel_collections_round_idx').on(table.roundId),
     uniqueIndex('channel_collections_running_idx')
       .on(table.channelId)
       .where(sql`${table.state} = 'running'`),
@@ -345,12 +352,16 @@ export const channelCollections = discoverySchema.table(
       'channel_collections_revocation_check',
       sql`${table.revocationHandledAt} IS NULL OR ${table.revokedAt} IS NOT NULL`,
     ),
+    check(
+      'channel_collections_round_check',
+      sql`${table.roundId} IS NULL OR ${table.reason} = 'scheduled'`,
+    ),
   ],
 )
 
 /**
- * 승인 채널 정기 수집의 마지막 회차(단일 행 id = 1). ROLE=jobs 정기 수집 실행기가 회차를 시작하기 전에
- * last_slot_at을 그 예정 시각으로 조건부 갱신해(더 이른 값일 때만) 같은 예정 시각을 프로세스·재시작에 걸쳐 한 번만 돌린다.
+ * 승인 채널 정기 수집의 마지막 회차(단일 행 id = 1). RPT-1a부터 쓰지 않는다(회차는 periodic_collection_rounds).
+ * 배포 중 남은 옛 jobs 프로세스가 쓰므로 바로 지우지 않는다(삭제는 백로그).
  */
 export const periodicCollectionSchedule = discoverySchema.table(
   'periodic_collection_schedule',
@@ -360,6 +371,60 @@ export const periodicCollectionSchedule = discoverySchema.table(
     lastSlotAt: timestamptz('last_slot_at'),
   },
   (table) => [check('periodic_collection_schedule_singleton_check', sql`${table.id} = 1`)],
+)
+
+/**
+ * 승인 채널 정기 수집 회차(예정 시각마다 한 행). ROLE=jobs 정기 수집 실행기가 회차를 맡을 때 claimed로 넣고(slot_at UNIQUE라
+ * 프로세스·재시작에 걸쳐 한 번만), 끝나면 결과 수와 종료 사유로 finished를 쓴다. 맡을 때 마지막 회차 행과 이번 회차 사이의
+ * 예정 시각은 missed로 함께 넣는다. 맡은 뒤 프로세스가 죽으면 claimed로 남는다(중단 판정은 claimed_at으로 읽는 쪽이 한다).
+ */
+export const periodicCollectionRounds = discoverySchema.table(
+  'periodic_collection_rounds',
+  {
+    id: bigint('id', { mode: 'number' }).primaryKey().generatedAlwaysAsIdentity(),
+    /** 예정 시각(Asia/Seoul 정각) */
+    slotAt: timestamptz('slot_at').notNull(),
+    state: text('state').$type<PeriodicRoundState>().notNull(),
+    /** 맡은 시각(서버 시계). missed만 NULL */
+    claimedAt: timestamptz('claimed_at'),
+    /** 맡을 때 읽은 승인 채널 수. missed만 NULL */
+    plannedChannelCount: integer('planned_channel_count'),
+    finishedAt: timestamptz('finished_at'),
+    stopReason: text('stop_reason').$type<PeriodicRoundStopReason>(),
+    /** 결과 수(finished만): 완료·실패·건너뜀 채널, 새 잡·재대기 잡, 완료 채널 기준 추정 쿼터 */
+    collectedChannelCount: integer('collected_channel_count'),
+    failedChannelCount: integer('failed_channel_count'),
+    skippedChannelCount: integer('skipped_channel_count'),
+    createdJobCount: integer('created_job_count'),
+    requeuedJobCount: integer('requeued_job_count'),
+    quotaUnits: integer('quota_units'),
+  },
+  (table) => [
+    uniqueIndex('periodic_collection_rounds_slot_idx').on(table.slotAt),
+    check(
+      'periodic_collection_rounds_state_check',
+      sql`${table.state} IN (${inList(PERIODIC_ROUND_STATES)})`,
+    ),
+    check(
+      'periodic_collection_rounds_stop_reason_check',
+      sql`${table.stopReason} IS NULL OR ${table.stopReason} IN (${inList(PERIODIC_ROUND_STOP_REASONS)})`,
+    ),
+    check(
+      'periodic_collection_rounds_counts_check',
+      sql`${table.plannedChannelCount} >= 0 AND ${table.collectedChannelCount} >= 0
+        AND ${table.failedChannelCount} >= 0 AND ${table.skippedChannelCount} >= 0
+        AND ${table.createdJobCount} >= 0 AND ${table.requeuedJobCount} >= 0 AND ${table.quotaUnits} >= 0`,
+    ),
+    // missed만 맡은 시각·계획 수가 없다. finished는 끝난 시각·종료 사유·결과 수 7개가 모두 있고, 그 밖(claimed·missed)은 모두 없다
+    check(
+      'periodic_collection_rounds_state_fields_check',
+      sql`(${table.state} = 'missed') = (${table.claimedAt} IS NULL)
+        AND (${table.claimedAt} IS NULL) = (${table.plannedChannelCount} IS NULL)
+        AND num_nonnulls(${table.finishedAt}, ${table.stopReason}, ${table.collectedChannelCount},
+          ${table.failedChannelCount}, ${table.skippedChannelCount}, ${table.createdJobCount},
+          ${table.requeuedJobCount}, ${table.quotaUnits}) = CASE WHEN ${table.state} = 'finished' THEN 8 ELSE 0 END`,
+    ),
+  ],
 )
 
 /**

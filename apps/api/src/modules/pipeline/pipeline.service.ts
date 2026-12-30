@@ -72,6 +72,7 @@ import {
   type CollectionStartRejection,
   DiscoveryCollectionService,
   DiscoveryVideoService,
+  type PeriodicRoundResult,
 } from '../discovery/discovery.service.js'
 import {
   type DispatchJobState,
@@ -96,7 +97,11 @@ import {
   LEASE_CLOCK,
   WORKER_ID_PATTERN,
 } from './domain/lease.js'
-import { findLatestPeriodicSlot, findNextPeriodicSlot } from './domain/periodic-collection.js'
+import {
+  findLatestPeriodicSlot,
+  findNextPeriodicSlot,
+  listPeriodicSlotsBetween,
+} from './domain/periodic-collection.js'
 import { decideOrphan } from './domain/reconcile.js'
 import { findTranscriptRepetition } from './domain/transcript-repetition.js'
 import { chooseRevisionGeneration } from './domain/video-result.js'
@@ -675,11 +680,18 @@ export class PipelineChannelCollectionService {
     return { items }
   }
 
+  /** roundId: 정기 수집(reason scheduled)이면 그 회차 ID, 아니면 null */
   async collectChannel(
     channelId: string,
     reason: ChannelCollectionReason,
+    roundId: number | null = null,
   ): Promise<ChannelCollectionOutcome> {
-    const start = await this.collections.startCollection(channelId, reason, this.clock.now())
+    const start = await this.collections.startCollection(
+      channelId,
+      reason,
+      roundId,
+      this.clock.now(),
+    )
     if ('rejected' in start) return { status: start.rejected }
     const collection = start.started
     const context = `채널 수집 ${collection.id}(${reason}) 채널 ${channelId}`
@@ -827,9 +839,10 @@ export class PipelineCollectionSchedulerService
 /**
  * 승인 채널 정기 수집 실행기(jobs 역할에서만 PipelineCollectionSchedulerModule이 등록한다). 수명주기는 승인 예약 실행기와 같다.
  * 예정 시각(domain/periodic-collection.ts, Asia/Seoul 하루 6회)마다 한 회차를 돈다. 확인할 때(기동 포함) 승인 채널 목록을 먼저 읽고,
- * 가장 최근에 지난 예정 시각을 discovery에 맡긴다(마지막 회차가 그보다 이를 때만, 조건부 갱신이라 재시작·여러 프로세스에서도 한 번).
- * 맡았으면 돈다. 여러 회차를 놓쳤어도 가장 최근 하나만 돈다. 회차가 다음 예정 시각을 넘겨 끝나면 기다리지 않고 바로 다시 확인한다.
- * 회차를 맡은 뒤 프로세스가 죽으면 그 회차는 다시 돌지 않는다(다음 예정 시각에).
+ * 가장 최근에 지난 예정 시각을 discovery에 맡긴다(회차 행을 넣는다: slot_at UNIQUE라 재시작해도 같은 예정 시각은 한 번).
+ * 맡았으면 돈다. 여러 회차를 놓쳤어도 가장 최근 하나만 돌고, 그사이 예정 시각은 맡을 때 missed 행으로 남긴다. 끝나면 결과 수를
+ * 회차 행에 쓴다. 회차가 다음 예정 시각을 넘겨 끝나면 기다리지 않고 바로 다시 확인한다.
+ * 회차를 맡은 뒤 프로세스가 죽으면 그 회차는 claimed로 남고 다시 돌지 않는다(다음 예정 시각에).
  * 한 회차 = 현재 승인 채널마다 채널 수집 기능(reason scheduled)을 차례로 부른다. 채널 실패(반환된 실패나 기록 단계 DB 예외)는
  * 세고 다음 채널로, YouTube 할당량 초과면 회차의 나머지를 멈춘다. 같은 채널 수집 중이면 채널 수집 기능이 busy로 건너뛴다.
  * 맡기 전 확인 실패(DB 장애)는 회차를 쓰지 않고 로그만 남겨 PERIODIC_RETRY_MS 뒤 다시 확인한다.
@@ -862,13 +875,27 @@ export class PipelinePeriodicCollectionService
 
   /**
    * 가장 최근에 지난 예정 시각을 아직 돌리지 않았으면 그 회차를 돈다. 돌린 회차 결과, 아니면 null.
-   * 승인 채널 목록을 읽은 뒤에 회차를 맡는다(목록 읽기가 실패하면 회차를 쓰지 않고 던진다)
+   * 승인 채널 목록을 읽은 뒤에 회차를 맡는다(목록 읽기가 실패하면 회차를 쓰지 않고 던진다). 마지막 회차 행과 이번 회차 사이의
+   * 예정 시각은 맡을 때 missed로 남긴다(행이 하나도 없는 첫 배포는 남기지 않는다). 끝나면 결과 수를 회차에 기록한다
    */
   async runDuePeriodicRound(): Promise<PeriodicRoundCount | null> {
     const slot = findLatestPeriodicSlot(this.clock.now())
     const channelIds = await this.channelCollection.listApprovedChannelIds()
-    if (!(await this.collections.claimPeriodicCollectionSlot(slot))) return null
-    const count = await this.#collectChannels(channelIds)
+    const latestSlot = await this.collections.findLatestPeriodicRoundSlot()
+    const missedSlots = latestSlot === null ? [] : listPeriodicSlotsBetween(latestSlot, slot)
+    const roundId = await this.collections.claimPeriodicRound(
+      slot,
+      missedSlots,
+      channelIds.length,
+      this.clock.now(),
+    )
+    if (roundId === null) return null
+    const count = await this.#collectChannels(roundId, channelIds)
+    await this.collections.finishPeriodicRound(
+      roundId,
+      toPeriodicRoundResult(count),
+      this.clock.now(),
+    )
     const stop = count.isStoppedByQuota ? ', YouTube 할당량 초과로 남은 채널 중단' : ''
     this.#logger.log(
       `정기 수집 회차 ${slot.toISOString()}: 완료 ${count.collected}·실패 ${count.failed}·건너뜀 ${count.skipped}채널, 새 잡 ${count.createdJobs}·재대기 ${count.requeuedJobs}, 쿼터(완료 채널 기준 추정) ${count.quotaUnits}${stop}`,
@@ -876,7 +903,10 @@ export class PipelinePeriodicCollectionService
     return count
   }
 
-  async #collectChannels(channelIds: readonly string[]): Promise<PeriodicRoundCount> {
+  async #collectChannels(
+    roundId: number,
+    channelIds: readonly string[],
+  ): Promise<PeriodicRoundCount> {
     const count: PeriodicRoundCount = {
       collected: 0,
       failed: 0,
@@ -887,7 +917,7 @@ export class PipelinePeriodicCollectionService
       isStoppedByQuota: false,
     }
     for (const [index, channelId] of channelIds.entries()) {
-      const outcome = await this.#collectChannel(channelId)
+      const outcome = await this.#collectChannel(roundId, channelId)
       if (outcome.status === 'collected') {
         count.collected += 1
         count.createdJobs += outcome.jobs.created
@@ -909,10 +939,11 @@ export class PipelinePeriodicCollectionService
 
   /** 채널 하나를 수집한다. 채널 수집 기능이 던지면(수집 시작·실패 기록의 DB 오류) 로그를 남기고 error로 돌려준다 */
   async #collectChannel(
+    roundId: number,
     channelId: string,
   ): Promise<ChannelCollectionOutcome | { status: 'error' }> {
     try {
-      return await this.channelCollection.collectChannel(channelId, 'scheduled')
+      return await this.channelCollection.collectChannel(channelId, 'scheduled', roundId)
     } catch (error) {
       this.#logger.warn(`정기 수집 채널 ${channelId} 실패: ${formatRelayFailure(error)}`)
       return { status: 'error' }
@@ -1579,4 +1610,16 @@ function describeFollowUp(
   }
   const followUp = kind === 'transcribe' ? 'summarize' : 'classify'
   return isFollowUpQueued ? ` 후속 ${followUp} 대기` : ` 후속 ${followUp} 진행 중이라 그대로`
+}
+
+function toPeriodicRoundResult(count: PeriodicRoundCount): PeriodicRoundResult {
+  return {
+    stopReason: count.isStoppedByQuota ? 'quota_exceeded' : 'completed',
+    collectedChannelCount: count.collected,
+    failedChannelCount: count.failed,
+    skippedChannelCount: count.skipped,
+    createdJobCount: count.createdJobs,
+    requeuedJobCount: count.requeuedJobs,
+    quotaUnits: count.quotaUnits,
+  }
 }

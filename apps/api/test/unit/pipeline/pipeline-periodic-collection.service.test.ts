@@ -1,8 +1,8 @@
 // PipelinePeriodicCollectionService(승인 채널 정기 수집 실행기) 단위 테스트. 실제 PipelineCollectionSchedulerModule 배선에서
 // 채널 수집 기능·discovery 수집 서비스·시계만 가짜로 바꾼다(DB 접속 없음). 도메인에 없는 흐름 결정만 본다:
-// 회차를 맡지 못하면 수집하지 않음, 승인 목록을 읽지 못하면 회차를 맡지 않음, 승인 채널마다 reason scheduled로 부름,
+// 회차를 맡지 못하면 수집하지 않음, 승인 목록을 읽지 못하면 회차를 맡지 않음, 승인 채널마다 reason scheduled·회차 ID로 부름,
 // 채널 하나가 던져도 다음 채널로, 할당량 초과면 남은 채널을 부르지 않음, 회차가 다음 예정 시각을 넘겨 끝나면 그 시각을 바로 맡음.
-// 예정 시각 계산은 periodic-collection.test.ts, 회차 맡기(조건부 갱신·동시 호출)는 test/db/channel-collection.db.test.ts.
+// 예정 시각 계산은 periodic-collection.test.ts, 회차 맡기·missed 채움·결과 기록은 test/db/channel-collection.db.test.ts.
 import { Test, type TestingModule } from '@nestjs/testing'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DatabaseModule } from '../../../src/common/database/database.module.js'
@@ -22,7 +22,12 @@ const MINUTE_MS = 60_000
 const CHANNELS = ['UC_periodic_a', 'UC_periodic_b', 'UC_periodic_c']
 
 const channelCollection = { listApprovedChannelIds: vi.fn(), collectChannel: vi.fn() }
-const collections = { claimPeriodicCollectionSlot: vi.fn() }
+const ROUND_ID = 7
+const collections = {
+  findLatestPeriodicRoundSlot: vi.fn(),
+  claimPeriodicRound: vi.fn(),
+  finishPeriodicRound: vi.fn(),
+}
 
 let moduleRef: TestingModule | undefined
 let service: PipelinePeriodicCollectionService
@@ -32,6 +37,7 @@ beforeEach(async () => {
   vi.resetAllMocks()
   nowMs = NOW.getTime()
   channelCollection.listApprovedChannelIds.mockResolvedValue(CHANNELS)
+  collections.findLatestPeriodicRoundSlot.mockResolvedValue(null)
   moduleRef = await Test.createTestingModule({
     imports: [DatabaseModule, MongoModule, PipelineCollectionSchedulerModule],
   })
@@ -53,20 +59,21 @@ afterEach(async () => {
 
 describe('정기 수집 회차(runDuePeriodicRound)', () => {
   it('가장 최근 예정 시각을 맡지 못하면(이미 돈 회차) 채널을 수집하지 않는다', async () => {
-    collections.claimPeriodicCollectionSlot.mockResolvedValue(false)
+    collections.claimPeriodicRound.mockResolvedValue(null)
     expect(await service.runDuePeriodicRound()).toBeNull()
-    expect(collections.claimPeriodicCollectionSlot).toHaveBeenCalledWith(SLOT)
+    expect(collections.claimPeriodicRound).toHaveBeenCalledWith(SLOT, [], CHANNELS.length, NOW)
     expect(channelCollection.collectChannel).not.toHaveBeenCalled()
+    expect(collections.finishPeriodicRound).not.toHaveBeenCalled()
   })
 
   it('승인 채널 목록을 읽지 못하면 회차를 맡지 않고 던진다(다음 확인에서 같은 예정 시각을 다시 맡을 수 있다)', async () => {
     channelCollection.listApprovedChannelIds.mockRejectedValue(new Error('합성 DB 오류'))
     await expect(service.runDuePeriodicRound()).rejects.toThrow('합성 DB 오류')
-    expect(collections.claimPeriodicCollectionSlot).not.toHaveBeenCalled()
+    expect(collections.claimPeriodicRound).not.toHaveBeenCalled()
   })
 
-  it('승인 채널마다 reason scheduled로 수집하고, 채널 실패·건너뜀은 다음 채널로 넘어간다', async () => {
-    collections.claimPeriodicCollectionSlot.mockResolvedValue(true)
+  it('승인 채널마다 reason scheduled·회차 ID로 수집하고, 채널 실패·건너뜀은 다음 채널로 넘어간다', async () => {
+    collections.claimPeriodicRound.mockResolvedValue(ROUND_ID)
     channelCollection.collectChannel
       .mockResolvedValueOnce(collected(2, 2))
       .mockResolvedValueOnce(failed('youtube_api_error'))
@@ -82,12 +89,12 @@ describe('정기 수집 회차(runDuePeriodicRound)', () => {
       isStoppedByQuota: false,
     })
     expect(channelCollection.collectChannel.mock.calls).toEqual(
-      CHANNELS.map((channelId) => [channelId, 'scheduled']),
+      CHANNELS.map((channelId) => [channelId, 'scheduled', ROUND_ID]),
     )
   })
 
   it('할당량 초과로 실패하면 회차의 남은 채널은 부르지 않고 건너뜀으로 센다', async () => {
-    collections.claimPeriodicCollectionSlot.mockResolvedValue(true)
+    collections.claimPeriodicRound.mockResolvedValue(ROUND_ID)
     channelCollection.collectChannel.mockResolvedValueOnce(failed('quota_exceeded'))
 
     expect(await service.runDuePeriodicRound()).toMatchObject({
@@ -99,7 +106,7 @@ describe('정기 수집 회차(runDuePeriodicRound)', () => {
   })
 
   it('채널 하나의 수집 기능이 던져도(기록 DB 오류) 실패로 세고 다음 채널을 수집한다', async () => {
-    collections.claimPeriodicCollectionSlot.mockResolvedValue(true)
+    collections.claimPeriodicRound.mockResolvedValue(ROUND_ID)
     channelCollection.collectChannel
       .mockRejectedValueOnce(new Error('합성 DB 오류'))
       .mockResolvedValue(collected(1, 1))
@@ -113,7 +120,7 @@ describe('정기 수집 확인 일정', () => {
   it('회차가 다음 예정 시각을 넘겨 끝나면 기다리지 않고 그 예정 시각을 바로 맡는다', async () => {
     vi.useFakeTimers()
     // 13:10에 12:00 회차를 시작해 15:05에 끝난다 → 15:00 회차를 바로 맡는다
-    collections.claimPeriodicCollectionSlot.mockResolvedValueOnce(true).mockResolvedValue(false)
+    collections.claimPeriodicRound.mockResolvedValueOnce(ROUND_ID).mockResolvedValue(null)
     channelCollection.listApprovedChannelIds.mockResolvedValue([CHANNELS[0]])
     channelCollection.collectChannel.mockImplementationOnce(async () => {
       nowMs += 115 * MINUTE_MS
@@ -123,9 +130,9 @@ describe('정기 수집 확인 일정', () => {
     service.onApplicationBootstrap()
     await vi.advanceTimersByTimeAsync(1)
 
-    expect(collections.claimPeriodicCollectionSlot.mock.calls).toEqual([
-      [SLOT],
-      [new Date('2026-12-23T15:00:00+09:00')],
+    expect(collections.claimPeriodicRound.mock.calls.map(([slot]) => slot)).toEqual([
+      SLOT,
+      new Date('2026-12-23T15:00:00+09:00'),
     ])
   })
 })

@@ -599,7 +599,7 @@ describe('관리자 판정 이력(discovery.human_labels)', () => {
     )
     await repository.addHumanLabel(label())
     const collections = new ChannelCollectionRepository(db)
-    const collection = await collections.startCollection(channelId, 'manual', T2, T1)
+    const collection = await collections.startCollection(channelId, 'manual', null, T2, T1)
     if (!('started' in collection)) throw new Error('합성 채널 수집을 시작하지 못했습니다')
     await collections.saveCollectedVideos(
       collection.started,

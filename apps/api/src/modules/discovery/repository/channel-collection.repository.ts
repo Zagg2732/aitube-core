@@ -1,32 +1,19 @@
 // 채널 수집 실행(discovery.channel_collections)·승인 예약(discovery.collection_schedules)·수집 영상(discovery.collected_videos)·
-// 정기 수집 회차(discovery.periodic_collection_schedule)
+// 정기 수집 회차(discovery.periodic_collection_rounds)
 // Postgres 리포지토리. 예약 생성·건너뜀과 승인 취소 표시는 판정 저장 트랜잭션(discovery.repository.ts addHumanLabel)이 쓴다.
 import type { ChannelCollectionFailureCode, ChannelCollectionReason } from '@aitube/contracts'
 import { Inject, Injectable } from '@nestjs/common'
-import {
-  and,
-  asc,
-  desc,
-  eq,
-  getTableName,
-  isNotNull,
-  isNull,
-  lt,
-  lte,
-  ne,
-  or,
-  sql,
-} from 'drizzle-orm'
+import { and, asc, desc, eq, getTableName, isNotNull, isNull, lte, ne, sql } from 'drizzle-orm'
 import { type Database, DB } from '../../../common/database/database.module.js'
 import { dbWrite } from '../../../common/database/db-write.js'
-import type { SelectedVideo } from '../domain/channel-collection.js'
+import type { PeriodicRoundStopReason, SelectedVideo } from '../domain/channel-collection.js'
 import {
   channelCandidates,
   channelCollections,
   collectedVideos,
   collectionSchedules,
   humanLabels,
-  periodicCollectionSchedule,
+  periodicCollectionRounds,
 } from '../schema/discovery.schema.js'
 
 type Transaction = Parameters<Parameters<Database['transaction']>[0]>[0]
@@ -58,6 +45,17 @@ export interface CollectionSuccess {
   retryCount: number
 }
 
+/** 끝난 정기 수집 회차의 기록 값 */
+export interface PeriodicRoundResult {
+  stopReason: PeriodicRoundStopReason
+  collectedChannelCount: number
+  failedChannelCount: number
+  skippedChannelCount: number
+  createdJobCount: number
+  requeuedJobCount: number
+  quotaUnits: number
+}
+
 /** 승인 취소 표시가 있고 아직 처리하지 않은 수집. 그사이 재승인됐으면 isApprovedAgain */
 export interface RevokedCollection {
   id: number
@@ -83,6 +81,7 @@ export class ChannelCollectionRepository {
   startCollection(
     channelId: string,
     reason: ChannelCollectionReason,
+    roundId: number | null,
     now: Date,
     staleBefore: Date,
   ): Promise<CollectionStart> {
@@ -116,7 +115,7 @@ export class ChannelCollectionRepository {
 
         const [inserted] = await tx
           .insert(channelCollections)
-          .values({ channelId, reason, approvalLabelId: latest.id, startedAt: now })
+          .values({ channelId, reason, roundId, approvalLabelId: latest.id, startedAt: now })
           .returning({ id: channelCollections.id })
         return { started: { id: inserted.id, channelId, playlistId: candidate.playlistId } }
       }),
@@ -212,23 +211,69 @@ export class ChannelCollectionRepository {
     )
   }
 
+  /** 기록된 정기 수집 회차(missed 포함) 중 가장 늦은 예정 시각. 행이 없으면 null */
+  findLatestPeriodicRoundSlot(): Promise<Date | null> {
+    return dbWrite(
+      getTableName(periodicCollectionRounds),
+      '정기 수집 마지막 회차 조회',
+      async () => {
+        const [latest] = await this.#db
+          .select({ slotAt: periodicCollectionRounds.slotAt })
+          .from(periodicCollectionRounds)
+          .orderBy(desc(periodicCollectionRounds.slotAt))
+          .limit(1)
+        return latest?.slotAt ?? null
+      },
+    )
+  }
+
   /**
-   * 정기 수집 회차를 맡는다: 마지막 회차가 slot보다 이르면(또는 없으면) slot으로 바꾸고 true.
-   * 조건부 UPDATE 한 문장이라 동시에 부른 프로세스 중 하나만 true다(나중 쪽은 커밋된 값을 다시 보고 갱신하지 않는다)
+   * 정기 수집 회차를 맡는다: slot 행을 claimed로 넣고 그 ID, 이미 행이 있으면(맡았거나 지나간 회차) null.
+   * slot_at UNIQUE라 동시에 부른 프로세스 중 하나만 넣는다. 같은 트랜잭션에서 missedSlots를 missed로 넣는다
+   * (그사이 다른 프로세스가 넣은 예정 시각은 건너뛴다). 맡지 못하면 아무것도 넣지 않는다
    */
-  claimPeriodicCollectionSlot(slot: Date): Promise<boolean> {
-    return dbWrite(getTableName(periodicCollectionSchedule), '정기 수집 회차 맡기', async () => {
-      const claimed = await this.#db
-        .update(periodicCollectionSchedule)
-        .set({ lastSlotAt: slot })
+  claimPeriodicRound(
+    slot: Date,
+    missedSlots: readonly Date[],
+    plannedChannelCount: number,
+    claimedAt: Date,
+  ): Promise<number | null> {
+    const missedRows = missedSlots.map((slotAt) => ({ slotAt, state: 'missed' as const }))
+    return dbWrite(getTableName(periodicCollectionRounds), '정기 수집 회차 맡기', () =>
+      this.#db.transaction(async (tx) => {
+        const [claimed] = await tx
+          .insert(periodicCollectionRounds)
+          .values({ slotAt: slot, state: 'claimed', claimedAt, plannedChannelCount })
+          .onConflictDoNothing({ target: periodicCollectionRounds.slotAt })
+          .returning({ id: periodicCollectionRounds.id })
+        if (!claimed) return null
+        if (missedRows.length > 0) {
+          await tx
+            .insert(periodicCollectionRounds)
+            .values(missedRows)
+            .onConflictDoNothing({ target: periodicCollectionRounds.slotAt })
+        }
+        return claimed.id
+      }),
+    )
+  }
+
+  /** 맡은 정기 수집 회차를 결과 수·종료 사유와 함께 finished로 끝낸다 */
+  finishPeriodicRound(
+    roundId: number,
+    result: PeriodicRoundResult,
+    finishedAt: Date,
+  ): Promise<void> {
+    return dbWrite(getTableName(periodicCollectionRounds), '정기 수집 회차 기록', async () => {
+      await this.#db
+        .update(periodicCollectionRounds)
+        .set({ ...result, state: 'finished', finishedAt })
         .where(
-          or(
-            isNull(periodicCollectionSchedule.lastSlotAt),
-            lt(periodicCollectionSchedule.lastSlotAt, slot),
+          and(
+            eq(periodicCollectionRounds.id, roundId),
+            eq(periodicCollectionRounds.state, 'claimed'),
           ),
         )
-        .returning({ id: periodicCollectionSchedule.id })
-      return claimed.length > 0
     })
   }
 

@@ -48,6 +48,12 @@ export type CollectionScheduleState = 'scheduled' | 'fired' | 'skipped'
 /** 수집 실행 상태 */
 export type CollectionRunState = 'running' | 'collected' | 'failed'
 
+/** 정기 수집 회차 상태: 맡음(진행 중이거나 맡은 뒤 프로세스가 죽음), 끝남, 돌지 않고 지나감(jobs가 꺼져 있었음) */
+export type PeriodicRoundState = 'claimed' | 'finished' | 'missed'
+
+/** 끝난 회차의 종료 사유: 모든 채널을 봄, YouTube 할당량 초과로 남은 채널을 건너뜀 */
+export type PeriodicRoundStopReason = 'completed' | 'quota_exceeded'
+
 // biome-ignore-start lint/style/noMagicNumbers: 이름 상수 구간
 /** 승인 뒤 예약 실행(채널 수집 호출)까지의 지연. 이 안에 판정이 바뀌면 예약을 건너뛴다 */
 export const COLLECTION_DELAY_MS = 5 * 60_000
@@ -79,6 +85,19 @@ export const COLLECTION_RUN_STATES = [
   'collected',
   'failed',
 ] as const satisfies readonly (CollectionRunState & ChannelCollectionState)[]
+
+/** 정기 수집 회차 상태 목록(DB CHECK) */
+export const PERIODIC_ROUND_STATES = [
+  'claimed',
+  'finished',
+  'missed',
+] as const satisfies readonly PeriodicRoundState[]
+
+/** 정기 수집 회차 종료 사유 목록(DB CHECK) */
+export const PERIODIC_ROUND_STOP_REASONS = [
+  'completed',
+  'quota_exceeded',
+] as const satisfies readonly PeriodicRoundStopReason[]
 
 /** 수집을 부른 쪽 목록(DB CHECK) */
 export const CHANNEL_COLLECTION_REASONS = [

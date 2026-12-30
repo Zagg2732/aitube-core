@@ -169,6 +169,13 @@
       "when": 1798544537121,
       "tag": "0023_sour_the_professor",
       "breakpoints": true
+    },
+    {
+      "idx": 24,
+      "version": "7",
+      "when": 1798615722933,
+      "tag": "0024_slimy_the_phantom",
+      "breakpoints": true
     }
   ]
 }

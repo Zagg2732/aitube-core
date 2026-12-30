@@ -176,6 +176,13 @@
       "when": 1798615722933,
       "tag": "0024_slimy_the_phantom",
       "breakpoints": true
+    },
+    {
+      "idx": 25,
+      "version": "7",
+      "when": 1798618444259,
+      "tag": "0025_tearful_madelyne_pryor",
+      "breakpoints": true
     }
   ]
 }

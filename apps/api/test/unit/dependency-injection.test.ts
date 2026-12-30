@@ -39,6 +39,8 @@ import { ChannelCollectionRepository } from '../../src/modules/discovery/reposit
 import { DiscoveryRepository } from '../../src/modules/discovery/repository/discovery.repository.js'
 import { HealthController } from '../../src/modules/health/health.controller.js'
 import { HealthService } from '../../src/modules/health/health.service.js'
+import { OpsDailySummarySchedulerService } from '../../src/modules/ops/ops.service.js'
+import { OpsEventRepository } from '../../src/modules/ops/repository/ops-event.repository.js'
 import { WorkerAuthGuard } from '../../src/modules/pipeline/guard/worker-auth.guard.js'
 import {
   PipelineApprovedChannelController,
@@ -162,6 +164,7 @@ const JOBS_CLASS_INJECTIONS: readonly ClassInjection[] = [
   [SearchIndexService, 2, EmbedderClient],
   [PipelineSearchSourceService, 0, SearchSourceRepository],
   [PipelineSearchSourceService, 1, DiscoveryVideoService],
+  [OpsDailySummarySchedulerService, 0, OpsEventRepository],
 ]
 
 /** CLI(settings:summary-model)의 PipelineSettingsModule에서만 등록되는 클래스 주입 */

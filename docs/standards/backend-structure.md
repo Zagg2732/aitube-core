@@ -28,7 +28,7 @@ apps/api/
 ├── src/
 │   ├── main.ts                 # 서버 진입점(ROLE 분기): ROLE=api(기본) → AppModule HTTP 앱 listen(경로별 JSON 본문 한도 configureBodyParsers), ROLE=jobs → JobsAppModule 앱 컨텍스트(HTTP 없음, outbox relay·고아 잡 reconciler·승인 채널 수집 예약·공개 영상 통계 수집)
 │   ├── cli.ts                  # 운영 명령(db:migrate·discovery:*·worker:register·worker:revoke·settings:summary-model·jobs:failed·jobs:retry·jobs:rerun·search:reindex·search:reindex-video·search:backfill-terms): 명령별 최소 모듈로 애플리케이션 컨텍스트
-│   ├── app.module.ts           # 조립만: AppModule(ROLE=api, 모듈·전역 provider APP_PIPE 등)과 JobsAppModule(ROLE=jobs, DatabaseModule·MongoModule + PipelineRelayModule·PipelineCollectionSchedulerModule·CatalogStatsSchedulerModule·SearchIndexSchedulerModule)
+│   ├── app.module.ts           # 조립만: AppModule(ROLE=api, 모듈·전역 provider APP_PIPE 등)과 JobsAppModule(ROLE=jobs, DatabaseModule·MongoModule + PipelineRelayModule·PipelineCollectionSchedulerModule·CatalogStatsSchedulerModule·SearchIndexSchedulerModule·OpsDailySummarySchedulerModule)
 │   ├── common/                 # 횡단 인프라(도메인 지식 없음)
 │   │   ├── config/             # 환경 설정: process.env를 읽는 유일한 위치, 타입 지정 설정 provider
 │   │   ├── database/           # Postgres Pool·Drizzle 토큰, 마이그레이션 실행, DB 쓰기 오류
@@ -62,6 +62,7 @@ apps/api/
   - `pipeline`: 데이터 수집·정제·관리자 제어(전사·요약 잡, 워커 내부 API, outbox relay·reconciler, 채널 수집 기능·승인 예약 실행기, 관리자 잡·결과 화면·승인 채널 목록 API). 진입점은 관리자·워커용뿐이다. `GET /admin/discovery/channels/approved`는 잡 집계를 붙이므로 URL은 discovery 아래지만 pipeline(`PipelineApprovedChannelController`)이 제공한다(discovery → pipeline 의존을 만들지 않는다).
   - `catalog`: 일반 사용자에게 보이는 공개 카탈로그(무인증 공개 진입점, [§7.1](#71-공개-카탈로그-api-modulescatalog)). 추천 영상 지정과 공개 영상 통계를 소유하고, 통계로 정렬하는 관리자 잡 목록(`GET /admin/pipeline/jobs`)도 조립한다(아래 「관리자 잡 목록」).
   - `search`: 공개 검색 색인(`search` 스키마: 영상별 색인 기록·청크·임베딩)과 색인 흐름([§7.2](#72-검색-색인-modulessearch)), 공개 하이브리드 검색 `GET /search`([§7.3](#73-공개-검색-get-search)). 원천(전사·요약 리비전, 제목)은 pipeline의 `PipelineSearchSourceService`로 읽고, 공개 노출 조건은 catalog의 `CatalogPublicVideoService`로 받는다.
+  - `ops`: 운영 이벤트 원장(`ops` 스키마 `ops.events`)과 ROLE=jobs 일일 요약 준비 알림 실행기(`OpsDailySummarySchedulerModule`: Asia/Seoul 09·21시 경계마다 직전 12시간 구간의 `daily_summary.ready`를 `report_id` UNIQUE로 한 행, 놓친 구간은 다음 확인에서 모두 따라잡고 원장이 비면 가장 최근 하나만, payload는 식별자·구간만). 다른 기능을 import하지 않고 아무 기능도 ops를 import하지 않는다. api 역할 진입점·소비자 claim은 아직 없다(RPT-2).
 - 전역 기술 계층 폴더(`controllers/`, `services/`, `repositories/`, `entities/`, `utils/`, `helpers/`, `shared/` 등)는 만들지 않는다.
 - 기능 폴더 하위에는 `dto/`·`domain/`·`repository/`·`schema/`·`client/`·`guard/`·`pipe/`만 쓴다(모두 단수형). 필요할 때만 만들고 한 단계까지만 둔다(`modules/<기능>/<역할>/x.ts`). 빈 폴더는 두지 않는다.
 - 기능 루트에는 `<기능>.{module,controller,service}.ts`만 둔다. 모듈 파일은 필수이고 Controller·Service는 필요할 때만 둔다. 수집처럼 큰 흐름도 별도 루트 서비스 파일이 아니라 `<기능>.service.ts` 안에 둔다.

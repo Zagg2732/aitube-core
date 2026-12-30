@@ -10,6 +10,7 @@ import { AdminAuthModule } from './modules/admin-auth/admin-auth.module.js'
 import { CatalogModule, CatalogStatsSchedulerModule } from './modules/catalog/catalog.module.js'
 import { DiscoveryModule } from './modules/discovery/discovery.module.js'
 import { HealthModule } from './modules/health/health.module.js'
+import { OpsDailySummarySchedulerModule } from './modules/ops/ops.module.js'
 import {
   PipelineCollectionSchedulerModule,
   PipelineModule,
@@ -50,7 +51,7 @@ export class AppModule {}
 
 /**
  * ROLE=jobs 조립: HTTP 없이 애플리케이션 컨텍스트로 띄워 outbox relay, 고아 잡 reconciler, 승인 5분 예약 실행기(채널 수집 기능 호출),
- * 공개 영상 통계 수집, 검색 색인 대조 실행기(EMBEDDER_URL 필수)를 실행한다.
+ * 공개 영상 통계 수집, 검색 색인 대조 실행기(EMBEDDER_URL 필수), 일일 요약 준비 알림 실행기(ops 원장)를 실행한다.
  * HTTP·관리자 설정을 만들지 않는다. 채널 수집과 영상 통계 수집의 Mongo(원본 로그)는 실행 때 연결한다.
  * DB 풀은 jobs 크기(DATABASE_POOL_MAX_JOBS)를 쓴다.
  */
@@ -63,6 +64,7 @@ export class AppModule {}
     PipelineCollectionSchedulerModule,
     CatalogStatsSchedulerModule,
     SearchIndexSchedulerModule,
+    OpsDailySummarySchedulerModule,
   ],
 })
 export class JobsAppModule {}

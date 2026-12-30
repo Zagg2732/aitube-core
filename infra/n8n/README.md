@@ -6,13 +6,13 @@
 
 ## 파일
 
-| 파일                              | 내용                                                                                       |
-| --------------------------------- | ------------------------------------------------------------------------------------------ |
-| `compose.yaml`                    | n8n 컨테이너 1개: 버전 고정, `127.0.0.1:5678`, 서울 시간, 텔레메트리 끔, 실행 기록 7일 정리 |
-| `n8n.env.example`                 | 사용자가 `~/aitube-n8n/n8n.env`로 만드는 환경 파일 예시(Slack webhook·heartbeat 주소)       |
-| `workflows/*.json`                | 가져오기 가능한 워크플로 3개(주소·토큰 없음, `$env` 이름만)                                |
-| `export-n8n-workflows.sh`         | 실행 중 n8n에서 워크플로를 내보내 `workflows/`에 정리·비밀 검사                              |
-| `test-export-n8n-workflows.sh`    | 위 스크립트 시험(가짜 JSON, docker·네트워크 없음)                                           |
+| 파일                           | 내용                                                                                        |
+| ------------------------------ | ------------------------------------------------------------------------------------------- |
+| `compose.yaml`                 | n8n 컨테이너 1개: 버전 고정, `127.0.0.1:5678`, 서울 시간, 텔레메트리 끔, 실행 기록 7일 정리 |
+| `n8n.env.example`              | 사용자가 `~/aitube-n8n/n8n.env`로 만드는 환경 파일 예시(Slack webhook·heartbeat 주소)       |
+| `workflows/*.json`             | 가져오기 가능한 워크플로 3개(주소·토큰 없음, `$env` 이름만)                                 |
+| `export-n8n-workflows.sh`      | 실행 중 n8n에서 워크플로를 내보내 `workflows/`에 정리·비밀 검사                             |
+| `test-export-n8n-workflows.sh` | 위 스크립트 시험(가짜 JSON, docker·네트워크 없음)                                           |
 
 저장소 밖(`AITUBE_N8N_HOME`, 기본 `~/aitube-n8n/`, 저장소에 넣지 않음):
 
@@ -25,20 +25,20 @@
 
 ## 설정 근거
 
-| 설정                                                                                                  | 값                           | 이유                                                                                                                               |
-| ----------------------------------------------------------------------------------------------------- | ---------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
-| 이미지                                                                                                | `n8nio/n8n:3.7.6` + digest   | 2026-12-24 stable. 태그는 다시 밀릴 수 있어 digest를 붙인다(설치 2)                                                                |
-| 포트                                                                                                  | `127.0.0.1:5678:5678`        | UI는 이 Mac에서만. tailnet·LAN에 열지 않는다(같은 Mac의 워커와 ACL로 나눌 수 없음)                                                 |
-| `GENERIC_TIMEZONE`·`TZ`                                                                               | `Asia/Seoul`                 | 앞은 Schedule 노드 기준(기본 `America/New_York`), 뒤는 컨테이너 시스템 시간. 워크플로 설정에도 `timezone`을 둔다                     |
-| `N8N_DIAGNOSTICS_ENABLED`·`N8N_VERSION_NOTIFICATIONS_ENABLED`·`N8N_TEMPLATES_ENABLED`                 | `false`                      | 문서의 텔레메트리 opt-out 3개(기본 모두 `true`). 새 버전 확인은 릴리스 흐름이 대신한다                                              |
-| `N8N_PERSONALIZATION_ENABLED`·`N8N_HIRING_BANNER_ENABLED`                                             | `false`                      | 첫 실행 설문·배너 끔(기본 `true`)                                                                                                  |
-| `N8N_PUBLIC_API_DISABLED`                                                                             | `true`                       | n8n 공개 API를 쓰지 않는다(기본 `false`)                                                                                           |
-| `EXECUTIONS_DATA_PRUNE`·`EXECUTIONS_DATA_MAX_AGE`·`EXECUTIONS_DATA_PRUNE_MAX_COUNT`                   | `true`·`168`·`2000`          | 7일(단위는 시간, 기본 336) 또는 2,000건(기본 10,000)을 넘으면 지운다. heartbeat는 성공 실행을 아예 저장하지 않는다(워크플로 설정)   |
-| `N8N_ENCRYPTION_KEY_FILE`                                                                             | `/run/secrets/…`             | 키를 저장소 밖 파일로 명시해 백업·복구할 수 있게 한다(없으면 첫 실행 때 무작위 생성). `_FILE` 접미사로 환경 변수에 값을 두지 않는다 |
-| `N8N_BLOCK_ENV_ACCESS_IN_NODE`                                                                        | `false`                      | 아래 「비밀 두는 곳」(기본 `true`)                                                                                                 |
-| `N8N_BLOCK_FILE_ACCESS_TO_N8N_FILES`·`N8N_ENFORCE_SETTINGS_FILE_PERMISSIONS`                          | `true`·`true`                | `.n8n` 폴더 파일 접근 차단, 설정 파일 0600. 둘 다 3.7.6 소스 기본 `true`를 명시한다(문서 표는 뒤 것을 `false`로 적음)                      |
-| `NODES_EXCLUDE`                                                                                       | 셸·파일·SSH·Git 노드         | 기본 제외 2개(`executeCommand`·`localFileTrigger`)에 `readWriteFile`·`ssh`·`git`을 더한다. 흐름은 Schedule·Code·HTTP 노드만 쓴다    |
-| `restart`                                                                                             | `unless-stopped`             | 아래 「자동 시작」                                                                                                                 |
+| 설정                                                                                  | 값                         | 이유                                                                                                                                |
+| ------------------------------------------------------------------------------------- | -------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| 이미지                                                                                | `n8nio/n8n:3.7.6` + digest | 2026-12-24 stable. 태그는 다시 밀릴 수 있어 digest를 붙인다(설치 2)                                                                 |
+| 포트                                                                                  | `127.0.0.1:5678:5678`      | UI는 이 Mac에서만. tailnet·LAN에 열지 않는다(같은 Mac의 워커와 ACL로 나눌 수 없음)                                                  |
+| `GENERIC_TIMEZONE`·`TZ`                                                               | `Asia/Seoul`               | 앞은 Schedule 노드 기준(기본 `America/New_York`), 뒤는 컨테이너 시스템 시간. 워크플로 설정에도 `timezone`을 둔다                    |
+| `N8N_DIAGNOSTICS_ENABLED`·`N8N_VERSION_NOTIFICATIONS_ENABLED`·`N8N_TEMPLATES_ENABLED` | `false`                    | 문서의 텔레메트리 opt-out 3개(기본 모두 `true`). 새 버전 확인은 릴리스 흐름이 대신한다                                              |
+| `N8N_PERSONALIZATION_ENABLED`·`N8N_HIRING_BANNER_ENABLED`                             | `false`                    | 첫 실행 설문·배너 끔(기본 `true`)                                                                                                   |
+| `N8N_PUBLIC_API_DISABLED`                                                             | `true`                     | n8n 공개 API를 쓰지 않는다(기본 `false`)                                                                                            |
+| `EXECUTIONS_DATA_PRUNE`·`EXECUTIONS_DATA_MAX_AGE`·`EXECUTIONS_DATA_PRUNE_MAX_COUNT`   | `true`·`168`·`2000`        | 7일(단위는 시간, 기본 336) 또는 2,000건(기본 10,000)을 넘으면 지운다. heartbeat는 성공 실행을 아예 저장하지 않는다(워크플로 설정)   |
+| `N8N_ENCRYPTION_KEY_FILE`                                                             | `/run/secrets/…`           | 키를 저장소 밖 파일로 명시해 백업·복구할 수 있게 한다(없으면 첫 실행 때 무작위 생성). `_FILE` 접미사로 환경 변수에 값을 두지 않는다 |
+| `N8N_BLOCK_ENV_ACCESS_IN_NODE`                                                        | `false`                    | 아래 「비밀 두는 곳」(기본 `true`)                                                                                                  |
+| `N8N_BLOCK_FILE_ACCESS_TO_N8N_FILES`·`N8N_ENFORCE_SETTINGS_FILE_PERMISSIONS`          | `true`·`true`              | `.n8n` 폴더 파일 접근 차단, 설정 파일 0600. 둘 다 3.7.6 소스 기본 `true`를 명시한다(문서 표는 뒤 것을 `false`로 적음)               |
+| `NODES_EXCLUDE`                                                                       | 셸·파일·SSH·Git 노드       | 기본 제외 2개(`executeCommand`·`localFileTrigger`)에 `readWriteFile`·`ssh`·`git`을 더한다. 흐름은 Schedule·Code·HTTP 노드만 쓴다    |
+| `restart`                                                                             | `unless-stopped`           | 아래 「자동 시작」                                                                                                                  |
 
 `N8N_RUNNERS_ENABLED`는 2.0부터 필요 없어(문서상 deprecated) 넣지 않았습니다. 컨테이너 healthcheck는 이미지 안 도구(wget·curl 유무)를 확인하지 못해 넣지 않았습니다. 생존은 heartbeat 흐름이 Better Stack으로 봅니다.
 
@@ -68,23 +68,29 @@ N8N_HOME=${AITUBE_N8N_HOME:-$HOME/aitube-n8n}
 
 1. **Docker Desktop 자동 시작**: Docker Desktop → Settings → General → 「Start Docker Desktop when you sign in to your computer」를 켭니다.
 2. **이미지 받기와 digest 고정**:
+
    ```sh
    docker pull n8nio/n8n:3.7.6
    docker image inspect --format '{{index .RepoDigests 0}}' n8nio/n8n:3.7.6 | cut -d@ -f2   # sha256:…
    ```
+
    `compose.yaml`의 `image:`를 `n8nio/n8n:3.7.6@<위 값>`으로 바꾸고 커밋합니다. 위 값은 이미 `sha256:`으로 시작하므로 접두사를 한 번 더 붙이지 않습니다. digest는 공개 값이라 커밋해도 됩니다(`infra/compose.prod.yaml`의 alloy와 같은 방식).
 3. **저장소 밖 폴더·키·환경 파일**:
+
    ```sh
    mkdir -p "$N8N_HOME/data" && chmod 700 "$N8N_HOME"
    ( umask 077 && set -C && openssl rand -hex 32 > "$N8N_HOME/encryption-key" )   # set -C: 있는 키를 덮어쓰지 않음
    ( umask 077 && cp -n infra/n8n/n8n.env.example "$N8N_HOME/n8n.env" )
    ```
+
    이 단계에서는 `n8n.env`의 두 값을 예시 자리표시 그대로 둡니다. 실제 값은 6에서 넣습니다.
 4. **첫 실행**:
+
    ```sh
    docker compose -f infra/n8n/compose.yaml up -d
    docker compose -f infra/n8n/compose.yaml logs -f n8n   # "Editor is now accessible via" 나오면 Ctrl-C
    ```
+
    권한 오류가 나면 컨테이너의 `node` 사용자가 키 파일을 읽을 수 있는지와 `data/`에 쓸 수 있는지를 함께 봅니다. 예: `docker compose -f infra/n8n/compose.yaml run --rm --entrypoint sh n8n -c 'id; ls -ln /run/secrets /home/node/.n8n'`.
    - 키만 못 읽으면 `chmod 644 "$N8N_HOME/encryption-key"`로 바꿉니다. 상위 폴더가 700이라 Mac의 다른 계정은 여전히 못 읽습니다. 컨테이너 안에서는 누구나 읽을 수 있게 되지만, 이 컨테이너에는 n8n만 있습니다.
 5. **계정**: `http://localhost:5678`에서 소유자 계정을 만들고, 개인 설정에서 2FA를 켭니다. 2FA 강제(전원)는 Enterprise 기능이지만 개인 2FA는 됩니다. 계정을 더 만들지 않습니다.
@@ -106,12 +112,12 @@ N8N_HOME=${AITUBE_N8N_HOME:-$HOME/aitube-n8n}
 
 ## 흐름
 
-| 워크플로               | 주기(서울)            | 하는 일                                                                                                                                                                                                         | 근거                                                    |
-| ---------------------- | --------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------- |
-| `aitube-ops-reminders` | 매주 월 10:00         | 주간 점검: p95 지연(SLO 3·4) 대시보드, 처리 신선도(SLO 5), 30일 오류 예산                                                                                                                                      | `infra/slo.md` "대시보드만(경보 없음) … 주 1회 확인"    |
-|                        | 매월 1일 10:00        | 월간 점검: Postgres 복원 점검 스크립트 실행·행 수 비교, n8n 워크플로 내보내기·데이터 백업                                                                                                                      | `infra/README.md` 8.5 복원 점검, 이 문서 「복구」       |
-| `aitube-tool-releases` | 매주 월 10:05         | yt-dlp·whisper.cpp·Ollama·n8n(3.x)·pgvector·Grafana Alloy·Caddy의 새 정식 버전을 도구당 5개까지 보냄(아래). 조회 실패는 이름만 알림. 새 것·기준 기록·실패가 없으면 보내지 않음                                     | `apps/worker/AGENTS.md`, `infra/compose.prod.yaml`      |
-| `aitube-n8n-heartbeat` | 1분마다               | Better Stack heartbeat 호출(시간 상한 10초). 끊기면 Better Stack이 경보(주기 1분·유예 5분 → 약 6분)                                                                                                            | RPT 결정 2(n8n 생존 heartbeat)                          |
+| 워크플로               | 주기(서울)     | 하는 일                                                                                                                                                                        | 근거                                                 |
+| ---------------------- | -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------- |
+| `aitube-ops-reminders` | 매주 월 10:00  | 주간 점검: p95 지연(SLO 3·4) 대시보드, 처리 신선도(SLO 5), 30일 오류 예산                                                                                                      | `infra/slo.md` "대시보드만(경보 없음) … 주 1회 확인" |
+|                        | 매월 1일 10:00 | 월간 점검: Postgres 복원 점검 스크립트 실행·행 수 비교, n8n 워크플로 내보내기·데이터 백업                                                                                      | `infra/README.md` 8.5 복원 점검, 이 문서 「복구」    |
+| `aitube-tool-releases` | 매주 월 10:05  | yt-dlp·whisper.cpp·Ollama·n8n(3.x)·pgvector·Grafana Alloy·Caddy의 새 정식 버전을 도구당 5개까지 보냄(아래). 조회 실패는 이름만 알림. 새 것·기준 기록·실패가 없으면 보내지 않음 | `apps/worker/AGENTS.md`, `infra/compose.prod.yaml`   |
+| `aitube-n8n-heartbeat` | 1분마다        | Better Stack heartbeat 호출(시간 상한 10초). 끊기면 Better Stack이 경보(주기 1분·유예 5분 → 약 6분)                                                                            | RPT 결정 2(n8n 생존 heartbeat)                       |
 
 - 월간 점검 주기는 문서에 정해진 값이 없어 이번에 정했습니다(복원 점검 문서는 "필요할 때"). 바꾸려면 n8n에서 고친 뒤 내보냅니다.
 - 릴리스 소식은 참고용입니다. 보안 공지를 받는 유일한 경로로 삼지 않습니다(각 저장소의 Watch → Security alerts 등).
@@ -155,11 +161,13 @@ infra/n8n/test-export-n8n-workflows.sh                 # 시험(가짜 JSON)
 
 묶음 하나에 데이터(SQLite)·암호화 키·`n8n.env`(webhook·heartbeat 주소)가 함께 들어 있고, 셋은 짝이어야 합니다. 설정 파일(`data/config`)의 키와 입력 키가 다르면 n8n이 기동을 거부합니다. 묶음은 비밀로 다룹니다(저장소·채팅·클라우드 공유 금지).
 블록마다 `set -euo pipefail` 서브셸이라, 한 줄이라도 실패하면 그 자리에서 멈추고 다음 단계(묶기·기존 홈 이동·기동)로 가지 않습니다. 저장소 루트에서 블록을 통째로 붙여 넣습니다.
+
 - n8n은 compose가 아니라 컨테이너 이름(`aitube-n8n`)으로 확인·정지합니다. 그래서 `n8n.env`를 잃어 `docker compose` 명령이 실패하는 경우에도 같은 블록을 씁니다.
 - 컨테이너가 없거나 Docker Desktop이 꺼져 있으면 정지할 것이 없으므로 그대로 진행합니다. 정지가 실패하거나, 정지 뒤에도 아직 돌고 있으면 멈춥니다.
 - `AITUBE_N8N_HOME`을 바꿨다면 같은 셸에서 export한 뒤 실행합니다.
 
 1. **백업**(월간 점검 때). 실행 중인 SQLite를 묶지 않도록 멈춘 상태에서 만들고, 묶은 뒤에만 다시 띄웁니다.
+
    ```sh
    (
      set -euo pipefail
@@ -176,8 +184,10 @@ infra/n8n/test-export-n8n-workflows.sh                 # 시험(가짜 JSON)
      ls -l "$BACKUP_DIR"   # 새 묶음이 -rw------- 인지 확인
    )
    ```
+
    묶는 중에 실패하면 n8n은 멈춘 채로 남습니다. 원인을 고친 뒤 덜 만들어진 묶음을 지우고 블록을 다시 실행하거나, `docker start aitube-n8n`으로 띄웁니다.
 2. **복원**. 묶음을 먼저 검사하고, 기존 홈은 지우지 않고 옆으로 옮겨 보존한 뒤, 빈 홈에만 풉니다.
+
    ```sh
    (
      set -euo pipefail
@@ -197,8 +207,10 @@ infra/n8n/test-export-n8n-workflows.sh                 # 시험(가짜 JSON)
      docker compose -f infra/n8n/compose.yaml logs -f n8n   # 키 불일치 오류 없이 "Editor is now accessible via"가 나오면 Ctrl-C
    )
    ```
+
    그 뒤 세 흐름이 활성 상태인지, Better Stack heartbeat가 Up인지 봅니다. 문제가 없으면 보존한 `…before-restore-…` 폴더를 지웁니다(비밀이 들어 있음). 블록이 중간에 멈췄다면 기동하지 않은 상태입니다. 보존한 폴더를 원래 이름으로 되돌리면 이전 상태로 돌아갑니다.
 3. **데이터를 잃었을 때**(묶음이 없거나 키와 데이터의 짝이 깨졌을 때). n8n을 멈추고 기존 홈을 보존합니다.
+
    ```sh
    (
      set -euo pipefail
@@ -208,6 +220,7 @@ infra/n8n/test-export-n8n-workflows.sh                 # 시험(가짜 JSON)
      if [ -e "$N8N_HOME" ]; then mv "$N8N_HOME" "$N8N_HOME.before-reset-$(date +%Y%m%d-%H%M%S)"; fi
    )
    ```
+
    - 블록이 끝난 뒤에만, 빈 새 홈에서 설치 3~9를 다시 합니다(새 키, 새 계정). 워크플로는 저장소 `workflows/`에서 가져옵니다.
    - webhook·heartbeat 주소는 보존한 폴더의 `n8n.env`에서 옮겨 와도 됩니다. 새로 발급하면 이전 주소는 Slack·Better Stack에서 폐기합니다.
    - 릴리스 흐름은 첫 회차에 기준만 다시 기록합니다.

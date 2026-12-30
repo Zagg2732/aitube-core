@@ -59,7 +59,8 @@
 
   // ── 2. 검사 대상 파일 범위 ──────────────────────────────
   "files": {
-    "includes": ["**", "!package-lock.json"],
+    // n8n이 내보낸 workflow는 포맷을 맞춰도 내보낼 때마다 되돌아가므로 제외(문법은 test-export-n8n-workflows.sh·jq가 확인)
+    "includes": ["**", "!package-lock.json", "!infra/n8n/workflows"],
     "ignoreUnknown": false,
     "maxSize": 1048576
   },

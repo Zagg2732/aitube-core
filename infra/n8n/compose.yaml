@@ -5,10 +5,9 @@ name: aitube-n8n
 
 services:
   n8n:
-    # 버전 고정. 받은 뒤 digest를 붙인다(README 「설치」 2): n8nio/n8n:3.7.6@sha256:<digest>
-    image: n8nio/n8n:3.7.6
+    # 버전 고정
+    image: n8nio/n8n:3.7.6@sha256:159f0a34add1ebc16dfc788997f2c2d7efafc505527ce735564245520df7d7b4
     container_name: aitube-n8n
-    # Docker Desktop이 로그인 때 시작되면 컨테이너도 다시 뜬다(launchd 불필요, README 「자동 시작」)
     restart: unless-stopped
     ports:
       # UI는 이 Mac에서만. 외부·tailnet에 열지 않는다

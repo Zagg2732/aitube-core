@@ -12,13 +12,13 @@
       ]
     }
   },
+  "id": "1Vw2slDbF1M3Sel6",
   "name": "aitube-n8n-heartbeat",
   "nodes": [
     {
-      "id": "6f1d2a40-0000-4000-8000-000000000301",
+      "id": "e754699d-f133-487c-ae12-814d1129d1c7",
       "name": "1분마다",
       "parameters": {
-        "misfirePolicy": "skip",
         "rule": {
           "interval": [
             {
@@ -29,14 +29,14 @@
         }
       },
       "position": [
-        0,
-        0
+        240,
+        -224
       ],
       "type": "n8n-nodes-base.scheduleTrigger",
       "typeVersion": 1.4
     },
     {
-      "id": "6f1d2a40-0000-4000-8000-000000000302",
+      "id": "1d08ccc7-4781-4f25-84fa-d07f238469a9",
       "name": "Better Stack heartbeat",
       "parameters": {
         "options": {
@@ -45,18 +45,20 @@
         "url": "={{ $env.AITUBE_N8N_HEARTBEAT_URL }}"
       },
       "position": [
-        240,
-        0
+        480,
+        -224
       ],
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2
     }
   ],
   "settings": {
+    "availableInMCP": false,
+    "binaryMode": "separate",
+    "callerPolicy": "workflowsFromSameOwner",
     "executionOrder": "v1",
-    "saveDataErrorExecution": "all",
     "saveDataSuccessExecution": "none",
     "saveManualExecutions": false,
-    "timezone": "Asia/Seoul"
+    "timeSavedMode": "fixed"
   }
 }

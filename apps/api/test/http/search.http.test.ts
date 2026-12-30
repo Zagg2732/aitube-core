@@ -1,5 +1,5 @@
 // GET /search 배선: q 검증 400, 요청 속도 제한(429 + Retry-After, 클라이언트 IP 헤더별 창), 임베딩 서비스 실패·시간 초과의
-// 글자 검색 대체(200 mode keyword), 정상 응답 계약, 공개 영상 0개 빈 결과. embedder는 가짜 HTTP 서버, 후보 조회·공개 영상 ID는 가짜다
+// 글자 검색 대체(200 mode keyword), 정상 응답 계약, 공개 영상 0개 빈 결과, 동시 실행 한도 503 + Retry-After(한도 1·대기열 0). embedder는 가짜 HTTP 서버, 후보 조회·공개 영상 ID는 가짜다
 // (순위·공개 필터는 test/db).
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
@@ -41,6 +41,9 @@ beforeAll(async () => {
   await new Promise<void>((resolve) => embedder.listen(0, '127.0.0.1', resolve))
   const { port } = embedder.address() as AddressInfo
   vi.stubEnv('EMBEDDER_URL', `http://127.0.0.1:${port}`)
+  // 한도 1·대기열 0: 다른 시험은 요청을 하나씩 보내 영향이 없고, 한도 시험은 두 번째 요청이 바로 503이다
+  vi.stubEnv('QUERY_MAX_CONCURRENCY', '1')
+  vi.stubEnv('QUERY_QUEUE_LIMIT', '0')
   try {
     const moduleRef = await Test.createTestingModule({ imports: [AppModule] })
       .overrideProvider(SearchRepository)
@@ -191,6 +194,21 @@ describe('GET /search', () => {
 
     expect((await requestSearch('클로드', '198.51.100.250')).status).toBe(200)
     expect((await requestSearch('클로드', null)).status).toBe(200)
+  })
+
+  it('동시 실행 한도를 넘기면 503 + Retry-After이고, 실행 중이던 검색이 실패해도 자리를 돌려준다', async () => {
+    const { promise: publicVideoIds, reject } = Promise.withResolvers<string[]>()
+    findPublicVideoIds.mockReturnValueOnce(publicVideoIds)
+    const running = requestSearch('클로드')
+    await vi.waitFor(() => expect(findPublicVideoIds).toHaveBeenCalledTimes(1))
+
+    const busy = await requestSearch('클로드')
+    expect(busy.status).toBe(503)
+    expect(busy.headers.get('retry-after')).toBe('1')
+
+    reject(new Error('합성 DB 오류'))
+    expect((await running).status).toBe(500)
+    expect((await requestSearch('클로드')).status).toBe(200)
   })
 })
 

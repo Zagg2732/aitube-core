@@ -57,6 +57,17 @@ describe('검색 결과(SearchResults)', () => {
       '잠시 후 다시 검색하세요',
     ],
     [
+      '503(동시 실행 한도 초과)도 오류가 아닌 안내',
+      {
+        ok: false,
+        failure: 'http',
+        status: 503,
+        message: '검색 요청이 몰리고 있습니다. 잠시 후 다시 검색하세요.',
+      },
+      'role="status"',
+      '검색 요청이 몰리고 있습니다',
+    ],
+    [
       '장애면 실패 안내',
       { ok: false, failure: 'unreachable', message: '검색 결과를 불러오지 못했습니다.' },
       'role="alert"',

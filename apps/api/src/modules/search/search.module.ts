@@ -19,7 +19,7 @@ import {
  */
 @Module({
   imports: [
-    ApiConfigModule.forFeature('embedder'),
+    ApiConfigModule.forFeature('embedder', 'queryConcurrency'),
     CatalogPublicVideoModule,
     PipelineSummaryModule,
   ],

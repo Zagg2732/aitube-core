@@ -6,6 +6,7 @@ import {
   type HttpConfig,
   type LeaseConfig,
   type MongoConfig,
+  type QueryConcurrencyConfig,
   type ReconcileConfig,
   type RedisConfig,
   type RelayConfig,
@@ -15,6 +16,7 @@ import {
   readHttpConfig,
   readLeaseConfig,
   readMongoConfig,
+  readQueryConcurrencyConfig,
   readReconcileConfig,
   readRedisConfig,
   readRelayConfig,
@@ -33,6 +35,7 @@ export const RELAY_CONFIG = Symbol('RELAY_CONFIG')
 export const LEASE_CONFIG = Symbol('LEASE_CONFIG')
 export const RECONCILE_CONFIG = Symbol('RECONCILE_CONFIG')
 export const EMBEDDER_CONFIG = Symbol('EMBEDDER_CONFIG')
+export const QUERY_CONCURRENCY_CONFIG = Symbol('QUERY_CONCURRENCY_CONFIG')
 
 const PROVIDERS = {
   http: { provide: HTTP_CONFIG, useFactory: (): HttpConfig => readHttpConfig() },
@@ -51,6 +54,10 @@ const PROVIDERS = {
     useFactory: (): ReconcileConfig => readReconcileConfig(),
   },
   embedder: { provide: EMBEDDER_CONFIG, useFactory: (): EmbedderConfig => readEmbedderConfig() },
+  queryConcurrency: {
+    provide: QUERY_CONCURRENCY_CONFIG,
+    useFactory: (): QueryConcurrencyConfig => readQueryConcurrencyConfig(),
+  },
 } satisfies Record<string, FactoryProvider>
 
 export type ApiConfigFeature = keyof typeof PROVIDERS

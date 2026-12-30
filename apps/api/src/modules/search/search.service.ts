@@ -1,11 +1,16 @@
 import type { SearchResponse } from '@aitube/contracts'
 import {
   type BeforeApplicationShutdown,
+  Inject,
   Injectable,
   Logger,
   type OnApplicationBootstrap,
 } from '@nestjs/common'
+import type { QueryConcurrencyConfig } from '../../common/config/api-config.js'
+import { QUERY_CONCURRENCY_CONFIG } from '../../common/config/api-config.module.js'
 import { DbWriteError } from '../../common/database/db-write.js'
+import { RetryLaterException } from '../../common/http/retry-after.filter.js'
+import { ConcurrencyLimiter } from '../../common/util/concurrency-limiter.js'
 import { CatalogPublicVideoService } from '../catalog/catalog.service.js'
 import {
   PipelineSearchSourceService,
@@ -49,6 +54,8 @@ const SEARCH_INDEX_INTERVAL_MS = 60_000
 const EMBED_BATCH_SIZE = 8
 /** 현재 모델 식별자를 /embed 응답으로 알아내려고 넣는 짧은 문서(색인하지 않는다) */
 const MODEL_PROBE_TEXT = 'aitube'
+const SEARCH_BUSY_MESSAGE = '검색 요청이 몰리고 있습니다. 잠시 후 다시 시도하세요.'
+const MS_PER_SECOND = 1000
 /** 백필 한 트랜잭션의 청크 수 */
 const TERMS_BACKFILL_BATCH_SIZE = 500
 
@@ -220,15 +227,37 @@ export class SearchTermsBackfillService {
 @Injectable()
 export class SearchService {
   readonly #logger = new Logger(SearchService.name)
+  readonly #limiter: ConcurrencyLimiter
+  /** 대기 시간을 넘겨 거절된 요청이 다시 올 때쯤이면 지금 대기열이 빠져 있다 */
+  readonly #retryAfterSeconds: number
 
   constructor(
     private readonly repository: SearchRepository,
     private readonly embedder: EmbedderClient,
     private readonly summaries: PipelineSummaryService,
     private readonly publicVideos: CatalogPublicVideoService,
-  ) {}
+    @Inject(QUERY_CONCURRENCY_CONFIG) concurrency: QueryConcurrencyConfig,
+  ) {
+    this.#limiter = new ConcurrencyLimiter(concurrency)
+    this.#retryAfterSeconds = Math.ceil(concurrency.queueTimeoutMs / MS_PER_SECOND)
+  }
 
+  /**
+   * 서버 CPU가 한계라 동시 실행 수를 묶는다: 넘친 요청은 짧게 기다리고, 대기열이 찼거나 오래 기다리면 503으로 바로 돌려보내
+   * 받아들인 요청이 SLO 안에서 끝나게 한다. 자리는 질의 검증(400)이 끝난 뒤 잡고, 실행이 끝나면(성공·실패 모두) 돌려준다
+   */
   async getSearchResultList(query: string): Promise<SearchResponse> {
+    const release = await this.#limiter.acquire()
+    if (release === null)
+      throw new RetryLaterException(SEARCH_BUSY_MESSAGE, this.#retryAfterSeconds)
+    try {
+      return await this.#search(query)
+    } finally {
+      release()
+    }
+  }
+
+  async #search(query: string): Promise<SearchResponse> {
     // 공개 영상 ID 읽기와 글자 후보 조회는 질의 임베딩을 기다리지 않는다(함께 시작해 한쪽 실패가 처리되지 않은 채 남지 않게 Promise.all).
     // 공개 여부는 요청 시작 때 읽은 이 목록 기준이고, 요청 도중의 공개 해제는 다음 요청부터 반영된다
     const [{ publicVideoIds, keywordCandidates }, queryEmbedding] = await Promise.all([

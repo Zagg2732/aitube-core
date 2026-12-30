@@ -6,7 +6,7 @@ import { toVideoHref } from '@/lib/video-href'
 import { toHighlightTerms } from '../model/highlight'
 import {
   formatSegmentTime,
-  isRateLimited,
+  isRetryLater,
   toSegmentHref,
   toThumbnailSrc,
 } from '../model/search-page'
@@ -58,7 +58,7 @@ export function SearchResults({ query, result }: SearchResultsProps) {
 
 function SearchResultBody({ result, terms }: SearchResultBodyProps) {
   if (!result.ok) {
-    if (isRateLimited(result)) {
+    if (isRetryLater(result)) {
       return (
         <p
           role="status"

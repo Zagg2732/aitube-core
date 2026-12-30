@@ -52,6 +52,16 @@ export interface EmbedderConfig {
   readonly url: string
 }
 
+/** 공개 검색(ROLE=api) 동시 실행 한도: 넘친 요청은 FIFO 대기열에서 기다리고, 대기열이 차거나 기다림이 길면 503 */
+export interface QueryConcurrencyConfig {
+  /** 동시에 실행하는 검색 수 */
+  readonly maxConcurrency: number
+  /** 자리를 기다릴 수 있는 검색 수(0이면 대기 없이 바로 503) */
+  readonly queueLimit: number
+  /** 대기열에서 기다리는 최대 시간(ms) */
+  readonly queueTimeoutMs: number
+}
+
 export interface MongoConfig {
   /** 드라이버(mongodb)에 그대로 넘기는 URI */
   readonly uri: string
@@ -108,6 +118,17 @@ const DEFAULT_LEASE_TTL_MS = 60_000
 const DEFAULT_JOB_DEADLINE_MS = 30 * 60_000
 const LEASE_TTL_RANGE: IntRange = [10_000, 10 * 60_000]
 const JOB_DEADLINE_RANGE: IntRange = [60_000, 24 * 60 * 60_000]
+
+/**
+ * 검색 동시 실행 기본값(LOAD-2 운영 시험): 포화 처리량 약 11건/초 × 처리 약 0.25초 ≈ 2.75에 embedder 대기 몫을 더해 4,
+ * 대기 1초 = SLO 1.5초 − 처리 p95 약 0.25초, 대기열 10 = 처리량 11건/초 × 대기 1초
+ */
+const DEFAULT_QUERY_MAX_CONCURRENCY = 4
+const DEFAULT_QUERY_QUEUE_LIMIT = 10
+const DEFAULT_QUERY_QUEUE_TIMEOUT_MS = 1000
+const QUERY_MAX_CONCURRENCY_RANGE: IntRange = [1, 64]
+const QUERY_QUEUE_LIMIT_RANGE: IntRange = [0, 1000]
+const QUERY_QUEUE_TIMEOUT_RANGE: IntRange = [100, 10_000]
 
 /** 관리자 세션 기본 수명(8시간)과 허용 범위(1분~7일) */
 const DEFAULT_ADMIN_SESSION_TTL_SECONDS = 8 * 60 * 60
@@ -234,6 +255,30 @@ export function readEmbedderConfig(env: Env = process.env): EmbedderConfig {
     )
   }
   return { url: url.origin }
+}
+
+/** QUERY_MAX_CONCURRENCY·QUERY_QUEUE_LIMIT·QUERY_QUEUE_TIMEOUT_MS(공개 검색, ROLE=api) */
+export function readQueryConcurrencyConfig(env: Env = process.env): QueryConcurrencyConfig {
+  return {
+    maxConcurrency: readIntInRange(
+      env,
+      'QUERY_MAX_CONCURRENCY',
+      DEFAULT_QUERY_MAX_CONCURRENCY,
+      QUERY_MAX_CONCURRENCY_RANGE,
+    ),
+    queueLimit: readIntInRange(
+      env,
+      'QUERY_QUEUE_LIMIT',
+      DEFAULT_QUERY_QUEUE_LIMIT,
+      QUERY_QUEUE_LIMIT_RANGE,
+    ),
+    queueTimeoutMs: readIntInRange(
+      env,
+      'QUERY_QUEUE_TIMEOUT_MS',
+      DEFAULT_QUERY_QUEUE_TIMEOUT_MS,
+      QUERY_QUEUE_TIMEOUT_RANGE,
+    ),
+  }
 }
 
 /** MONGODB_URI. 형식은 드라이버가 판단한다 */

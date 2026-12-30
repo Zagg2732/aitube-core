@@ -125,8 +125,8 @@ apps/api/
 ## 5. 설정 (`src/common/config/`)
 
 - `api-config.ts`: 환경 읽기 함수와 설정 타입을 둔다. 함수는 `env` 인자(기본 `process.env`)로 순수 테스트가 가능하다.
-- `api-config.module.ts`: `ApiConfigModule.forFeature('http' | 'database' | 'mongo' | 'youtube' | 'adminAuth' | 'redis' | 'relay' | 'reconcile' | 'lease' | 'embedder')`로 **필요한 설정 provider만** 등록한다. 토큰은 `HTTP_CONFIG`·`DATABASE_CONFIG`·`MONGO_CONFIG`·`YOUTUBE_CONFIG`·`ADMIN_AUTH_CONFIG`·`REDIS_CONFIG`·`RELAY_CONFIG`·`RECONCILE_CONFIG`·`LEASE_CONFIG`·`EMBEDDER_CONFIG`이다.
-- 소비 위치: `DatabaseModule`(database), `MongoModule`(mongo), `AdminAuthModule`(adminAuth), `PipelineModule`(lease, ROLE=api의 워커 claim·heartbeat), `PipelineRelayModule`(redis·relay·reconcile, ROLE=jobs만), `AppModule`(http, `main.ts`가 `app.get(HTTP_CONFIG)`로 읽음). `YouTubeModule`(`common/youtube/`)은 `YOUTUBE_CONFIG`와 원본 로그 저장소를 제공한다. `DiscoveryModule`·`DiscoveryCollectionModule`의 수집 서비스와 `CatalogStatsSchedulerModule`(ROLE=jobs)의 통계 수집 서비스가 이 토큰을 주입받는다. `main.ts`는 `readRole()`로 ROLE을 읽는다. `SearchModule`(embedder, ROLE=api의 공개 검색)과 `SearchIndexModule`(embedder, ROLE=jobs의 검색 색인 실행기와 `search:*` CLI)이 `EMBEDDER_CONFIG`를 쓴다.
+- `api-config.module.ts`: `ApiConfigModule.forFeature('http' | 'database' | 'mongo' | 'youtube' | 'adminAuth' | 'redis' | 'relay' | 'reconcile' | 'lease' | 'embedder' | 'queryConcurrency')`로 **필요한 설정 provider만** 등록한다. 토큰은 `HTTP_CONFIG`·`DATABASE_CONFIG`·`MONGO_CONFIG`·`YOUTUBE_CONFIG`·`ADMIN_AUTH_CONFIG`·`REDIS_CONFIG`·`RELAY_CONFIG`·`RECONCILE_CONFIG`·`LEASE_CONFIG`·`EMBEDDER_CONFIG`·`QUERY_CONCURRENCY_CONFIG`이다.
+- 소비 위치: `DatabaseModule`(database), `MongoModule`(mongo), `AdminAuthModule`(adminAuth), `PipelineModule`(lease, ROLE=api의 워커 claim·heartbeat), `PipelineRelayModule`(redis·relay·reconcile, ROLE=jobs만), `AppModule`(http, `main.ts`가 `app.get(HTTP_CONFIG)`로 읽음). `YouTubeModule`(`common/youtube/`)은 `YOUTUBE_CONFIG`와 원본 로그 저장소를 제공한다. `DiscoveryModule`·`DiscoveryCollectionModule`의 수집 서비스와 `CatalogStatsSchedulerModule`(ROLE=jobs)의 통계 수집 서비스가 이 토큰을 주입받는다. `main.ts`는 `readRole()`로 ROLE을 읽는다. `SearchModule`(embedder·queryConcurrency, ROLE=api의 공개 검색)과 `SearchIndexModule`(embedder, ROLE=jobs의 검색 색인 실행기와 `search:*` CLI)이 `EMBEDDER_CONFIG`를 쓴다.
 - 환경 전체를 한 번에 검증하지 않는다. 각 설정은 그 설정을 쓰는 컨텍스트에서만 읽는다. `db:migrate` 컨텍스트는 HTTP·Mongo·YouTube·Redis 설정을 만들지 않고, HTTP 서버(ROLE=api)·재평가는 YouTube 키·Redis 설정을 요구하지 않고, `worker:*`·`settings:*`·`jobs:*` CLI는 DB 설정만 쓴다(lease 설정 불필요).
 - 값 규칙:
 
@@ -150,6 +150,9 @@ apps/api/
 | `JOB_DEADLINE_TRANSCRIBE_MS` | 전사 잡 절대 기한(claim 때 정함, 연장 불가). 비면 1800000(30분), 60000~86400000 정수, `LEASE_TTL_MS`보다 커야 함                                                                    |
 | `JOB_DEADLINE_SUMMARIZE_MS`  | 요약 잡 절대 기한. 비면 1800000(30분), 범위·조건은 전사와 같음                                                                                                                      |
 | `EMBEDDER_URL`               | ROLE=api·ROLE=jobs·`search:*` CLI 필수(`search:backfill-terms`는 예외, embedder를 부르지 않음. 기본값 없음, 없으면 기동 실패). 사용자 정보 없는 `http://`·`https://`, origin만 쓴다 |
+| `QUERY_MAX_CONCURRENCY`      | 공개 검색(ROLE=api) 동시 실행 수([§7.3](#73-공개-검색-get-search)). 비면 4, 1~64 정수                                                                                               |
+| `QUERY_QUEUE_LIMIT`          | 공개 검색 대기열 길이. 비면 10, 0~1000 정수(0이면 대기 없이 바로 503)                                                                                                               |
+| `QUERY_QUEUE_TIMEOUT_MS`     | 공개 검색 대기 상한. 비면 1000, 100~10000 정수                                                                                                                                      |
 
 - 설정 오류 메시지에 비밀 원문(URI·비밀번호·키)을 싣지 않는다.
 
@@ -250,6 +253,7 @@ apps/api/
 - **구간**: 전사 청크만 구간이 된다. 첫 구간은 최고 점수, 두 번째는 첫 구간과 청크 순번 차가 2 이상인 다음 점수 청크(없으면 1개). 제목·요약(meta) 청크가 일치하면 `matchedMeta: true`이고, 같은 영상에 전사 구간이 있으면 그 구간을 보인다(meta만이면 구간 없음).
 - **발췌**: 약 150자. 글자 후보면 질의 단어(긴 것부터, 못 찾으면 끝 글자를 뗀 형태)가 처음 나오는 곳 앞 40자부터, 벡터로만 찾았으면 청크 앞부분. 잘린 쪽에 `…`. 청크 전체 글·전사 전문은 응답에 넣지 않는다.
 - **embedder 장애**: 질의 임베딩은 1.5초 상한, 재시도 없음. `EmbedderRequestError`(연결 실패·시간 초과·HTTP 오류·응답 계약 위반)면 경고 로그를 남기고 글자 후보만으로 답한다(`mode: "keyword"`, 200). 글자 후보 조회는 임베딩을 기다리지 않고 함께 시작한다. DB 오류는 다른 경로처럼 500이다.
+- **동시 실행 한도**(`SearchService`, `common/util/concurrency-limiter.ts`, 질의 검증 뒤): 서버 CPU가 한계라(LOAD-2 운영 시험: 80명 처리량 약 10.5건/초, 컨테이너 CPU 합계 약 170%/200%) 동시에 도는 검색을 `QUERY_MAX_CONCURRENCY`(기본 4 ≈ 포화 처리량 11건/초 × 처리 0.25초 + embedder 대기 몫)개로 묶는다. 넘친 요청은 FIFO 대기열(`QUERY_QUEUE_LIMIT`, 기본 10 = 11건/초 × 1초)에서 `QUERY_QUEUE_TIMEOUT_MS`(기본 1000 = SLO 1.5초 − 처리 p95 약 0.25초)까지 기다린다. 대기열이 가득 찼거나 대기 시간을 넘기면 바로 503 + `Retry-After`(대기 상한을 올림한 초, 기본 1)로 거절해 받아들인 요청이 SLO 안에서 끝나게 한다. 자리는 실행이 끝나면(성공·실패 모두) 돌려주고, 기다리는 요청이 있으면 바로 넘긴다. 순서는 속도 제한 429(가드) → 질의 검증 400(전역 `ValidationPipe`, 자리를 차지하지 않음) → 자리 획득 → 실행이다. 503은 Service가 `RetryLaterException`(`common/http/retry-after.filter.ts`)을 던지고 Controller의 `@UseFilters(RetryAfterFilter)`가 헤더를 붙인다. 접근 로그에 상태 코드 503(error 레벨)으로 남는다(전용 지표 없음). 상태는 프로세스 메모리(api 인스턴스 하나)다. 변수 이름에 `search`를 쓰지 않는 것은 `common/`이 기능 이름 문자열을 갖지 않는 B-5 때문이다.
 - **요청 속도 제한**(`guard/search-rate-limit.guard.ts`, 질의 검증보다 먼저): 클라이언트 키당 고정 창 60초에 30회, 넘으면 429 + `Retry-After`(창이 끝날 때까지 초). 키는 `x-aitube-client-ip` 헤더(web이 넣는다: api는 외부에 노출되지 않고 Caddy는 web만 프록시하므로 내부 헤더를 믿는다), 없으면 소켓 IP. 상태는 프로세스 메모리(api 인스턴스 하나)이고 끝난 창은 창 길이마다 한 번 지운다. 재시작하면 비워진다.
 - 결과 캐시·질의 로그는 없다(접근 로그는 경로만 싣고 쿼리 문자열을 싣지 않는다).
 

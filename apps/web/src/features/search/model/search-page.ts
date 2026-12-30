@@ -18,6 +18,11 @@ const MS_PER_SECOND = 1000
 const SEARCH_TITLE = '검색'
 const SITE_TITLE_SUFFIX = ' — aitube'
 const HTTPS_PROTOCOL = 'https:'
+/** 잠시 뒤 다시 하면 되는 거절: 요청 속도 제한 429, 동시 실행 한도 초과 503 */
+const RETRY_LATER_STATUSES: ReadonlySet<number> = new Set([
+  HttpStatus.TOO_MANY_REQUESTS,
+  HttpStatus.SERVICE_UNAVAILABLE,
+])
 
 /**
  * 앞뒤 공백을 지운 검색어. 없거나 공백뿐이거나 여러 개(q=a&q=b)면 null이고, 호출 측은 api를 부르지 않는다.
@@ -49,9 +54,9 @@ export function formatSegmentTime(startMs: number): string {
   return formatTimestamp(toStartSecond(startMs))
 }
 
-/** api의 요청 속도 제한(429). 오류가 아니라 잠시 뒤 다시 하라는 안내로 보여 준다 */
-export function isRateLimited(result: ApiResult<unknown>): boolean {
-  return !result.ok && result.failure === 'http' && result.status === HttpStatus.TOO_MANY_REQUESTS
+/** api가 잠시 뒤 다시 하라고 거절한 결과(429·503). 오류가 아니라 안내로 보여 준다 */
+export function isRetryLater(result: ApiResult<unknown>): boolean {
+  return !result.ok && result.failure === 'http' && RETRY_LATER_STATUSES.has(result.status)
 }
 
 /** 썸네일 src(보안 싱크): https 주소만 쓰고 나머지는 null(썸네일 자리만 둔다) */

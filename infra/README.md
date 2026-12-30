@@ -779,6 +779,7 @@ DROP ROLE aitube_admin;
 - 글자 검색 낱말 백필(마이그레이션 0023을 처음 배포한 직후 한 번): `… exec jobs node dist/cli.js search:backfill-terms`. 저장된 청크 글로 `search.chunk_terms`만 다시 쓰고 embedder를 부르지 않습니다(수천 청크에 수 초, 여러 번 실행해도 결과가 같음). 실행 전에는 기존 청크의 글자 후보가 없어 검색이 벡터 후보로만 나옵니다. 확인: `SELECT (SELECT count(*) FROM search.chunks) AS chunks, (SELECT count(*) FROM search.chunk_terms) AS terms;`가 같은 수.
 - 확인 SQL: `SELECT count(*), max(indexed_at) FROM search.video_index;`, `SELECT kind, count(*), avg(token_count) FROM search.chunks GROUP BY kind;`
 - 조회(`GET /search?q=`, api 내부 전용. 브라우저는 web의 `/search?q=` 화면으로 검색하고 web 서버가 api를 부른다): 공개 피드에 보이는 영상만, 결과 최대 20편·영상당 구간 2개. 요청 속도 제한은 클라이언트 IP(web이 Caddy가 설정한 `X-Forwarded-For`의 첫 값을 `x-aitube-client-ip`로 넣음. Caddy는 외부에서 온 `X-Forwarded-For`를 믿지 않고 접속 주소로 덮는다(`trusted_proxies` 미설정). 없으면 소켓 IP)당 분당 30회(넘으면 429 + `Retry-After`)이고 api 프로세스 메모리에만 있어 재시작하면 비워집니다. 규칙은 `docs/standards/backend-structure.md` §7.3.
+- 동시 실행 한도: api는 검색을 한 번에 `QUERY_MAX_CONCURRENCY`(기본 4)개만 돌리고, 넘친 요청은 대기열 `QUERY_QUEUE_LIMIT`(기본 10)에서 `QUERY_QUEUE_TIMEOUT_MS`(기본 1000ms)까지 기다립니다. 대기열이 찼거나 대기 시간을 넘기면 503 + `Retry-After`(대기 상한 `QUERY_QUEUE_TIMEOUT_MS`를 초로 올림, 기본 1)이고, web은 「검색 요청이 몰리고 있습니다. 잠시 후 다시 검색하세요.」 안내를 보입니다. 503은 api 접근 로그에 `GET /search 503`(error)으로 남고 5xx 비율에도 들어가므로, 계속 보이면 서버 용량이 모자란다는 신호입니다. 값은 `.env.prod`에서 바꾸고(비우면 기본값, 범위는 `docs/standards/backend-structure.md` §5 설정 표) api를 다시 만들면 적용됩니다.
 
 ## DB 스키마·마이그레이션 (Drizzle)
 

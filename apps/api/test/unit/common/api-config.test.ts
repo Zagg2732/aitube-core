@@ -11,6 +11,7 @@ import {
   readHttpConfig,
   readLeaseConfig,
   readMongoConfig,
+  readQueryConcurrencyConfig,
   readReconcileConfig,
   readRedisConfig,
   readRelayConfig,
@@ -50,6 +51,32 @@ describe('임베딩 서비스 설정(EMBEDDER_URL)', () => {
       expect(() => readEmbedderConfig(env)).toThrow(new ApiConfigError(message))
     },
   )
+})
+
+describe('검색 동시 실행 설정(QUERY_MAX_CONCURRENCY·QUERY_QUEUE_LIMIT·QUERY_QUEUE_TIMEOUT_MS)', () => {
+  it('비면 동시 4·대기열 10·대기 1000ms이고, 경계 안 값은 그대로(대기열 0은 대기 없음), 밖은 실패한다', () => {
+    expect(readQueryConcurrencyConfig({})).toEqual({
+      maxConcurrency: 4,
+      queueLimit: 10,
+      queueTimeoutMs: 1000,
+    })
+    expect(
+      readQueryConcurrencyConfig({
+        QUERY_MAX_CONCURRENCY: '1',
+        QUERY_QUEUE_LIMIT: '0',
+        QUERY_QUEUE_TIMEOUT_MS: '10000',
+      }),
+    ).toEqual({ maxConcurrency: 1, queueLimit: 0, queueTimeoutMs: 10_000 })
+    expect(() => readQueryConcurrencyConfig({ QUERY_MAX_CONCURRENCY: '65' })).toThrow(
+      new ApiConfigError('QUERY_MAX_CONCURRENCY는 1~64 사이의 정수여야 합니다.'),
+    )
+    expect(() => readQueryConcurrencyConfig({ QUERY_QUEUE_LIMIT: '1001' })).toThrow(
+      new ApiConfigError('QUERY_QUEUE_LIMIT는 0~1000 사이의 정수여야 합니다.'),
+    )
+    expect(() => readQueryConcurrencyConfig({ QUERY_QUEUE_TIMEOUT_MS: '99' })).toThrow(
+      new ApiConfigError('QUERY_QUEUE_TIMEOUT_MS는 100~10000 사이의 정수여야 합니다.'),
+    )
+  })
 })
 
 describe('HTTP 설정(HOST·PORT)', () => {

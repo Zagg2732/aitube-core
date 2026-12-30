@@ -24,7 +24,8 @@ COPY packages/web-shared/src packages/web-shared/src
 COPY apps/web/tsconfig.json apps/web/next.config.ts apps/web/postcss.config.mjs apps/web/
 COPY apps/web/scripts apps/web/scripts
 COPY apps/web/src apps/web/src
-# postbuild가 .next/static을 standalone 안으로 복사한다(public 폴더를 만들면 위에 COPY를 더한다)
+COPY apps/web/public apps/web/public
+# postbuild가 .next/static·public을 standalone 안으로 복사한다
 RUN npm run -w @aitube/web build
 
 FROM node:26.14.0-slim AS runtime

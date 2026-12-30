@@ -1,4 +1,5 @@
 import type { Metadata } from 'next'
+import Image from 'next/image'
 import Link from 'next/link'
 import { Suspense } from 'react'
 import { SearchQueryField } from '@/features/search/components/SearchQueryField'
@@ -28,17 +29,25 @@ export default function PublicLayout({ children }: LayoutProps<'/'>) {
       </a>
       <header className="border-bar border-b-6">
         <div className="mx-auto grid max-w-page grid-cols-[auto_minmax(0,1fr)_380px_auto] items-center gap-6 px-gutter py-4 max-lg:grid-cols-[auto_minmax(0,1fr)_auto] max-sm:grid-cols-[minmax(0,1fr)_auto] max-sm:gap-2 max-sm:py-3">
-          <Link
-            href="/"
-            aria-label="aitube 홈"
-            className="font-black text-[40px] leading-none tracking-[-0.065em] max-sm:text-[32px]"
-          >
-            aitube
+          {/* 워드마크는 사이트 테마(data-theme)를 따라 하나만 보인다. 접근 이름은 링크의 aria-label 하나다 */}
+          <Link href="/" aria-label="aitube 홈" className="block w-fit">
+            <Image
+              src="/brand/aitube-light.svg"
+              alt=""
+              width={135}
+              height={40}
+              className="block h-10 w-auto max-sm:h-8 theme-dark:hidden"
+            />
+            <Image
+              src="/brand/aitube-dark.svg"
+              alt=""
+              width={135}
+              height={40}
+              className="hidden h-10 w-auto max-sm:h-8 theme-dark:block"
+            />
           </Link>
-          <p className="m-0 font-extrabold text-[13px] text-mute leading-[1.3] max-lg:hidden">
-            AI·개발 유튜브 영상
-            <br />
-            한국어 요약 전광판
+          <p className="m-0 whitespace-nowrap font-extrabold text-[13px] text-mute leading-[1.3] max-lg:hidden">
+            AI·개발 영상 요약
           </p>
           <search className="max-lg:w-full max-lg:max-w-[380px] max-lg:justify-self-end max-sm:col-span-full max-sm:row-start-2 max-sm:max-w-none">
             <form
@@ -67,22 +76,20 @@ export default function PublicLayout({ children }: LayoutProps<'/'>) {
       <main id="main" className="flex-1">
         {children}
       </main>
-      <footer className="mt-24 overflow-hidden border-bar border-t-6">
+      <footer className="mt-24 border-bar border-t-6">
         <div aria-hidden="true" className="h-1.5 bg-accent" />
-        <div className="mx-auto max-w-page px-gutter pt-10">
-          <p className="m-0 max-w-[46em] font-bold text-[15px] leading-[1.65]">
-            요약은 AI가 생성했으며, 원본 영상의 권리는 각 채널에 있습니다. 권리자 요청 시 추천에서
-            제외합니다. 연락:{' '}
-            <a href={CONTACT.href} className="underline underline-offset-4 hover:text-accent-ink">
-              {CONTACT.label}
-            </a>
+        <div className="mx-auto max-w-page px-gutter py-10 font-bold text-[15px] leading-[1.65]">
+          <p className="m-0">요약은 AI가 생성했으며, 원본 영상의 권리는 각 채널에 있습니다.</p>
+          <p className="m-0">권리자 요청 시 추천에서 제외합니다.</p>
+          <p className="m-0">
+            {/* "연락:"과 이메일이 줄바꿈으로 갈라지지 않게 묶는다 */}
+            <span className="whitespace-nowrap">
+              연락:{' '}
+              <a href={CONTACT.href} className="underline underline-offset-4 hover:text-accent-ink">
+                {CONTACT.label}
+              </a>
+            </span>
           </p>
-          <span
-            aria-hidden="true"
-            className="-mb-[0.18em] mt-10 block font-black text-[clamp(96px,20vw,270px)] leading-[0.9] tracking-[-0.07em]"
-          >
-            aitube
-          </span>
         </div>
       </footer>
     </div>

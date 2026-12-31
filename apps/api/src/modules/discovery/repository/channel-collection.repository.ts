@@ -3,10 +3,29 @@
 // Postgres 리포지토리. 예약 생성·건너뜀과 승인 취소 표시는 판정 저장 트랜잭션(discovery.repository.ts addHumanLabel)이 쓴다.
 import type { ChannelCollectionFailureCode, ChannelCollectionReason } from '@aitube/contracts'
 import { Inject, Injectable } from '@nestjs/common'
-import { and, asc, desc, eq, getTableName, isNotNull, isNull, lte, ne, sql } from 'drizzle-orm'
+import {
+  and,
+  asc,
+  count,
+  desc,
+  eq,
+  getTableName,
+  gte,
+  isNotNull,
+  isNull,
+  lt,
+  lte,
+  ne,
+  sql,
+  sum,
+} from 'drizzle-orm'
 import { type Database, DB } from '../../../common/database/database.module.js'
 import { dbWrite } from '../../../common/database/db-write.js'
-import type { PeriodicRoundStopReason, SelectedVideo } from '../domain/channel-collection.js'
+import type {
+  PeriodicRoundState,
+  PeriodicRoundStopReason,
+  SelectedVideo,
+} from '../domain/channel-collection.js'
 import {
   channelCandidates,
   channelCollections,
@@ -45,6 +64,15 @@ export interface CollectionSuccess {
   newVideoCount: number
   quotaUnits: number
   retryCount: number
+}
+
+/** 기록된 정기 수집 회차 한 행과 그 회차 완료 수집의 새 영상 수 합(기록 전 수집이 섞이면 null, 완료 수집이 없으면 0) */
+export interface PeriodicRoundRecord {
+  slotAt: Date
+  state: PeriodicRoundState
+  claimedAt: Date | null
+  stopReason: PeriodicRoundStopReason | null
+  newVideoCount: number | null
 }
 
 /** 끝난 정기 수집 회차의 기록 값 */
@@ -229,6 +257,63 @@ export class ChannelCollectionRepository {
     )
   }
 
+  /** 예정 시각이 [start, end)인 정기 수집 회차(이른 것부터)와 회차별 완료 수집의 새 영상 수 합 */
+  listPeriodicRounds(start: Date, end: Date): Promise<PeriodicRoundRecord[]> {
+    return dbWrite(getTableName(periodicCollectionRounds), '정기 수집 회차 조회', async () => {
+      const rows = await this.#db
+        .select({
+          slotAt: periodicCollectionRounds.slotAt,
+          state: periodicCollectionRounds.state,
+          claimedAt: periodicCollectionRounds.claimedAt,
+          stopReason: periodicCollectionRounds.stopReason,
+          collected: count(channelCollections.id),
+          recorded: count(channelCollections.newVideoCount),
+          total: sum(channelCollections.newVideoCount),
+        })
+        .from(periodicCollectionRounds)
+        .leftJoin(
+          channelCollections,
+          and(
+            eq(channelCollections.roundId, periodicCollectionRounds.id),
+            eq(channelCollections.state, 'collected'),
+          ),
+        )
+        .where(
+          and(
+            gte(periodicCollectionRounds.slotAt, start),
+            lt(periodicCollectionRounds.slotAt, end),
+          ),
+        )
+        .groupBy(periodicCollectionRounds.id)
+        .orderBy(asc(periodicCollectionRounds.slotAt))
+      return rows.map(({ collected, recorded, total, ...round }) => ({
+        ...round,
+        newVideoCount: sumRecordedNewVideos(collected, recorded, total),
+      }))
+    })
+  }
+
+  /** finished_at이 [start, end)인 완료 수집(정기·승인 예약·수동)의 새 영상 수 합. 기록 전 수집이 섞이면 null, 없으면 0 */
+  sumCollectedNewVideos(start: Date, end: Date): Promise<number | null> {
+    return dbWrite(getTableName(channelCollections), '구간 새 영상 수 조회', async () => {
+      const [row] = await this.#db
+        .select({
+          collected: count(),
+          recorded: count(channelCollections.newVideoCount),
+          total: sum(channelCollections.newVideoCount),
+        })
+        .from(channelCollections)
+        .where(
+          and(
+            eq(channelCollections.state, 'collected'),
+            gte(channelCollections.finishedAt, start),
+            lt(channelCollections.finishedAt, end),
+          ),
+        )
+      return sumRecordedNewVideos(row.collected, row.recorded, row.total)
+    })
+  }
+
   /**
    * 정기 수집 회차를 맡는다: slot 행을 claimed로 넣고 그 ID, 이미 행이 있으면(맡았거나 지나간 회차) null.
    * slot_at UNIQUE라 동시에 부른 프로세스 중 하나만 넣는다. 같은 트랜잭션에서 missedSlots를 missed로 넣는다
@@ -376,4 +461,14 @@ async function failStaleRunning(
     .where(channelId === null ? isStale : and(isStale, eq(channelCollections.channelId, channelId)))
     .returning({ id: channelCollections.id })
   return rows.length
+}
+
+/** 완료 수집 중 새 영상 수가 없는 행(열 추가 전 수집)이 있으면 null(기록 전), 아니면 합(완료 수집이 없으면 0) */
+function sumRecordedNewVideos(
+  collected: number,
+  recorded: number,
+  total: string | null,
+): number | null {
+  if (recorded < collected) return null
+  return total === null ? 0 : Number(total)
 }

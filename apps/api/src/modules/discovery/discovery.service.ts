@@ -81,6 +81,7 @@ import {
   type CollectionStart,
   type CollectionStartRejection,
   type FiredSchedule,
+  type PeriodicRoundRecord,
   type PeriodicRoundResult,
   type RevokedCollection,
   type StartedCollection,
@@ -104,6 +105,7 @@ export type {
   CollectionStart,
   CollectionStartRejection,
   FiredSchedule,
+  PeriodicRoundRecord,
   PeriodicRoundResult,
   RevokedCollection,
   StartedCollection,
@@ -571,6 +573,25 @@ export class DiscoveryVideoService {
   /** 수집한 영상의 표시 정보. 수집하지 않은 영상은 빠진다 */
   findCollectedVideos(videoIds: readonly string[]): Promise<Map<string, CollectedVideo>> {
     return this.repository.findCollectedVideos(videoIds)
+  }
+}
+
+/**
+ * 수집 기록 읽기(일일 요약용, Postgres만: YouTube 설정·Mongo 없음). 정기 수집 회차 행은 pipeline PipelineDailyReportService가
+ * 판정하고, 구간 새 영상 수는 ops가 읽는다
+ */
+@Injectable()
+export class DiscoveryCollectionReportService {
+  constructor(private readonly collections: ChannelCollectionRepository) {}
+
+  /** 예정 시각이 [start, end)인 정기 수집 회차와 회차별 새 영상 수(일일 요약의 회차 판정 재료) */
+  listPeriodicRounds(start: Date, end: Date): Promise<PeriodicRoundRecord[]> {
+    return this.collections.listPeriodicRounds(start, end)
+  }
+
+  /** finished_at이 [start, end)인 완료 수집 전체의 새 영상 수 합(기록 전이 섞이면 null) */
+  sumCollectedNewVideos(start: Date, end: Date): Promise<number | null> {
+    return this.collections.sumCollectedNewVideos(start, end)
   }
 }
 

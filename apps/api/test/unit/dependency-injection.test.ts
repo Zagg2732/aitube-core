@@ -31,6 +31,7 @@ import { PublicVideoIdsRepository } from '../../src/modules/catalog/repository/p
 import { VideoStatsRepository } from '../../src/modules/catalog/repository/video-stats.repository.js'
 import { DiscoveryController } from '../../src/modules/discovery/discovery.controller.js'
 import {
+  DiscoveryCollectionReportService,
   DiscoveryCollectionService,
   DiscoveryService,
   DiscoveryVideoService,
@@ -41,6 +42,7 @@ import { HealthController } from '../../src/modules/health/health.controller.js'
 import { HealthService } from '../../src/modules/health/health.service.js'
 import { OpsController } from '../../src/modules/ops/ops.controller.js'
 import {
+  OpsDailySummaryReportService,
   OpsDailySummarySchedulerService,
   OpsEventDeliveryService,
 } from '../../src/modules/ops/ops.service.js'
@@ -57,6 +59,7 @@ import {
   PipelineChannelCollectionService,
   PipelineCollectionSchedulerService,
   PipelineCompletionService,
+  PipelineDailyReportService,
   PipelineFailureService,
   PipelineJobListService,
   PipelineLeaseService,
@@ -70,6 +73,7 @@ import {
   PipelineWorkerService,
 } from '../../src/modules/pipeline/pipeline.service.js'
 import { CollectionJobRepository } from '../../src/modules/pipeline/repository/collection-job.repository.js'
+import { DailyReportRepository } from '../../src/modules/pipeline/repository/daily-report.repository.js'
 import { JobCompletionRepository } from '../../src/modules/pipeline/repository/job-completion.repository.js'
 import { JobListRepository } from '../../src/modules/pipeline/repository/job-list.repository.js'
 import { LatestSummaryRepository } from '../../src/modules/pipeline/repository/latest-summary.repository.js'
@@ -140,7 +144,15 @@ const CLASS_INJECTIONS: readonly ClassInjection[] = [
   [SearchService, 2, PipelineSummaryService],
   [SearchService, 3, CatalogPublicVideoService],
   [OpsController, 0, OpsEventDeliveryService],
+  [OpsController, 1, OpsDailySummaryReportService],
   [OpsEventDeliveryService, 0, OpsEventDeliveryRepository],
+  [OpsDailySummaryReportService, 0, OpsEventRepository],
+  [OpsDailySummaryReportService, 1, DiscoveryCollectionReportService],
+  [OpsDailySummaryReportService, 2, PipelineDailyReportService],
+  [OpsDailySummaryReportService, 3, CatalogPublicVideoService],
+  [DiscoveryCollectionReportService, 0, ChannelCollectionRepository],
+  [PipelineDailyReportService, 0, DiscoveryCollectionReportService],
+  [PipelineDailyReportService, 1, DailyReportRepository],
   [CatalogPublicVideoService, 0, PublicVideoIdsRepository],
   [PublicVideoIdsRepository, 1, PipelineSummaryService],
 ]

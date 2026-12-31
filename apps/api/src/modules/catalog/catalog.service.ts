@@ -268,6 +268,11 @@ export class CatalogPublicVideoService {
   findPublicVideoIds(): Promise<string[]> {
     return this.repository.findPublicVideoIds()
   }
+
+  /** 지금 공개된 영상 수(일일 요약이 읽는다) */
+  countPublicVideos(): Promise<number> {
+    return this.repository.countPublicVideos()
+  }
 }
 
 @Injectable()

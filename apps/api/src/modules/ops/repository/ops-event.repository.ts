@@ -1,6 +1,6 @@
 // 운영 이벤트 원장(ops.events) Postgres 리포지토리.
 import { Inject, Injectable } from '@nestjs/common'
-import { desc, eq, getTableName } from 'drizzle-orm'
+import { and, desc, eq, getTableName } from 'drizzle-orm'
 import { type Database, DB } from '../../../common/database/database.module.js'
 import { dbWrite } from '../../../common/database/db-write.js'
 import {
@@ -11,9 +11,33 @@ import {
 } from '../domain/daily-summary.js'
 import { opsEvents } from '../schema/ops.schema.js'
 
+/** 원장의 일일 요약 이벤트 하나(요약 조회가 구간을 읽는다) */
+export interface DailySummaryEvent {
+  reportId: string
+  schemaVersion: number
+  periodStart: Date
+  periodEnd: Date
+}
+
 @Injectable()
 export class OpsEventRepository {
   constructor(@Inject(DB) private readonly db: Database) {}
+
+  /** report_id의 일일 요약 이벤트. 원장에 없으면 null */
+  findDailySummaryEvent(reportId: string): Promise<DailySummaryEvent | null> {
+    return dbWrite(getTableName(opsEvents), '일일 요약 이벤트 조회', async () => {
+      const [event] = await this.db
+        .select({
+          reportId: opsEvents.reportId,
+          schemaVersion: opsEvents.schemaVersion,
+          periodStart: opsEvents.periodStart,
+          periodEnd: opsEvents.periodEnd,
+        })
+        .from(opsEvents)
+        .where(and(eq(opsEvents.kind, DAILY_SUMMARY_READY_KIND), eq(opsEvents.reportId, reportId)))
+      return event ?? null
+    })
+  }
 
   /** 가장 늦은 일일 요약 이벤트의 구간 끝. 원장이 비어 있으면 null */
   findLatestDailySummaryPeriodEnd(): Promise<Date | null> {

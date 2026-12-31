@@ -9,6 +9,9 @@ import {
   type OnApplicationBootstrap,
 } from '@nestjs/common'
 import { DbWriteError } from '../../common/database/db-write.js'
+import { CatalogPublicVideoService } from '../catalog/catalog.service.js'
+import { DiscoveryCollectionReportService } from '../discovery/discovery.service.js'
+import { PipelineDailyReportService } from '../pipeline/pipeline.service.js'
 import {
   type Clock,
   findLatestSummaryBoundary,
@@ -23,6 +26,7 @@ import {
   DELIVERY_LEASE_TTL_MS,
   type OpsConsumer,
 } from './domain/event-delivery.js'
+import { buildDailySummaryResponse, type DailySummaryResponse } from './domain/summary-report.js'
 import { OpsEventRepository } from './repository/ops-event.repository.js'
 import { OpsEventDeliveryRepository } from './repository/ops-event-delivery.repository.js'
 
@@ -31,6 +35,43 @@ const DAILY_SUMMARY_RETRY_MS = 60_000
 const MS_PER_SECOND = 1000
 /** 임대 토큰 난수 크기(base64url 43자) */
 const LEASE_TOKEN_BYTES = 32
+
+/**
+ * 일일 요약 조회(ROLE=api, OpsController). 원장 이벤트의 구간으로 discovery(새 영상 수)·pipeline(회차 판정·처리 집계)·
+ * catalog(공개 영상 수)를 읽어 조립한다. 읽기만 하고, 한 집계라도 실패하면 전체가 실패한다(부분 응답 없음)
+ */
+@Injectable()
+export class OpsDailySummaryReportService {
+  constructor(
+    private readonly events: OpsEventRepository,
+    private readonly collections: DiscoveryCollectionReportService,
+    private readonly pipeline: PipelineDailyReportService,
+    private readonly publicVideos: CatalogPublicVideoService,
+    @Inject(OPS_CLOCK) private readonly clock: Clock,
+  ) {}
+
+  /** 원장에 없는 reportId는 404 */
+  async getDailySummary(reportId: string): Promise<DailySummaryResponse> {
+    const event = await this.events.findDailySummaryEvent(reportId)
+    if (event === null) throw new NotFoundException('일일 요약 보고가 없습니다.')
+    const asOf = this.clock.now()
+    const { periodStart: start, periodEnd: end } = event
+    const [rounds, newVideos, processing, publicVideos] = await Promise.all([
+      this.pipeline.summarizePeriodicRounds(start, end, asOf),
+      this.collections.sumCollectedNewVideos(start, end),
+      this.pipeline.summarizeProcessing(start, end),
+      this.publicVideos.countPublicVideos(),
+    ])
+    return buildDailySummaryResponse({
+      ...event,
+      asOf,
+      rounds,
+      newVideos,
+      processing,
+      publicVideos,
+    })
+  }
+}
 
 /**
  * 운영 이벤트 전달(ROLE=api, OpsController). 소비자가 claim으로 아직 ack하지 않은 이벤트를 임대해 가고, 보낸 뒤 ack한다.

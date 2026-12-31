@@ -9,12 +9,42 @@ interface WallClock {
   hour: number
 }
 
+/** 기록된 회차 한 행(discovery periodic_collection_rounds)과 그 회차 완료 수집의 새 영상 수 합(기록 전이 섞이면 null) */
+export interface PeriodicRoundRecord {
+  slotAt: Date
+  state: 'claimed' | 'finished' | 'missed'
+  claimedAt: Date | null
+  stopReason: 'completed' | 'quota_exceeded' | null
+  newVideoCount: number | null
+}
+
+/**
+ * 일일 요약의 회차 판정: finished(completed·quota_exceeded), missed 행, 행 없음(missing), claimed는 맡은 지
+ * PERIODIC_ROUND_STALL_MS 안이면 in_progress·지나면 stalled
+ */
+export type PeriodicRoundVerdict =
+  | 'completed'
+  | 'quota_exceeded'
+  | 'missed'
+  | 'missing'
+  | 'in_progress'
+  | 'stalled'
+
+/** 예정 시각 하나의 판정과 새 영상 수(행이 없거나 완료 수집이 없으면 0, 기록 전이 섞이면 null) */
+export interface PeriodicRoundSummary {
+  slotAt: Date
+  result: PeriodicRoundVerdict
+  newVideos: number | null
+}
+
 /** 예정 시각의 시간대 */
 export const PERIODIC_COLLECTION_TIME_ZONE = 'Asia/Seoul'
 
 // biome-ignore-start lint/style/noMagicNumbers: 이름 상수 구간
 /** 하루 예정 시각(시, 정각). 00~09시는 쉰다 */
 export const PERIODIC_COLLECTION_HOURS: readonly number[] = [0, 9, 12, 15, 18, 21]
+/** 맡은 회차가 이만큼 지나도 끝나지 않으면 중단(stalled)으로 본다(프로세스가 회차 중에 죽음) */
+export const PERIODIC_ROUND_STALL_MS = 6 * 60 * 60_000
 // biome-ignore-end lint/style/noMagicNumbers: 이름 상수 구간 끝
 
 const wallClockFormat = new Intl.DateTimeFormat('en-US', {
@@ -51,6 +81,34 @@ export function listPeriodicSlotsBetween(after: Date, before: Date): Date[] {
     slots.push(slot)
   }
   return slots
+}
+
+/**
+ * 구간 [start, end) 안이고 asOf 이하인 예정 시각마다 회차를 판정한다(이른 것부터). rounds는 그 구간의 기록된 회차 행이고,
+ * 행이 없는 예정 시각(jobs가 꺼져 missed조차 남지 않음·첫 배포 전)은 missing이다
+ */
+export function summarizePeriodicRounds(
+  rounds: readonly PeriodicRoundRecord[],
+  start: Date,
+  end: Date,
+  asOf: Date,
+): PeriodicRoundSummary[] {
+  const bySlot = new Map(rounds.map((round) => [round.slotAt.getTime(), round]))
+  return listPeriodicSlotsBetween(new Date(start.getTime() - 1), end)
+    .filter((slot) => slot <= asOf)
+    .map((slotAt) => {
+      const round = bySlot.get(slotAt.getTime())
+      if (round === undefined) return { slotAt, result: 'missing', newVideos: 0 }
+      return { slotAt, result: judgeRound(round, asOf), newVideos: round.newVideoCount }
+    })
+}
+
+function judgeRound(round: PeriodicRoundRecord, asOf: Date): PeriodicRoundVerdict {
+  if (round.state === 'missed') return 'missed'
+  if (round.state === 'finished')
+    return round.stopReason === 'quota_exceeded' ? 'quota_exceeded' : 'completed'
+  const claimedAt = round.claimedAt as Date
+  return claimedAt.getTime() + PERIODIC_ROUND_STALL_MS <= asOf.getTime() ? 'stalled' : 'in_progress'
 }
 
 function toWallClock(at: Date): WallClock {

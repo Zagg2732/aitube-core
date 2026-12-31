@@ -1,6 +1,10 @@
 import { Module } from '@nestjs/common'
 import { ApiConfigModule } from '../../common/config/api-config.module.js'
-import { DiscoveryCollectionModule, DiscoveryVideoModule } from '../discovery/discovery.module.js'
+import {
+  DiscoveryCollectionModule,
+  DiscoveryCollectionReportModule,
+  DiscoveryVideoModule,
+} from '../discovery/discovery.module.js'
 import { BullMqJobQueue, JOB_QUEUE } from './client/job-queue.client.js'
 import { LEASE_CLOCK, systemClock } from './domain/lease.js'
 import {
@@ -12,6 +16,7 @@ import {
   PipelineChannelCollectionService,
   PipelineCollectionSchedulerService,
   PipelineCompletionService,
+  PipelineDailyReportService,
   PipelineFailureService,
   PipelineJobListService,
   PipelineLeaseService,
@@ -25,6 +30,7 @@ import {
   PipelineWorkerService,
 } from './pipeline.service.js'
 import { CollectionJobRepository } from './repository/collection-job.repository.js'
+import { DailyReportRepository } from './repository/daily-report.repository.js'
 import { JobCompletionRepository } from './repository/job-completion.repository.js'
 import { JobListRepository } from './repository/job-list.repository.js'
 import { LatestSummaryRepository } from './repository/latest-summary.repository.js'
@@ -81,6 +87,14 @@ export class PipelineJobListModule {}
   exports: [PipelineSearchSourceService],
 })
 export class PipelineSearchSourceModule {}
+
+/** 일일 요약(ops OpsModule)이 읽는 회차 판정·처리 집계(PipelineDailyReportService). HTTP·lease 설정·큐 없음 */
+@Module({
+  imports: [DiscoveryCollectionReportModule],
+  providers: [PipelineDailyReportService, DailyReportRepository],
+  exports: [PipelineDailyReportService],
+})
+export class PipelineDailyReportModule {}
 
 /** CLI(jobs:failed·jobs:retry): FAILED 잡 조회·재시도만. HTTP·lease 설정·큐 없음(재발행은 outbox 행으로 relay가 한다) */
 @Module({

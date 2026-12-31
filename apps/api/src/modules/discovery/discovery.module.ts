@@ -5,6 +5,7 @@ import { createYouTubeClient, YOUTUBE_CLIENT_FACTORY } from './client/youtube-di
 import { DiscoveryController } from './discovery.controller.js'
 import {
   COLLECTION_SLEEP,
+  DiscoveryCollectionReportService,
   DiscoveryCollectionService,
   DiscoveryService,
   DiscoveryVideoService,
@@ -43,6 +44,13 @@ class DiscoveryYouTubeModule {}
   exports: [DiscoveryCollectionService],
 })
 export class DiscoveryCollectionModule {}
+
+/** 수집 기록 읽기(일일 요약: pipeline 회차 판정·ops 새 영상 수). Postgres만(YouTube 설정·Mongo 없음) */
+@Module({
+  providers: [DiscoveryCollectionReportService, ChannelCollectionRepository],
+  exports: [DiscoveryCollectionReportService],
+})
+export class DiscoveryCollectionReportModule {}
 
 // DB 토큰은 전역 DatabaseModule, MongoClient는 전역 MongoModule이 제공한다
 @Module({

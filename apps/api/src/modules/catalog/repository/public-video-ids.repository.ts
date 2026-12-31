@@ -1,7 +1,7 @@
 // 공개 영상 ID 목록(검색 결과 노출 조건). 공개 피드와 같은 조각(pipeline 공개 피드 후보, 최신 관리자 분류 결정)으로 만든다.
 import { PUBLIC_VIDEO_CATEGORIES } from '@aitube/job-contracts'
 import { Inject, Injectable } from '@nestjs/common'
-import { getTableName, inArray, sql } from 'drizzle-orm'
+import { count, getTableName, inArray, sql } from 'drizzle-orm'
 import { type Database, DB } from '../../../common/database/database.module.js'
 import { dbWrite } from '../../../common/database/db-write.js'
 import { PipelineSummaryService } from '../../pipeline/pipeline.service.js'
@@ -21,20 +21,33 @@ export class PublicVideoIdsRepository {
   ) {}
 
   async findPublicVideoIds(): Promise<string[]> {
-    const candidates = this.summaries.buildPublicFeedCandidates()
-    const decision = selectLatestCategoryDecision(this.db, candidates.videoId)
     const rows = await dbWrite(getTableName(categoryDecisions), '공개 영상 ID 조회', () =>
-      this.db
-        .select({ videoId: candidates.videoId })
-        .from(candidates)
-        .leftJoinLateral(decision, sql`TRUE`)
-        .where(
-          inArray(
-            sql`COALESCE(${decision.category}, ${candidates.modelCategory})`,
-            PUBLIC_VIDEO_CATEGORIES,
-          ),
-        ),
+      this.#selectPublicVideoIds(),
     )
     return rows.map(({ videoId }) => videoId)
+  }
+
+  /** 지금 공개된 영상 수(ID 목록과 같은 조건) */
+  async countPublicVideos(): Promise<number> {
+    const publicVideos = this.#selectPublicVideoIds().as('public_videos')
+    const [row] = await dbWrite(getTableName(categoryDecisions), '공개 영상 수 조회', () =>
+      this.db.select({ total: count() }).from(publicVideos),
+    )
+    return row.total
+  }
+
+  #selectPublicVideoIds() {
+    const candidates = this.summaries.buildPublicFeedCandidates()
+    const decision = selectLatestCategoryDecision(this.db, candidates.videoId)
+    return this.db
+      .select({ videoId: candidates.videoId })
+      .from(candidates)
+      .leftJoinLateral(decision, sql`TRUE`)
+      .where(
+        inArray(
+          sql`COALESCE(${decision.category}, ${candidates.modelCategory})`,
+          PUBLIC_VIDEO_CATEGORIES,
+        ),
+      )
   }
 }

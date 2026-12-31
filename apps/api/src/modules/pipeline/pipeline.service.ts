@@ -70,6 +70,7 @@ import { DbWriteError } from '../../common/database/db-write.js'
 import {
   type CollectedVideo,
   type CollectionStartRejection,
+  DiscoveryCollectionReportService,
   DiscoveryCollectionService,
   DiscoveryVideoService,
   type PeriodicRoundResult,
@@ -101,6 +102,8 @@ import {
   findLatestPeriodicSlot,
   findNextPeriodicSlot,
   listPeriodicSlotsBetween,
+  type PeriodicRoundSummary,
+  summarizePeriodicRounds,
 } from './domain/periodic-collection.js'
 import { decideOrphan } from './domain/reconcile.js'
 import { findTranscriptRepetition } from './domain/transcript-repetition.js'
@@ -114,6 +117,10 @@ import {
   type CollectedJobCounts,
   CollectionJobRepository,
 } from './repository/collection-job.repository.js'
+import {
+  DailyReportRepository,
+  type ProcessingSummary,
+} from './repository/daily-report.repository.js'
 import {
   type CompletionDecision,
   JobCompletionRepository,
@@ -164,6 +171,9 @@ export type SearchSource = SearchSourceRow & { title: string }
 
 /** 영상별 원천 리비전 ID 서브쿼리(search가 색인 기록과 대조한다) */
 export type SearchSourceRevisions = ReturnType<SearchSourceRepository['buildSearchSources']>
+
+/** 일일 요약(ops)이 받는 회차 판정·처리 집계(PipelineDailyReportService) */
+export type { PeriodicRoundSummary, ProcessingSummary }
 
 /** 결과 계약 파싱 오류(zod는 api의 직접 의존성이 아니라 계약 스키마에서 타입을 얻는다) */
 type ResultParseError =
@@ -378,6 +388,31 @@ export class PipelineSummaryService {
 
   #buildApprovedChannelCondition(): VideoCondition {
     return (videoId) => this.videos.buildApprovedChannelVideoCondition(videoId)
+  }
+}
+
+/**
+ * 일일 요약(ops)의 pipeline 몫(읽기만): 정기 수집 회차 판정(예정 시각 규칙·중단 기한이 pipeline 도메인, 행은 discovery)과 처리 집계
+ */
+@Injectable()
+export class PipelineDailyReportService {
+  constructor(
+    private readonly collections: DiscoveryCollectionReportService,
+    private readonly repository: DailyReportRepository,
+  ) {}
+
+  /** 구간 [start, end) 안이고 asOf 이하인 예정 시각마다 회차 판정과 새 영상 수 */
+  async summarizePeriodicRounds(
+    start: Date,
+    end: Date,
+    asOf: Date,
+  ): Promise<PeriodicRoundSummary[]> {
+    const rounds = await this.collections.listPeriodicRounds(start, end)
+    return summarizePeriodicRounds(rounds, start, end, asOf)
+  }
+
+  summarizeProcessing(start: Date, end: Date): Promise<ProcessingSummary> {
+    return this.repository.summarizeProcessing(start, end)
   }
 }
 

@@ -88,6 +88,8 @@ packages/web-shared/
 | `service.name` | `aitube-web`                                                              | `aitube-admin`                                                                                     |
 | 개발 포트      | 3000                                                                      | 3002                                                                                               |
 
+공개 앱에 `public/` 파일·`app/` 아이콘 파일(`icon.*`·`apple-icon.*` 등)·새 라우트를 더하면 `infra/Caddyfile`의 `@public` 허용 목록(정확한 경로)도 함께 고친다. 빠지면 운영에서 404다. 관리자 앱은 tailnet 전용이라 Caddy를 거치지 않는다.
+
 ## 2. 구조
 
 - **W1. 라우트는 조립만 한다.** `app/**/{page,layout}.tsx`에는 default export와 Next 규약 export(예: `metadata`·`generateMetadata`·`dynamic`·`revalidate`·`viewport` 등)만 둔다. 하는 일은 URL·파라미터 해석, 토큰 읽기, feature `api/` 호출, feature 컴포넌트 조립이다.

@@ -44,7 +44,7 @@
 		respond 405
 	}
 
-	@public vars_regexp {http.request.orig_uri} ^(/|/search/?|/videos/[A-Za-z0-9_-]{11}/?|/favicon\.ico|/_next/static/([A-Za-z0-9_-][A-Za-z0-9_.-]*/)*[A-Za-z0-9_-][A-Za-z0-9_.-]*)(\?.*)?$
+	@public vars_regexp {http.request.orig_uri} ^(/|/search/?|/videos/[A-Za-z0-9_-]{11}/?|/favicon\.ico|/icon\.svg|/apple-icon\.png|/brand/aitube-light\.svg|/brand/aitube-dark\.svg|/_next/static/([A-Za-z0-9_-][A-Za-z0-9_.-]*/)*[A-Za-z0-9_-][A-Za-z0-9_.-]*)(\?.*)?$
 	handle @public {
 		reverse_proxy web:3000
 	}

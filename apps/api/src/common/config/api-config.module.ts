@@ -1,6 +1,7 @@
 import { type DynamicModule, type FactoryProvider, Module } from '@nestjs/common'
 import {
   type AdminAuthConfig,
+  type AutomationAuthConfig,
   type DatabaseConfig,
   type EmbedderConfig,
   type HttpConfig,
@@ -11,6 +12,7 @@ import {
   type RedisConfig,
   type RelayConfig,
   readAdminAuthConfig,
+  readAutomationAuthConfig,
   readDatabaseConfig,
   readEmbedderConfig,
   readHttpConfig,
@@ -30,6 +32,7 @@ export const DATABASE_CONFIG = Symbol('DATABASE_CONFIG')
 export const MONGO_CONFIG = Symbol('MONGO_CONFIG')
 export const YOUTUBE_CONFIG = Symbol('YOUTUBE_CONFIG')
 export const ADMIN_AUTH_CONFIG = Symbol('ADMIN_AUTH_CONFIG')
+export const AUTOMATION_AUTH_CONFIG = Symbol('AUTOMATION_AUTH_CONFIG')
 export const REDIS_CONFIG = Symbol('REDIS_CONFIG')
 export const RELAY_CONFIG = Symbol('RELAY_CONFIG')
 export const LEASE_CONFIG = Symbol('LEASE_CONFIG')
@@ -45,6 +48,10 @@ const PROVIDERS = {
   adminAuth: {
     provide: ADMIN_AUTH_CONFIG,
     useFactory: (): AdminAuthConfig => readAdminAuthConfig(),
+  },
+  automationAuth: {
+    provide: AUTOMATION_AUTH_CONFIG,
+    useFactory: (): AutomationAuthConfig => readAutomationAuthConfig(),
   },
   redis: { provide: REDIS_CONFIG, useFactory: (): RedisConfig => readRedisConfig() },
   relay: { provide: RELAY_CONFIG, useFactory: (): RelayConfig => readRelayConfig() },

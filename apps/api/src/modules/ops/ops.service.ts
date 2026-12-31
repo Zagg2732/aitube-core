@@ -1,8 +1,11 @@
+import { createHash, randomBytes } from 'node:crypto'
 import {
   type BeforeApplicationShutdown,
+  ConflictException,
   Inject,
   Injectable,
   Logger,
+  NotFoundException,
   type OnApplicationBootstrap,
 } from '@nestjs/common'
 import { DbWriteError } from '../../common/database/db-write.js'
@@ -13,11 +16,87 @@ import {
   listDueSummaryPeriods,
   OPS_CLOCK,
 } from './domain/daily-summary.js'
+import {
+  type AckEventResponse,
+  type ClaimEventsResponse,
+  DEFAULT_CLAIM_LIMIT,
+  DELIVERY_LEASE_TTL_MS,
+  type OpsConsumer,
+} from './domain/event-delivery.js'
 import { OpsEventRepository } from './repository/ops-event.repository.js'
+import { OpsEventDeliveryRepository } from './repository/ops-event-delivery.repository.js'
 
 /** 확인이 DB 장애로 실패했을 때 다시 확인할 때까지의 대기 */
 const DAILY_SUMMARY_RETRY_MS = 60_000
 const MS_PER_SECOND = 1000
+/** 임대 토큰 난수 크기(base64url 43자) */
+const LEASE_TOKEN_BYTES = 32
+
+/**
+ * 운영 이벤트 전달(ROLE=api, OpsController). 소비자가 claim으로 아직 ack하지 않은 이벤트를 임대해 가고, 보낸 뒤 ack한다.
+ * 임대 토큰 원문은 claim 응답에만 싣고 DB에는 SHA-256만 둔다. 판정은 주입된 서버 시계로 한다.
+ * ack가 실패하면 임대 만료 뒤 같은 이벤트가 새 토큰으로 다시 나간다(최소 한 번 전달: 응답 attempt가 2 이상)
+ */
+@Injectable()
+export class OpsEventDeliveryService {
+  constructor(
+    private readonly deliveries: OpsEventDeliveryRepository,
+    @Inject(OPS_CLOCK) private readonly clock: Clock,
+  ) {}
+
+  async claimEvents(
+    consumer: OpsConsumer,
+    limit = DEFAULT_CLAIM_LIMIT,
+  ): Promise<ClaimEventsResponse> {
+    const now = this.clock.now()
+    // 토큰 원문은 서비스만 알고 저장소에는 해시만 넘긴다
+    const tokenByHash = new Map(
+      Array.from({ length: limit }, () => {
+        const token = generateLeaseToken()
+        return [hashLeaseToken(token), token] as const
+      }),
+    )
+    const claimed = await this.deliveries.claimEvents({
+      consumer,
+      now,
+      leaseExpiresAt: new Date(now.getTime() + DELIVERY_LEASE_TTL_MS),
+      leaseTokenHashes: [...tokenByHash.keys()],
+    })
+    return {
+      events: claimed.map(({ event, leaseTokenHash, leaseExpiresAt, attempts }) => ({
+        id: event.id,
+        kind: event.kind,
+        schemaVersion: event.schemaVersion,
+        reportId: event.reportId,
+        periodStart: event.periodStart.toISOString(),
+        periodEnd: event.periodEnd.toISOString(),
+        payload: event.payload,
+        leaseToken: tokenByHash.get(leaseTokenHash) as string,
+        leaseExpiresAt: leaseExpiresAt.toISOString(),
+        attempt: attempts,
+      })),
+    }
+  }
+
+  /** 200 ack(같은 토큰 재요청도 같은 응답) · 409 임대 토큰 불일치(다시 claim됨) · 404 전달 기록 없음 */
+  async ackEvent(
+    consumer: OpsConsumer,
+    eventId: number,
+    leaseToken: string,
+  ): Promise<AckEventResponse> {
+    const result = await this.deliveries.ackEvent(
+      eventId,
+      consumer,
+      hashLeaseToken(leaseToken),
+      this.clock.now(),
+    )
+    if (result.status === 'not_found') throw new NotFoundException('전달 기록이 없는 이벤트입니다.')
+    if (result.status === 'lease_mismatch') {
+      throw new ConflictException('임대 토큰이 맞지 않습니다(다시 claim된 이벤트).')
+    }
+    return { id: eventId, ackedAt: result.ackedAt.toISOString() }
+  }
+}
 
 /**
  * 일일 요약 준비 알림 실행기(ROLE=jobs, OpsDailySummarySchedulerModule). 수명주기는 다른 jobs 실행기와 같다.
@@ -90,4 +169,14 @@ export class OpsDailySummarySchedulerService
     if (findLatestSummaryBoundary(now) > checkedBoundary) return 0
     return findNextSummaryBoundary(now).getTime() - now.getTime()
   }
+}
+
+/** 임대 토큰 원문: 난수의 base64url. claim 응답에서 한 번만 내보낸다 */
+function generateLeaseToken(): string {
+  return randomBytes(LEASE_TOKEN_BYTES).toString('base64url')
+}
+
+/** 저장·비교용 SHA-256(hex). DB에는 이 값만 둔다 */
+function hashLeaseToken(token: string): string {
+  return createHash('sha256').update(token, 'utf8').digest('hex')
 }

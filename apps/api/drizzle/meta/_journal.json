@@ -183,6 +183,13 @@
       "when": 1798618444259,
       "tag": "0025_tearful_madelyne_pryor",
       "breakpoints": true
+    },
+    {
+      "idx": 26,
+      "version": "7",
+      "when": 1798699047686,
+      "tag": "0026_far_major_mapleleaf",
+      "breakpoints": true
     }
   ]
 }

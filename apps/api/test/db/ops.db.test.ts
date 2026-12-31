@@ -41,7 +41,7 @@ beforeAll(async () => {
 
 beforeEach(async () => {
   nowValue = FIRST_NOW
-  await pool.query('TRUNCATE ops.events')
+  await pool.query('TRUNCATE ops.event_deliveries, ops.events')
 })
 
 afterAll(async () => {

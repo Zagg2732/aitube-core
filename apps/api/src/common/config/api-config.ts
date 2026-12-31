@@ -76,6 +76,11 @@ export interface AdminCredentials {
   readonly password: string
 }
 
+export interface AutomationAuthConfig {
+  /** 자동화 소비자(n8n) 토큰. 비면 null: 그 경로는 모두 401(fail closed) */
+  readonly token: string | null
+}
+
 export interface AdminAuthConfig {
   /** 둘 다 설정되지 않으면 null: 로그인할 수 없고 관리자 경로는 모두 401(fail closed) */
   readonly credentials: AdminCredentials | null
@@ -135,6 +140,10 @@ const DEFAULT_ADMIN_SESSION_TTL_SECONDS = 8 * 60 * 60
 const ADMIN_SESSION_TTL_RANGE: IntRange = [60, 7 * 24 * 60 * 60]
 // biome-ignore-end lint/style/noMagicNumbers: 이름 상수 구간 끝
 const ADMIN_PASSWORD_MIN_LENGTH = 12
+/** 자동화 토큰 최소 길이(openssl rand -hex 32는 64자) */
+const AUTOMATION_API_TOKEN_MIN_LENGTH = 32
+/** 토큰에 들어 있으면 안 되는 공백 문자(복사·붙여넣기 실수) */
+const WHITESPACE_PATTERN = /\s/
 
 /** 정수 설정 값: 10진 숫자만(부호·소수점·지수·공백 없음) */
 const DECIMAL_DIGITS_PATTERN = /^\d+$/
@@ -314,6 +323,23 @@ export function readAdminAuthConfig(env: Env = process.env): AdminAuthConfig {
     credentials: username !== null && password !== null ? { username, password } : null,
     sessionTtlSeconds,
   }
+}
+
+/**
+ * AUTOMATION_API_TOKEN(자동화 소비자 하나의 Bearer 토큰, ROLE=api만 읽는다). 비면 null(경로 전부 401).
+ * 공백 문자가 들어 있거나(복사 실수) 짧으면 설정 오류다. 오류 메시지에 값을 싣지 않는다.
+ */
+export function readAutomationAuthConfig(env: Env = process.env): AutomationAuthConfig {
+  const token = env.AUTOMATION_API_TOKEN || null
+  if (token !== null && WHITESPACE_PATTERN.test(token)) {
+    throw new ApiConfigError('AUTOMATION_API_TOKEN에 공백 문자가 들어 있습니다.')
+  }
+  if (token !== null && [...token].length < AUTOMATION_API_TOKEN_MIN_LENGTH) {
+    throw new ApiConfigError(
+      `AUTOMATION_API_TOKEN은 ${AUTOMATION_API_TOKEN_MIN_LENGTH}자 이상이어야 합니다.`,
+    )
+  }
+  return { token }
 }
 
 /** 비면 기본값, 아니면 범위 안 10진 정수만 받는다. 오류 메시지에 값을 싣지 않는다 */

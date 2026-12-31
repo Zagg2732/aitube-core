@@ -6,6 +6,7 @@ import {
   DEFAULT_DATABASE_URL,
   DEFAULT_MONGODB_URI,
   readAdminAuthConfig,
+  readAutomationAuthConfig,
   readDatabaseConfig,
   readEmbedderConfig,
   readHttpConfig,
@@ -201,6 +202,22 @@ describe('관리자 인증 설정(ADMIN_USERNAME·ADMIN_PASSWORD·ADMIN_SESSION_
       expect(() => readAdminAuthConfig(env)).toThrow(new ApiConfigError(message))
     },
   )
+})
+
+describe('자동화 토큰(AUTOMATION_API_TOKEN)', () => {
+  it('비면 null(fail closed)이고, 32자 이상은 그대로 쓰며 31자·공백 문자 포함은 값 없이 설정 오류다', () => {
+    expect(readAutomationAuthConfig({})).toEqual({ token: null })
+    expect(readAutomationAuthConfig({ AUTOMATION_API_TOKEN: '' })).toEqual({ token: null })
+    expect(readAutomationAuthConfig({ AUTOMATION_API_TOKEN: 'a'.repeat(32) })).toEqual({
+      token: 'a'.repeat(32),
+    })
+    expect(() => readAutomationAuthConfig({ AUTOMATION_API_TOKEN: 'a'.repeat(31) })).toThrow(
+      new ApiConfigError('AUTOMATION_API_TOKEN은 32자 이상이어야 합니다.'),
+    )
+    expect(() =>
+      readAutomationAuthConfig({ AUTOMATION_API_TOKEN: ` ${'a'.repeat(32)}\n` }),
+    ).toThrow(new ApiConfigError('AUTOMATION_API_TOKEN에 공백 문자가 들어 있습니다.'))
+  })
 })
 
 describe('역할(ROLE)과 역할별 DB 풀', () => {

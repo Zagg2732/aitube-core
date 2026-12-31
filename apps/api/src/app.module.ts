@@ -10,7 +10,7 @@ import { AdminAuthModule } from './modules/admin-auth/admin-auth.module.js'
 import { CatalogModule, CatalogStatsSchedulerModule } from './modules/catalog/catalog.module.js'
 import { DiscoveryModule } from './modules/discovery/discovery.module.js'
 import { HealthModule } from './modules/health/health.module.js'
-import { OpsDailySummarySchedulerModule } from './modules/ops/ops.module.js'
+import { OpsDailySummarySchedulerModule, OpsModule } from './modules/ops/ops.module.js'
 import {
   PipelineCollectionSchedulerModule,
   PipelineModule,
@@ -19,7 +19,7 @@ import {
 import { SearchIndexSchedulerModule, SearchModule } from './modules/search/search.module.js'
 import { StatusModule } from './modules/status/status.module.js'
 
-/** ROLE=api(기본) HTTP 앱 조립: 인프라·기능 모듈과 전역 provider만 등록한다(라우트·업무 로직 없음). 공개 검색이 EMBEDDER_URL을 읽는다 */
+/** ROLE=api(기본) HTTP 앱 조립: 인프라·기능 모듈과 전역 provider만 등록한다(라우트·업무 로직 없음). 공개 검색이 EMBEDDER_URL을, 운영 API(/ops/*)가 AUTOMATION_API_TOKEN을 읽는다 */
 @Module({
   imports: [
     // HTTP 설정(HOST·PORT)은 main.ts가 app.get(HTTP_CONFIG)로 읽는다
@@ -34,6 +34,7 @@ import { StatusModule } from './modules/status/status.module.js'
     PipelineModule,
     CatalogModule,
     SearchModule,
+    OpsModule,
   ],
   providers: [
     {

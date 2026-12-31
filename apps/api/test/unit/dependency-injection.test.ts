@@ -39,8 +39,13 @@ import { ChannelCollectionRepository } from '../../src/modules/discovery/reposit
 import { DiscoveryRepository } from '../../src/modules/discovery/repository/discovery.repository.js'
 import { HealthController } from '../../src/modules/health/health.controller.js'
 import { HealthService } from '../../src/modules/health/health.service.js'
-import { OpsDailySummarySchedulerService } from '../../src/modules/ops/ops.service.js'
+import { OpsController } from '../../src/modules/ops/ops.controller.js'
+import {
+  OpsDailySummarySchedulerService,
+  OpsEventDeliveryService,
+} from '../../src/modules/ops/ops.service.js'
 import { OpsEventRepository } from '../../src/modules/ops/repository/ops-event.repository.js'
+import { OpsEventDeliveryRepository } from '../../src/modules/ops/repository/ops-event-delivery.repository.js'
 import { WorkerAuthGuard } from '../../src/modules/pipeline/guard/worker-auth.guard.js'
 import {
   PipelineApprovedChannelController,
@@ -134,6 +139,8 @@ const CLASS_INJECTIONS: readonly ClassInjection[] = [
   [SearchService, 1, EmbedderClient],
   [SearchService, 2, PipelineSummaryService],
   [SearchService, 3, CatalogPublicVideoService],
+  [OpsController, 0, OpsEventDeliveryService],
+  [OpsEventDeliveryService, 0, OpsEventDeliveryRepository],
   [CatalogPublicVideoService, 0, PublicVideoIdsRepository],
   [PublicVideoIdsRepository, 1, PipelineSummaryService],
 ]

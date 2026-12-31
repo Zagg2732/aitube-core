@@ -314,6 +314,8 @@ export const channelCollections = discoverySchema.table(
     videoCount: integer('video_count'),
     /** 추정 쿼터(units, collected만) */
     quotaUnits: integer('quota_units'),
+    /** 이번 수집에서 전사 잡이 새로 생긴 영상 수(collected만, 재대기·건너뜀 제외). 이 열이 생기기 전의 행은 NULL */
+    newVideoCount: integer('new_video_count'),
     revokedAt: timestamptz('revoked_at'),
     revocationHandledAt: timestamptz('revocation_handled_at'),
     /** 정기 수집 회차(reason scheduled만). 이 열이 생기기 전의 정기 수집 행은 NULL */
@@ -347,6 +349,11 @@ export const channelCollections = discoverySchema.table(
       sql`(${table.state} = 'running') = (${table.finishedAt} IS NULL)
         AND (${table.state} = 'failed') = (${table.failureCode} IS NOT NULL)
         AND (${table.state} = 'collected') = (${table.videoCount} IS NOT NULL AND ${table.quotaUnits} IS NOT NULL)`,
+    ),
+    // 새 영상 수는 완료만 갖는다(열 추가 전 완료 행이 NULL이라 완료 ⇒ 값 있음은 코드 경로가 보장한다)
+    check(
+      'channel_collections_new_video_count_check',
+      sql`${table.newVideoCount} IS NULL OR (${table.newVideoCount} >= 0 AND ${table.state} = 'collected')`,
     ),
     check(
       'channel_collections_revocation_check',

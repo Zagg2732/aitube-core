@@ -633,15 +633,18 @@ export class DiscoveryCollectionService {
     }
   }
 
+  /** newVideoCount: 이번 수집으로 전사 잡이 새로 생긴 영상 수(pipeline이 잡 생성 결과에서 넘긴다) */
   completeCollection(
     collection: StartedCollection,
     result: CollectionResult,
+    newVideoCount: number,
     at: Date,
   ): Promise<void> {
     return this.collections.completeCollection(
       collection.id,
       {
         videoCount: result.videoIds.length,
+        newVideoCount,
         quotaUnits: result.quotaUnits,
         retryCount: result.retryCount,
       },

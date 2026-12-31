@@ -703,7 +703,7 @@ export class PipelineChannelCollectionService {
         COLLECTION_WHISPER_MODEL,
         at,
       )
-      await this.collections.completeCollection(collection, result, this.clock.now())
+      await this.collections.completeCollection(collection, result, jobs.created, this.clock.now())
       this.#logger.log(
         `${context}: 영상 ${result.videoIds.length}편, 잡 생성 ${jobs.created}·재대기 ${jobs.requeued}·건너뜀 ${jobs.skipped}, 쿼터 ${result.quotaUnits}, 재시도 ${result.retryCount}`,
       )

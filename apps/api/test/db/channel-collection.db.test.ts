@@ -240,11 +240,17 @@ describe('채널 수집 기능(collectChannel, 수동 수집 진입점)', () => 
       videoCount: 3,
       jobs: { created: 3, requeued: 0, skipped: 0 },
     })
-    expect(await collectionRow()).toMatchObject({ reason: 'manual', state: 'collected' })
-    // 이미 전사 잡이 있으면 다시 만들지 않는다
+    // 새 영상 수는 전사 잡이 새로 생긴 영상만 센다
+    expect(await collectionRow()).toMatchObject({
+      reason: 'manual',
+      state: 'collected',
+      new_video_count: 3,
+    })
+    // 이미 전사 잡이 있으면 다시 만들지 않는다(건너뜀은 새 영상이 아니다)
     expect(await collector.collectChannel(CHANNEL, 'manual')).toMatchObject({
       jobs: { created: 0, requeued: 0, skipped: 3 },
     })
+    expect(await collectionRow()).toMatchObject({ video_count: 3, new_video_count: 0 })
   })
 
   it('수집 시점 통계를 videos.list 응답 시각과 함께 저장하고, 숨긴 좋아요·없는 통계는 NULL로 둔다', async () => {
@@ -324,6 +330,7 @@ describe('채널 수집 기능(collectChannel, 수동 수집 진입점)', () => 
       state: 'failed',
       retry_count: 3,
       failure_code: 'youtube_api_error',
+      new_video_count: null,
     })
     const { rows } = await pool.query(
       'SELECT to_jsonb(c)::text AS row FROM discovery.channel_collections c',

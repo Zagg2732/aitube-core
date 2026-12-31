@@ -41,6 +41,8 @@ export interface FiredSchedule {
 /** 끝난 수집의 기록 값 */
 export interface CollectionSuccess {
   videoCount: number
+  /** 전사 잡이 새로 생긴 영상 수 */
+  newVideoCount: number
   quotaUnits: number
   retryCount: number
 }

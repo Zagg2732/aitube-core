@@ -4,9 +4,9 @@
 #       활성 상태·버전·인스턴스 정보, 노드의 webhookId·자격 증명 참조(credentials)를 버리고, 노드는 이름순,
 #       객체 키는 정렬해 같은 워크플로면 같은 파일이 된다.
 # 검사(하나라도 걸리면 어느 파일·노드의 어떤 종류인지만 알리고, 값은 출력하지 않고, 출력 폴더를 건드리지 않은 채 실패):
-#   1) HTTP Request 노드: 요청 주소는 허용 목록(두 $env 주소, 「도구 목록」이 만든 GitHub API 주소)만.
+#   1) HTTP Request 노드: 요청 주소는 허용 목록(Slack·heartbeat $env 주소, 「도구 목록」이 만든 GitHub API 주소, 운영 API 3개)만.
 #      쿼리 매개변수·JSON 헤더는 금지, 헤더는 Accept·User-Agent만, 본문은 표현식(={{ … }})만,
-#      옵션은 timeout·응답 형식만(페이지네이션·프록시 금지). 인증은 자격 증명으로만 한다.
+#      옵션은 timeout·응답 형식만(페이지네이션·프록시 금지). 인증은 자격 증명으로만 한다(운영 API는 Header Auth).
 #   2) 보조: Slack webhook·Better Stack heartbeat 주소, 토큰 모양 문자열, 주소 안 사용자·비밀번호, tailnet 이름, 루프백 밖 IPv4.
 # 통과하면 출력 폴더의 *.json을 이번 결과로 바꾼다(새 파일을 모두 옮긴 뒤 n8n에서 지운 워크플로의 파일만 지운다). 커밋은 사람이 한다.
 #
@@ -28,7 +28,10 @@ container_dir=
 ALLOWED_HTTP_URLS='[
   "={{ $env.AITUBE_N8N_SLACK_REPORTS_WEBHOOK_URL }}",
   "={{ $env.AITUBE_N8N_HEARTBEAT_URL }}",
-  "={{ $json.api }}"
+  "={{ $json.api }}",
+  "={{ $env.AITUBE_N8N_OPS_API_URL }}/ops/events/claim",
+  "={{ $env.AITUBE_N8N_OPS_API_URL }}/ops/summaries/{{ encodeURIComponent($json.reportId) }}",
+  "={{ $env.AITUBE_N8N_OPS_API_URL }}/ops/events/{{ $(\"Slack 문장 만들기\").item.json.id }}/ack"
 ]'
 ALLOWED_HTTP_HEADERS='["accept", "user-agent"]'
 # options는 세 흐름이 쓰는 것만. 페이지네이션(pagination)·프록시 등은 자체 헤더·쿼리·주소를 가질 수 있어 막는다

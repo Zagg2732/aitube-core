@@ -1,0 +1,215 @@
+{
+  "connections": {
+    "5분마다": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "이벤트 임대",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Slack #aitube-reports": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "ack",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Slack 문장 만들기": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Slack #aitube-reports",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "요약 조회": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Slack 문장 만들기",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "이벤트 나누기": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "요약 조회",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "이벤트 임대": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "이벤트 나누기",
+            "type": "main"
+          }
+        ]
+      ]
+    }
+  },
+  "id": "1tDQElImh7rf0NAw",
+  "name": "aitube-ops-daily-summary",
+  "nodes": [
+    {
+      "id": "fc5ecc27-c846-40c8-8962-ec6a38e1dfeb",
+      "name": "5분마다",
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 5
+            }
+          ]
+        }
+      },
+      "position": [
+        0,
+        0
+      ],
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.4
+    },
+    {
+      "id": "0e0f5505-30c0-49e2-a4f7-34d17c82dd61",
+      "name": "Slack #aitube-reports",
+      "onError": "continueErrorOutput",
+      "parameters": {
+        "jsonBody": "={{ JSON.stringify({ text: $json.text }) }}",
+        "method": "POST",
+        "options": {
+          "timeout": 10000
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "url": "={{ $env.AITUBE_N8N_SLACK_REPORTS_WEBHOOK_URL }}"
+      },
+      "position": [
+        1200,
+        0
+      ],
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2
+    },
+    {
+      "id": "ae5d95fe-3099-4608-a8be-9b6e35adeffe",
+      "name": "Slack 문장 만들기",
+      "parameters": {
+        "jsCode": "// 「요약 조회」 응답(GET /ops/summaries/:reportId)과 「이벤트 나누기」의 claim 이벤트를 Slack 문장 하나로 바꾼다(항목마다 한 번).\n// 서버 값을 문장으로만 옮긴다: 판정·집계는 서버가 했다(회차 result, 잠정 여부, 숫자). 시각은 Asia/Seoul(+09:00, 일광 절약 없음).\n// 「ack」가 쓸 id·leaseToken을 함께 넘긴다.\nconst event = $(\"이벤트 나누기\").item.json;\nconst summary = $json;\nconst ROUND_LABELS = {\n  missed: '놓침',\n  missing: '기록 없음',\n  in_progress: '진행 중',\n  stalled: '6시간 넘게 안 끝남',\n};\n\nconst start = toSeoul(summary.periodStart);\nconst end = toSeoul(summary.periodEnd);\nconst endText = end.date === start.date ? end.time : `${end.date} ${end.time}`;\nconst retry = event.attempt > 1 ? ' (재전송)' : '';\nconst provisional = summary.provisional ? ` (잠정, ${toSeoul(summary.provisionalUntil).time} 확정)` : '';\nconst lines = [`📋 aitube 운영 요약${retry} · ${start.date} ${start.time}~${endText}${provisional}`];\nlines.push(`새 영상 ${videos(summary.newVideos)}`);\nif (summary.rounds.length > 0) {\n  lines.push(summary.rounds.map((round) => `· ${toSeoul(round.slotAt).hour}시 ${roundText(round)}`).join(' '));\n}\nconst { completed, queued, running, failed } = summary.processing;\nlines.push(`처리 완료: 전사 ${completed.transcribe} · 요약 ${completed.summarize} · 분류 ${completed.classify}`);\nlines.push(`지금 대기 ${queued} · 처리 중 ${running} · 이번 구간 실패 ${failed}`);\nlines.push(`공개 영상 총 ${summary.publicVideos}편`);\nreturn { json: { text: lines.join('\\n'), id: event.id, leaseToken: event.leaseToken } };\n\nfunction roundText(round) {\n  if (round.result === 'completed') return videos(round.newVideos);\n  if (round.result === 'quota_exceeded') {\n    return round.newVideos === null ? '할당량 중단' : `할당량 중단(${round.newVideos}편)`;\n  }\n  return ROUND_LABELS[round.result] ?? round.result;\n}\n\n// null은 이 열이 생기기 전 수집이 섞여 셀 수 없다는 뜻이다(0과 다르다)\nfunction videos(count) {\n  return count === null ? '기록 전' : `${count}편`;\n}\n\nfunction toSeoul(iso) {\n  const wall = new Date(Date.parse(iso) + 9 * 60 * 60 * 1000).toISOString();\n  return { date: `${wall.slice(5, 7)}/${wall.slice(8, 10)}`, time: wall.slice(11, 16), hour: wall.slice(11, 13) };\n}",
+        "mode": "runOnceForEachItem"
+      },
+      "position": [
+        960,
+        0
+      ],
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2
+    },
+    {
+      "id": "49fea093-f093-48df-8029-4ddb822e2e14",
+      "name": "ack",
+      "onError": "continueErrorOutput",
+      "parameters": {
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "jsonBody": "={{ JSON.stringify({ leaseToken: $(\"Slack 문장 만들기\").item.json.leaseToken }) }}",
+        "method": "POST",
+        "options": {
+          "timeout": 10000
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "url": "={{ $env.AITUBE_N8N_OPS_API_URL }}/ops/events/{{ $(\"Slack 문장 만들기\").item.json.id }}/ack"
+      },
+      "position": [
+        1440,
+        0
+      ],
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2
+    },
+    {
+      "id": "a7ca7e5d-a26c-4e6e-ba25-55fb87659b2a",
+      "name": "요약 조회",
+      "onError": "continueErrorOutput",
+      "parameters": {
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {
+          "timeout": 15000
+        },
+        "url": "={{ $env.AITUBE_N8N_OPS_API_URL }}/ops/summaries/{{ encodeURIComponent($json.reportId) }}"
+      },
+      "position": [
+        720,
+        0
+      ],
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2
+    },
+    {
+      "id": "21bb7b53-d587-4af4-b3d1-df0fa3d581a8",
+      "name": "이벤트 나누기",
+      "parameters": {
+        "jsCode": "// claim 응답의 이벤트(daily_summary.ready)를 한 건씩 항목으로 나눈다. 낼 것이 없으면(events: []) 여기서 끝난다\nreturn $input.first().json.events.map((event) => ({ json: event }));"
+      },
+      "position": [
+        480,
+        0
+      ],
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2
+    },
+    {
+      "id": "34386e9e-5d09-4834-b3a6-bd7a3e6ba65c",
+      "name": "이벤트 임대",
+      "parameters": {
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "jsonBody": "={{ JSON.stringify({ limit: 10 }) }}",
+        "method": "POST",
+        "options": {
+          "timeout": 10000
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "url": "={{ $env.AITUBE_N8N_OPS_API_URL }}/ops/events/claim"
+      },
+      "position": [
+        240,
+        0
+      ],
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2
+    }
+  ],
+  "settings": {
+    "availableInMCP": false,
+    "binaryMode": "separate",
+    "callerPolicy": "workflowsFromSameOwner",
+    "executionOrder": "v1",
+    "saveDataSuccessExecution": "none",
+    "saveManualExecutions": false,
+    "timeSavedMode": "fixed"
+  }
+}

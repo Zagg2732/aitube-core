@@ -13,7 +13,7 @@ services:
       # UI는 이 Mac에서만. 외부·tailnet에 열지 않는다
       - "127.0.0.1:5678:5678"
     env_file:
-      # 사용자가 만드는 파일: Slack webhook·heartbeat 주소(비밀). 예시는 infra/n8n/n8n.env.example
+      # 사용자가 만드는 파일: Slack webhook·heartbeat 주소(비밀)와 운영 API 주소. 예시는 infra/n8n/n8n.env.example
       - path: ${AITUBE_N8N_HOME:-${HOME}/aitube-n8n}/n8n.env
         required: true
     environment:

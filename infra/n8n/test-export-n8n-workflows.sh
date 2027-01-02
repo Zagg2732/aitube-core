@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # export-n8n-workflows.sh 시험(순수 셸 + jq, docker·네트워크 없음). 가짜 워크플로 JSON을 임시 폴더에 만들어
 #   1) 정리: 실행·고정 데이터·인스턴스 정보·자격 증명 참조가 빠지고, 노드가 이름순이고, 다시 돌려도 같은 파일인지
+#      운영 API 허용 주소·Header Auth 자격 증명 노드는 통과하는지
 #   2) 검사: HTTP 정책 위반(허용 밖 주소, 짧은 리터럴 인증 헤더, 쿼리, 페이지네이션 옵션)과 비밀 모양 문자열마다 실패하고,
 #      출력 폴더를 그대로 두고, 값을 출력하지 않는지
 #   3) 저장소 infra/n8n/workflows/가 이미 정리된 모양인지
@@ -56,12 +57,32 @@ mkdir -p "$work/out-again"
 "$EXPORT" --from-dir "$work/out-ok" --out-dir "$work/out-again" >/dev/null
 if cmp -s "$out" "$work/out-again/fixture-flow.json"; then pass "다시 돌려도 같은 파일"; else fail "정렬이 안정적이지 않음"; fi
 
+# 1-2) 운영 API 정상: 새 허용 주소, Header Auth 자격 증명 노드(인증 값은 JSON에 없고 자격 증명 참조는 지워짐). 각 줄: 설명|요청 주소|추가 매개변수 JSON
+ops_claim_url='={{ $env.AITUBE_N8N_OPS_API_URL }}/ops/events/claim'
+header_auth='{"authentication":"genericCredentialType","genericAuthType":"httpHeaderAuth"}'
+ok_cases=(
+  "운영 API 허용 주소|$ops_claim_url|{\"method\":\"POST\"}"
+  "Header Auth 자격 증명 노드|$ops_claim_url|$header_auth"
+)
+for case in "${ok_cases[@]}"; do
+  IFS='|' read -r label url extra <<<"$case"
+  rm -rf "$work/in-ops" "$work/out-ops"
+  write_fixture "$work/in-ops" "$url" "$extra"
+  if "$EXPORT" --from-dir "$work/in-ops" --out-dir "$work/out-ops" >/dev/null 2>"$work/stderr" &&
+    [[ $(jq -c --argjson extra "$extra" '(.nodes[] | select(.name == "B") | .parameters | contains($extra)) and ([.nodes[] | has("credentials")] | any | not)' "$work/out-ops/fixture-flow.json") == true ]]; then
+    pass "$label: 통과, 매개변수 유지·자격 증명 참조 없음"
+  else
+    fail "$label: $(head -1 "$work/stderr")"
+  fi
+done
+
 # 2) 정책 위반·비밀 모양마다 실패. 각 줄: 설명|요청 주소|추가 매개변수 JSON(없으면 {})
 heartbeat_env='={{ $env.AITUBE_N8N_HEARTBEAT_URL }}'
 short_key="k3y""-9z"
 cases=(
   "허용 밖 주소|https://internal.example.invalid/hook|{}"
   "짧은 리터럴 인증 헤더|$heartbeat_env|{\"sendHeaders\":true,\"headerParameters\":{\"parameters\":[{\"name\":\"X-API-Key\",\"value\":\"$short_key\"}]}}"
+  "리터럴 Authorization 헤더|$ops_claim_url|{\"sendHeaders\":true,\"headerParameters\":{\"parameters\":[{\"name\":\"Authorization\",\"value\":\"Bearer $short_key\"}]}}"
   "쿼리 매개변수|$heartbeat_env|{\"sendQuery\":true,\"queryParameters\":{\"parameters\":[{\"name\":\"token\",\"value\":\"$short_key\"}]}}"
   "페이지네이션 헤더|={{ \$json.api }}|{\"options\":{\"pagination\":{\"pagination\":{\"parameters\":{\"parameters\":[{\"type\":\"headers\",\"name\":\"X-API-Key\",\"value\":\"$short_key\"}]}}}}}"
   "Slack webhook|https://hooks.slack"".com/services/T0000/B0000/fakefakefake|{}"
